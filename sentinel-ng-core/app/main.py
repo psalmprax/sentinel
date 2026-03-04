@@ -10,9 +10,9 @@ import time
 import os
 from dotenv import load_dotenv
 
-from .models import (
-    Transaction, RiskAssessment, InvestigationReport, 
-    MeshQueryResponse, StaffRiskReport, AuthResponse, RiskLevel, Action
+from app.models import (
+    Transaction, RiskAssessment, InvestigationReport,
+    MeshQueryResponse, StaffRiskReport, AuthResponse, AccountProfile, AccountStatus, RiskLevel, Action
 )
 from .scorers import Scorer
 from .investigator import SentinelInvestigator, SentinelFederation
@@ -36,7 +36,7 @@ import bleach
 # Initialize FastAPI with Rate Limiting and Doc Security
 limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(
-    title="SentinelNG Core Engine", 
+    title="SentinelNG Core Engine",
     version="1.3.1",
     docs_url="/docs",
     redoc_url="/redoc"
@@ -59,7 +59,7 @@ async def audit_log_middleware(request: Request, call_next):
     start_time = time.time()
     response = await call_next(request)
     duration = time.time() - start_time
-    
+
     # Log sensitive paths
     if request.url.path.startswith("/v1/"):
         audit_entry = {
@@ -71,7 +71,7 @@ async def audit_log_middleware(request: Request, call_next):
             "timestamp": start_time
         }
         logger.info(f"AUDIT: {json.dumps(audit_entry)}")
-    
+
     return response
 
 # Initialize Metrics
@@ -137,6 +137,39 @@ async def health_check():
         "database": "connected",
         "nats": "connected" if broker.nc and broker.nc.is_connected else "disconnected"
     }
+
+@app.post("/v1/account/{account_id}/freeze", dependencies=[Depends(get_api_key)], tags=["Security"])
+async def freeze_account(account_id: str, reason: str = "Suspected Compromise", session: Session = Depends(get_session)):
+    """
+    Instantly locks an account profile to prevent any further transactions at the edge.
+    """
+    profile = session.get(AccountProfile, account_id)
+    if not profile:
+        # Create a frozen profile if it doesn't exist to block future attempts
+        profile = AccountProfile(account_id=account_id, status=AccountStatus.FROZEN)
+        session.add(profile)
+    else:
+        profile.status = AccountStatus.FROZEN
+
+    session.commit()
+    session.refresh(profile)
+
+    return {"status": "success", "account_id": account_id, "state": "FROZEN", "reason": reason}
+
+@app.post("/v1/account/{account_id}/unfreeze", dependencies=[Depends(get_api_key)], tags=["Security"])
+async def unfreeze_account(account_id: str, session: Session = Depends(get_session)):
+    """
+    Restores an account profile to active status after an investigation is cleared.
+    """
+    profile = session.get(AccountProfile, account_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Account profile not found")
+
+    profile.status = AccountStatus.ACTIVE
+    session.commit()
+    session.refresh(profile)
+
+    return {"status": "success", "account_id": account_id, "state": "ACTIVE"}
 
 @app.post("/v1/score", response_model=RiskAssessment, dependencies=[Depends(get_api_key)])
 @limiter.limit("5/minute")
