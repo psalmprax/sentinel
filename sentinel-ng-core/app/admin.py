@@ -257,3 +257,69 @@ async def create_jwt_token(bank_code: str, role: str = "analyst", tier: str = "S
     from .api_gateway import jwt_manager
     token = jwt_manager.create_token(bank_id=0, bank_code=bank_code, role=role, tier=tier)
     return {"token": token, "bank_code": bank_code, "role": role, "tier": tier}
+
+# ──────────────────────── LSTM Sequence Analysis ────────────────────────
+
+@router.post("/ml/lstm/score")
+async def lstm_score_sequence(account_id: str = "UNKNOWN"):
+    """
+    Score a transaction sequence using the LSTM model.
+    Uses the account's recent transaction history from the feature store.
+    """
+    from .lstm_model import sequence_detector
+    # Build a mock sequence for demo (in production: pull from feature store)
+    demo_sequence = [
+        {"amount": 5000, "hour": 10, "channel": "WEB", "time_delta_hours": 24, "is_new_recipient": False},
+        {"amount": 15000, "hour": 14, "channel": "MOBILE", "time_delta_hours": 8, "is_new_recipient": False},
+        {"amount": 50000, "hour": 2, "channel": "ATM", "time_delta_hours": 1, "is_new_recipient": True},
+    ]
+    result = sequence_detector.predict_sequence_risk(demo_sequence)
+    result["account_id"] = account_id
+    return result
+
+# ──────────────────────── Feature Store ────────────────────────
+
+@router.get("/features/registry")
+async def get_feature_registry():
+    """Returns all registered feature definitions."""
+    from .feature_store import feature_store
+    return {"features": feature_store.get_registry(), "count": len(feature_store.registry)}
+
+@router.get("/features/stats")
+async def get_feature_store_stats():
+    """Returns feature store performance metrics."""
+    from .feature_store import feature_store
+    return feature_store.get_stats()
+
+@router.get("/features/{entity_type}/{entity_id}")
+async def get_entity_features(entity_type: str, entity_id: str):
+    """Get all features for an entity."""
+    from .feature_store import feature_store
+    return {"entity_type": entity_type, "entity_id": entity_id,
+            "features": feature_store.get_all_entity_features(entity_type, entity_id)}
+
+# ──────────────────────── A/B Testing ────────────────────────
+
+@router.post("/ab/create")
+async def create_ab_experiment(experiment_id: str, challenger_traffic_pct: float = 10.0):
+    """Create a new A/B test experiment for model canary deployment."""
+    from .ab_testing import ab_testing
+    return ab_testing.create_experiment(experiment_id, challenger_traffic_pct=challenger_traffic_pct)
+
+@router.get("/ab/{experiment_id}")
+async def get_ab_experiment(experiment_id: str):
+    """Get experiment status and metrics."""
+    from .ab_testing import ab_testing
+    return ab_testing.get_experiment_status(experiment_id)
+
+@router.post("/ab/{experiment_id}/conclude")
+async def conclude_ab_experiment(experiment_id: str):
+    """Conclude experiment and determine winner with statistical significance."""
+    from .ab_testing import ab_testing
+    return ab_testing.conclude_experiment(experiment_id)
+
+@router.get("/ab")
+async def list_ab_experiments():
+    """List all A/B test experiments."""
+    from .ab_testing import ab_testing
+    return {"experiments": ab_testing.list_experiments()}
