@@ -1,278 +1,162 @@
-# SentinelNG ML Models Guide
+# SentinelNG ML Models & Datasets Reference
 
-Overview of machine learning components in SentinelNG for fraud detection.
-
----
-
-## Overview
-
-SentinelNG uses an ensemble of ML models combined with rule-based scoring for comprehensive fraud detection.
+Available fraud detection models, datasets, and integration options.
 
 ---
 
-## Model Architecture
+## Available Datasets
+
+### Africa-Specific
+
+| Dataset | Source | Size | Description | SentinelNG Integration |
+|---------|--------|------|-------------|----------------------|
+| **PaySim** | [Kaggle/UCI](https://www.kaggle.com/datasets/ealaxi/paysim1) | 6.3M transactions | Mobile money fraud simulation modeled after M-Pesa/Paga | ✅ `paysim_loader.py` |
+| **BankSim** | University of Valencia | 594K transactions | Bank payment transaction simulation | ⬜ Can adapt PaySim loader |
+| **Nigerian Fraud Data** | CBN (restricted) | Unknown | Central Bank of Nigeria internal data | ⬜ Requires eFASS partnership |
+
+### Global Datasets
+
+| Dataset | Source | Size | Use Case |
+|---------|--------|------|----------|
+| **IEEE-CIS Fraud Detection** | [Kaggle](https://www.kaggle.com/c/ieee-fraud-detection) | 590K transactions | Card-not-present fraud (Vesta Corp) |
+| **Credit Card Fraud** | [Kaggle/ULB](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) | 284K transactions | European bank PCA-transformed features |
+| **Synthetic Financial (PaySim)** | [Kaggle](https://www.kaggle.com/datasets/ealaxi/paysim1) | 6.3M transactions | Best for African mobile money |
+| **Bank Account Fraud (BAF)** | NeurIPS 2022 | 1M accounts | Account opening fraud |
+| **Elliptic Bitcoin** | [Kaggle](https://www.kaggle.com/datasets/ellipticco/elliptic-data-set) | 200K transactions | Crypto/blockchain fraud |
+
+---
+
+## Pre-Trained Models
+
+### Open Source
+
+| Model/Framework | Type | Strength | SentinelNG Integration |
+|----------------|------|----------|----------------------|
+| **H2O AutoML** | AutoML (GBM, XGBoost, DRF, GLM, DL, Stacked) | Automatic model selection, best-in-class accuracy | ✅ `h2o_adapter.py` |
+| **scikit-learn GradientBoosting** | GBC | Reliable, well-tested | ✅ `ml_pipeline.py` fallback |
+| **XGBoost** | Gradient boosting | Kaggle competition winner | ✅ Primary in `ml_pipeline.py` |
+| **LightGBM** | Gradient boosting | Faster than XGBoost, handles categoricals | ⬜ Can add as ensemble member |
+| **PyOD** | Anomaly detection | Isolation Forest, LOF, ECOD | ⬜ Complementary approach |
+
+### Enterprise (Licensed)
+
+| Platform | Cost | Notes |
+|----------|------|-------|
+| Stripe Radar | Per-transaction fee | Closed API, not self-hosted |
+| Feedzai | Enterprise license | Used by Citibank, Lloyds |
+| SAS Fraud Management | Enterprise license | Legacy, widely deployed |
+| FICO Falcon | Enterprise license | Industry standard |
+| Mastercard Decision Intelligence | Partnership | Global card network data |
+
+---
+
+## SentinelNG Model Architecture
+
+### Current Ensemble Stack
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                    Ensemble Scorer                               │
-│                                                                  │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐        │
-│  │ Rule-Based   │  │   ML Model   │  │  Graph Net   │        │
-│  │   Scorer    │  │  (XGBoost)   │  │  (GNN)       │        │
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘        │
-│         │                  │                  │                  │
-│         └──────────────────┼──────────────────┘                  │
-│                            ▼                                     │
-│                   ┌─────────────────┐                           │
-│                   │   Meta-Learner  │                           │
-│                   │  (Weighted Avg) │                           │
-│                   └────────┬────────┘                           │
-│                            ▼                                     │
-│                   ┌─────────────────┐                           │
-│                   │  Final Risk     │                           │
-│                   │     Score       │                           │
-│                   └─────────────────┘                           │
-└─────────────────────────────────────────────────────────────────┘
+Transaction → Feature Engineering (35 features)
+                     │
+        ┌────────────┼────────────┐────────────┐
+        ▼            ▼            ▼            ▼
+   XGBoost/GBC  Random Forest  Neural Net  Logistic
+     (40%)        (25%)         (25%)       (10%)
+        │            │            │            │
+        └────────────┴────────────┴────────────┘
+                     │
+              Soft Voting (Weighted Average)
+                     │
+            ┌────────┴────────┐
+            ▼                 ▼
+    LSTM Sequence Model   H2O AutoML
+    (temporal patterns)   (auto-tuned)
+                     │
+              Final Hybrid Score
+```
+
+### Model Hierarchy
+
+| Layer | Model | Role |
+|-------|-------|------|
+| **L1: Edge** | Go heuristics | Sub-10ms initial filtering |
+| **L2: ML Scorer** | XGBoost ensemble | Primary scoring (35 features) |
+| **L3: LSTM** | Sequence detector | Temporal pattern detection |
+| **L4: Graph** | Network analyzer | Fraud ring / mule chain detection |
+| **L5: H2O** | AutoML | Auto-tuned best model selection |
+| **L6: LLM** | Gemini | Human-readable investigation narratives |
+
+---
+
+## Training Commands
+
+### Train on PaySim Data
+```bash
+# Train all models on PaySim mobile money patterns
+curl -X POST "http://localhost:8000/v1/admin/ml/paysim/train?n_samples=50000" \
+  -H "X-Sentinel-Key: your_key"
+```
+
+### Train Ensemble
+```bash
+curl -X POST "http://localhost:8000/v1/admin/ml/ensemble/train?n_samples=50000" \
+  -H "X-Sentinel-Key: your_key"
+```
+
+### Train H2O AutoML
+```bash
+curl -X POST "http://localhost:8000/v1/admin/ml/h2o/train" \
+  -H "X-Sentinel-Key: your_key"
+```
+
+### Using Real PaySim CSV
+```bash
+# Download PaySim dataset
+kaggle datasets download -d ealaxi/paysim1 -p /tmp/paysim/
+unzip /tmp/paysim/paysim1.zip -d /tmp/paysim/
+
+# Set path and train
+export PAYSIM_CSV_PATH=/tmp/paysim/PS_20174392719_1491204439457_log.csv
+curl -X POST "http://localhost:8000/v1/admin/ml/paysim/train?n_samples=100000"
 ```
 
 ---
 
-## Model Components
+## Recommended Approach
 
-### 1. Rule-Based Scorer
+### Phase 1: Immediate (Now)
+1. ✅ Train on PaySim synthetic data (built-in generator)
+2. ✅ Use SentinelNG ensemble (XGBoost + RF + NN + Logistic)
+3. ⬜ Install H2O: `pip install h2o` for AutoML
 
-Static rules based on fraud patterns.
+### Phase 2: Short-Term (1-3 months)
+1. Download real PaySim CSV from Kaggle
+2. Train H2O AutoML for automatic best-model selection
+3. Download IEEE-CIS for card fraud patterns
+4. Combine PaySim + IEEE-CIS for comprehensive training
 
-**Rules:**
-- Amount thresholds
-- Velocity checks
-- Blacklist matching
-- Location risk
-- Channel anomalies
-
-### 2. XGBoost Classifier
-
-Gradient boosted trees for transaction classification.
-
-**Features:**
-- Transaction amount
-- Time of day
-- Day of week
-- Account age
-- Transaction frequency
-- Device changes
-- Location changes
-
-### 3. Graph Neural Network (GNN)
-
-Detects fraud rings and mule networks.
-
-**Graph Structure:**
-```
-Account A ──▶ Transaction ──▶ Account B
-     │                                     │
-     └─────────◀── Transaction ◀─────────┘
-```
-
-### 4. Anomaly Detection
-
-Isolation Forest for outlier detection.
+### Phase 3: Long-Term (3-12 months)
+1. Partner with banks for real transaction data
+2. Use federation data across participating banks
+3. Build feedback loop from analyst case resolutions
+4. Fine-tune models on Nigerian-specific fraud patterns
 
 ---
 
-## Feature Engineering
-
-### Real-Time Features
+## Integration Example
 
 ```python
-class FeatureEngine:
-    """Extracts features in real-time for ML scoring."""
-    
-    def extract_features(self, transaction, account_profile):
-        features = {
-            # Account features
-            "account_age_days": self.get_account_age(transaction.sender_id),
-            "total_transactions": account_profile.transaction_count,
-            "avg_transaction_amount": account_profile.avg_amount,
-            
-            # Velocity features
-            "txn_last_hour": self.get_txn_count_1h(transaction.sender_id),
-            "txn_last_day": self.get_txn_count_24h(transaction.sender_id),
-            
-            # Amount features
-            "amount_vs_avg": transaction.amount / account_profile.avg_amount,
-            "amount_vs_daily_limit": transaction.amount / account_profile.daily_limit,
-            
-            # Device features
-            "new_device": transaction.device_id != account_profile.last_device,
-            "new_location": transaction.location != account_profile.last_location,
-            
-            # Time features
-            "is_night": self.is_night(transaction.timestamp),
-            "is_weekend": self.is_weekend(transaction.timestamp),
-        }
-        return features
+# Train on PaySim + score with H2O
+from app.paysim_loader import train_on_paysim
+from app.h2o_adapter import h2o_adapter
+from app.ml_pipeline import FEATURE_NAMES
+
+# Step 1: Train on PaySim data
+results = train_on_paysim(n_samples=50000)
+
+# Step 2: Train H2O AutoML (if installed)
+h2o_adapter.initialize()
+h2o_results = h2o_adapter.train(X, y, FEATURE_NAMES, max_runtime_secs=300)
+
+# Step 3: Score a transaction
+probability = h2o_adapter.predict_proba(feature_vector, FEATURE_NAMES)
 ```
-
----
-
-## Model Training
-
-### Training Pipeline
-
-```python
-# Training workflow (see ml_pipeline.py)
-def train_models():
-    # 1. Load historical transactions
-    data = load_transactions(start_date="2023-01-01")
-    
-    # 2. Engineer features
-    features = FeatureEngine().extract_all(data)
-    
-    # 3. Train models
-    xgb_model = XGBClassifier().train(features, labels)
-    gnn_model = GraphModel().train(graph_data)
-    
-    # 4. Evaluate
-    metrics = evaluate_models(xgb_model, gnn_model)
-    
-    # 5. Deploy
-    deploy_model(xgb_model, version="2.1.0")
-```
-
-### Performance Metrics
-
-| Model | Precision | Recall | F1-Score |
-|-------|-----------|--------|----------|
-| Rule-Based | 0.85 | 0.70 | 0.77 |
-| XGBoost | 0.92 | 0.88 | 0.90 |
-| GNN | 0.95 | 0.82 | 0.88 |
-| Ensemble | **0.94** | **0.91** | **0.92** |
-
----
-
-## Real-Time Inference
-
-### Scoring Flow
-
-```python
-def score_transaction(transaction):
-    # Get features
-    features = feature_engine.extract_features(transaction, profile)
-    
-    # Rule-based score
-    rule_score = rule_scorer.calculate(transaction)
-    
-    # ML score (batch for efficiency)
-    ml_score = ml_model.predict_proba(features)
-    
-    # Graph score
-    graph_score = gnn_model.predict(transaction.sender_id, transaction.receiver_id)
-    
-    # Ensemble
-    final_score = ensemble.combine(rule_score, ml_score, graph_score)
-    
-    return final_score
-```
-
----
-
-## Model Versioning
-
-Models are versioned and tracked:
-
-```
-models/
-├── v1.0.0/
-│   ├── xgb_model.json
-│   ├── gnn_model.pt
-│   └── metadata.json
-├── v2.0.0/
-│   ├── xgb_model.json
-│   ├── gnn_model.pt
-│   └── metadata.json
-└── production -> v2.0.0/
-```
-
----
-
-## Continuous Learning
-
-### Online Learning
-
-```python
-# Update model with new labeled data
-def update_model(new_transactions):
-    # Get labels (confirmed fraud or not)
-    labels = get_labels(new_transactions)
-    
-    # Incrementally train
-    ml_model.partial_fit(new_transactions, labels)
-    
-    # Monitor drift
-    if monitor.detect_drift():
-        alert_team()
-```
-
----
-
-## Bias & Fairness
-
-### Mitigation Strategies
-
-1. **Feature Selection** - Avoid discriminatory features
-2. **Re-sampling** - Balance fraud vs legitimate
-3. **Fairness Constraints** - Equal false positive rates across demographics
-4. **Regular Audits** - Quarterly bias reviews
-
----
-
-## Model Deployment
-
-### A/B Testing
-
-```yaml
-apiVersion: serving.kubeflow.org/v1beta1
-kind: InferenceService
-metadata:
-  name: sentinel-ml
-spec:
-  predictor:
-    model:
-      modelFormat:
-        name: xgboost
-      storageUri: "s3://models/sentinel/v2.1.0"
-  canaryTrafficPercent: 10
-```
-
----
-
-## Monitoring
-
-### Key Metrics
-
-- **Prediction Distribution** - Ensure no mode collapse
-- **Feature Drift** - Monitor feature distribution changes
-- **Latency** - P99 should be <20ms
-- **Accuracy** - Track precision/recall over time
-
-### Alerting
-
-```prometheus
-# Alert on model drift
-model_feature_drift > 0.1
-
-# Alert on accuracy drop
-model_precision < 0.85
-```
-
----
-
-## Future Enhancements
-
-### Planned Models
-
-1. **Deep Learning** - LSTM for sequence modeling
-2. **Transfer Learning** - Pre-trained on global fraud data
-3. **Federated Learning** - Train across banks without sharing data
-4. **Real-time ML** - Online learning with feedback loops

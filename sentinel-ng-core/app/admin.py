@@ -323,3 +323,34 @@ async def list_ab_experiments():
     """List all A/B test experiments."""
     from .ab_testing import ab_testing
     return {"experiments": ab_testing.list_experiments()}
+
+# ──────────────────────── PaySim Training ────────────────────────
+
+@router.post("/ml/paysim/train")
+async def train_on_paysim_data(n_samples: int = 50000):
+    """Train all models on PaySim African mobile money data."""
+    from .paysim_loader import train_on_paysim
+    return train_on_paysim(n_samples=n_samples)
+
+# ──────────────────────── H2O AutoML ────────────────────────
+
+@router.post("/ml/h2o/train")
+async def train_h2o_automl(n_samples: int = 50000, max_runtime_secs: int = 300):
+    """Train H2O AutoML for automatic best-model selection."""
+    from .h2o_adapter import h2o_adapter
+    from .paysim_loader import paysim_loader
+    from .ml_pipeline import FEATURE_NAMES
+    X, y = paysim_loader.load_and_transform(max_samples=n_samples)
+    return h2o_adapter.train(X, y, FEATURE_NAMES, max_runtime_secs=max_runtime_secs)
+
+@router.get("/ml/h2o/leaderboard")
+async def h2o_leaderboard():
+    """Get H2O AutoML model leaderboard."""
+    from .h2o_adapter import h2o_adapter
+    return {"leaderboard": h2o_adapter.get_leaderboard(), "metrics": h2o_adapter.metrics}
+
+@router.get("/ml/h2o/importance")
+async def h2o_feature_importance():
+    """Get feature importance from the best H2O model."""
+    from .h2o_adapter import h2o_adapter
+    return h2o_adapter.get_variable_importance()
