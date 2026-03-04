@@ -1,0 +1,141 @@
+# SentinelNG Security
+
+Security architecture, authentication, and compliance overview.
+
+---
+
+## Authentication Methods
+
+### 1. API Key Authentication
+Default authentication for all REST endpoints.
+
+```http
+X-Sentinel-Key: sk_your_api_key_here
+```
+
+- Keys are validated via `security.py` middleware
+- Failed auth returns `403 Forbidden` with a logged error ID
+- Keys should be rotated every 90 days
+
+### 2. JWT Authentication
+Token-based auth for federated bank access.
+
+```bash
+# Generate token
+curl -X POST "http://localhost:8000/v1/admin/gateway/token?bank_code=zenith&role=analyst&tier=STANDARD"
+
+# Use token
+curl -H "Authorization: Bearer eyJ..." http://localhost:8000/v1/score
+```
+
+- HMAC-SHA256 signed
+- Configurable TTL (default: 24 hours)
+- Contains: `bank_id`, `bank_code`, `role`, `tier`
+
+### 3. Multi-Tenant Bank Keys
+Per-bank API keys with tenant isolation via `TenantContext`.
+
+```http
+X-Sentinel-Key: sk_bank_specific_key
+X-Bank-Code: zenith
+```
+
+---
+
+## Rate Limiting
+
+| Tier | Limit | Use Case |
+|------|-------|----------|
+| FREE | 100 req/min | Testing |
+| STANDARD | 1,000 req/min | Single bank |
+| PREMIUM | 10,000 req/min | High-volume bank |
+| UNLIMITED | No limit | Internal services |
+
+Sliding window algorithm for accuracy (not fixed windows).
+
+---
+
+## Data Protection
+
+### Sensitive Data Handling
+- **Card PANs**: Never stored — only SHA-256 hashes
+- **BVN Numbers**: Encrypted at rest, used only for verification calls
+- **API Keys**: Hashed before storage
+- **Passwords**: Not applicable (API-key only system)
+
+### Data Isolation
+- Multi-tenant requests are scoped by `bank_id`
+- Federation data (shared alerts) is stored separately from bank-specific data
+- Kubernetes NetworkPolicies isolate bank namespaces
+
+---
+
+## Input Sanitization
+
+All transaction inputs are sanitized in both Go and Python layers:
+
+```go
+// Go: handlers.go
+input.SenderID = sanitize(input.SenderID)
+input.ReceiverID = sanitize(input.ReceiverID)
+input.Location = sanitize(input.Location)
+```
+
+Characters stripped: `<`, `>`, `"`, `'`, `;`, `--`, `/*`
+
+---
+
+## CORS Configuration
+
+```python
+# main.py
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ALLOWED_ORIGINS.split(","),
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["X-Sentinel-Key", "Content-Type"],
+)
+```
+
+Production: restrict `CORS_ALLOWED_ORIGINS` to your bank's domain only.
+
+---
+
+## Audit Logging
+
+All API requests are logged with:
+- Timestamp
+- Client IP
+- Request method and path
+- Response status
+- Processing duration
+
+```python
+# LoggingMiddleware in main.py
+logger.info(f"[AUDIT] {request.client.host} {request.method} {request.url.path} → {response.status_code} ({duration:.2f}ms)")
+```
+
+---
+
+## Compliance
+
+| Standard | Status | Notes |
+|----------|--------|-------|
+| CBN AML Reporting | ✅ Implemented | CBN-F-102 CSV export |
+| KYC/PEP Screening | ✅ Implemented | PEP, sanctions, fraud watchlists |
+| Data Encryption | ✅ TLS in transit | At-rest via PostgreSQL encryption |
+| PCI-DSS | ⬜ Certification pending | Architecture supports requirements |
+| ISO 27001 | ⬜ Certification pending | Requires organizational audit |
+
+---
+
+## Security Recommendations for Production
+
+1. **Rotate API keys** every 90 days
+2. **Enable TLS** on all NATS connections
+3. **Use Kubernetes Secrets** for all credentials (never env file in production)
+4. **Enable PostgreSQL SSL** with `sslmode=verify-full`
+5. **Set `ENV=production`** to disable debug endpoints
+6. **Restrict CORS** to your bank's domains only
+7. **Enable 3DS and biometrics** for high-risk transactions
+8. **Monitor audit logs** for anomalous admin access patterns
