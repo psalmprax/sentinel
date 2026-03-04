@@ -81,44 +81,78 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 	return c.JSON(assessment)
 }
 
-// Emulates the Python SentinelScorer static rules purely in memory
+// calculateStaticRisk implements a Tier 1 heuristic risk matrix.
+// This is designed for extreme speed (sub-millisecond) before deciding if AI is needed.
 func calculateStaticRisk(txn Transaction) (float64, []string, string, string, string) {
 	score := 0.0
 	var flags []string
-	analysis := "Transaction processed by Go Edge Ingestion."
+	analysis := "Tier 1 Edge Heuristic Analysis: "
 
-	if txn.Amount > 10000 {
-		score += 30
+	// 1. Transaction Value Heuristics
+	if txn.Amount > 50000 {
+		score += 45
+		flags = append(flags, "CRITICAL_AMOUNT")
+	} else if txn.Amount > 10000 {
+		score += 25
 		flags = append(flags, "HIGH_AMOUNT")
+	} else if txn.Amount > 5000 {
+		score += 10
+		flags = append(flags, "ELEVATED_AMOUNT")
 	}
 
-	blacklistedLocations := map[string]bool{
-		"Lagos, Nigeria": true, // Using the demo test location
-		"Abuja, Nigeria": true,
+	// 2. Geographic / Distance Heuristics (Simulated for Go edge)
+	// In a real production system, this would use a fast GeoIP lookup in memory
+	highRiskCountries := map[string]bool{
+		"Nigeria":     true, // Using test data examples
+		"Russia":      true,
+		"North Korea": true,
 	}
 
-	if blacklistedLocations[txn.Location] {
-		score += 40
-		flags = append(flags, "SUSPICIOUS_LOCATION")
+	for country := range highRiskCountries {
+		if strings.Contains(txn.Location, country) {
+			score += 35
+			flags = append(flags, "HIGH_RISK_JURISDICTION")
+			break
+		}
 	}
 
+	// 3. Sender/Receiver Heuristics (Simulated)
+	// E.g., detecting newly created accounts or known bad actors
+	if strings.HasPrefix(txn.ReceiverID, "NEW_") {
+		score += 20
+		flags = append(flags, "NEW_RECIPIENT_ACCOUNT")
+	}
+
+	if txn.SenderID == txn.ReceiverID {
+		score += 15
+		flags = append(flags, "SELF_TRANSFER_ANOMALY")
+	}
+
+	// 4. Currency Anomalies
+	if txn.Currency != "USD" && txn.Currency != "EUR" && txn.Currency != "NGN" {
+		score += 10
+		flags = append(flags, "UNUSUAL_CURRENCY")
+	}
+
+	// Determine final action thresholds
 	level := "LOW"
 	action := "PASS"
 
-	if score > 75 {
+	if score >= 75 {
 		level = "CRITICAL"
 		action = "BLOCK"
-	} else if score > 50 {
+	} else if score >= 50 {
 		level = "HIGH"
 		action = "MANUAL_REVIEW"
-	} else if score > 20 {
+	} else if score >= 20 {
 		level = "MEDIUM"
 		action = "MONITOR"
 	}
 
 	if len(flags) > 0 {
-		analysis += " Detected flags: " + strings.Join(flags, ", ")
+		analysis += "Triggered rules: " + strings.Join(flags, ", ")
 	} else {
+		analysis += "No anomalies detected."
 		flags = append(flags, "NONE")
 	}
 
