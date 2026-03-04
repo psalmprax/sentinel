@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-worker
+  labels:
+    app: sentinel-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sentinel-worker
+  template:
+    metadata:
+      labels:
+        app: sentinel-worker
+    spec:
+      containers:
+      - name: sentinel-worker
+        image: sentinel-worker:latest  # Substitute with registry image in actual deployment
+        command: ["python", "-m", "app.worker"]
+        envFrom:
+        - configMapRef:
+            name: sentinel-config
+        env:
+        - name: GEMINI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: gemini-api-key
+        resources:
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+          requests:
+            cpu: "250m"
+            memory: "256Mi"
