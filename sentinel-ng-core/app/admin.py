@@ -86,12 +86,37 @@ async def resolve_case(investigation_id: int, action: str, resolution_notes: str
         
     session.add(report)
     session.commit()
+
+    # ── Self-Improving Feedback Loop ──
+    # Feed the analyst's decision back into the ML retraining buffer.
+    # REVERSE = confirmed fraud (label 1), DISMISS = false positive (label 0)
+    try:
+        from .realtime_trainer import realtime_trainer
+        from .feature_engineering import feature_extractor
+        from .ml_pipeline import FEATURE_NAMES
+
+        txn = session.get(Transaction, report.transaction_id)
+        if txn:
+            features = feature_extractor.extract_all_features(
+                amount=txn.amount, currency=txn.currency, channel=getattr(txn, 'channel', 'WEB'),
+                timestamp=str(txn.timestamp) if hasattr(txn, 'timestamp') else "2024-01-01T12:00:00Z",
+                sender_id=txn.sender_id, receiver_id=txn.receiver_id,
+            )
+            is_fraud = action.upper() == "REVERSE"
+            realtime_trainer.add_labeled_sample(features, is_fraud)
+            feedback_status = {"fed_to_trainer": True, "label": "FRAUD" if is_fraud else "LEGIT",
+                               "buffer_size": len(realtime_trainer.training_buffer)}
+        else:
+            feedback_status = {"fed_to_trainer": False, "reason": "Transaction not found"}
+    except Exception as e:
+        feedback_status = {"fed_to_trainer": False, "error": str(e)}
     
     return {
         "status": "success", 
         "investigation_id": investigation_id, 
         "new_status": report.status,
-        "core_banking": core_response
+        "core_banking": core_response,
+        "ml_feedback": feedback_status,
     }
 
 # ──────────────────────── Rule Configuration ────────────────────────
@@ -354,3 +379,69 @@ async def h2o_feature_importance():
     """Get feature importance from the best H2O model."""
     from .h2o_adapter import h2o_adapter
     return h2o_adapter.get_variable_importance()
+
+# ──────────────────────── Audit Reports ────────────────────────
+
+@router.get("/audit/summary")
+async def get_audit_summary(session: Session = Depends(get_session)):
+    """Generate executive fraud summary report."""
+    from .audit_export import audit_exporter
+    statement = select(InvestigationReport).order_by(InvestigationReport.id.desc()).limit(100)
+    reports = session.exec(statement).all()
+    cases = [{"transaction_id": r.transaction_id, "status": r.status,
+              "narrative": r.narrative, "transaction_amount": 0} for r in reports]
+    return audit_exporter.generate_executive_summary(cases, {}, {})
+
+@router.get("/audit/export/fraud-summary")
+async def export_fraud_csv(session: Session = Depends(get_session)):
+    """Export fraud summary as CSV download."""
+    from .audit_export import audit_exporter
+    statement = select(InvestigationReport).order_by(InvestigationReport.id.desc()).limit(100)
+    reports = session.exec(statement).all()
+    cases = [{"transaction_id": r.transaction_id, "status": r.status, "narrative": r.narrative,
+              "transaction_amount": 0, "transaction_currency": "NGN"} for r in reports]
+    csv_content = audit_exporter.generate_fraud_summary_csv(cases)
+    return StreamingResponse(io.StringIO(csv_content), media_type="text/csv",
+                             headers={"Content-Disposition": "attachment; filename=fraud-summary.csv"})
+
+# ──────────────────────── Chargeback Management ────────────────────────
+
+@router.post("/chargebacks")
+async def file_chargeback(transaction_id: str, card_scheme: str, reason_code: str,
+                           amount: float, currency: str = "NGN"):
+    """File a new chargeback."""
+    from .chargeback import chargeback_manager
+    return chargeback_manager.file_chargeback(transaction_id, card_scheme, reason_code, amount, currency=currency)
+
+@router.get("/chargebacks")
+async def list_chargebacks(status: str = None, limit: int = 50):
+    """List chargebacks, optionally filtered by status."""
+    from .chargeback import chargeback_manager
+    return {"chargebacks": chargeback_manager.list_chargebacks(status, limit), "stats": chargeback_manager.get_stats()}
+
+@router.post("/chargebacks/{chargeback_id}/resolve")
+async def resolve_chargeback(chargeback_id: str, winner: str, notes: str = ""):
+    """Resolve a chargeback (winner: ISSUER or ACQUIRER)."""
+    from .chargeback import chargeback_manager
+    return chargeback_manager.resolve_chargeback(chargeback_id, winner, notes=notes)
+
+# ──────────────────────── Mobile SDK ────────────────────────
+
+@router.get("/mobile/config")
+async def mobile_sdk_config():
+    """Returns SDK configuration for mobile app initialization."""
+    from .mobile_sdk import mobile_sdk
+    return mobile_sdk.get_sdk_config()
+
+@router.post("/mobile/register")
+async def register_mobile_device(account_id: str, device_id: str,
+                                   push_token: str = None, os_type: str = ""):
+    """Register a mobile device for push notifications and session management."""
+    from .mobile_sdk import mobile_sdk
+    return mobile_sdk.register_device(account_id, device_id, push_token, os_type=os_type)
+
+@router.get("/mobile/stats")
+async def mobile_stats():
+    """Get mobile SDK service statistics."""
+    from .mobile_sdk import mobile_sdk
+    return mobile_sdk.get_stats()
