@@ -1,6 +1,25 @@
 version: '3.8'
 
 services:
+  sentinel-go:
+    build:
+      context: ./sentinel-ng-go
+      dockerfile: Dockerfile
+    ports:
+      - "8081:8081"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8081
+      - DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel
+      - NATS_URL=nats://nats:4222
+      - ENV=production
+      - SENTINEL_API_KEY=sentinel-dev-key
+    depends_on:
+      - postgres
+      - nats
+    networks:
+      - sentinel-mesh
+
   backend:
     build:
       context: ./sentinel-ng-core
