@@ -24,6 +24,7 @@ class AccountProfile(SQLModel, table=True):
     status: AccountStatus = Field(default=AccountStatus.ACTIVE)
     total_deposit_volume: float = 0.0
     total_withdrawal_volume: float = 0.0
+    last_known_imei: Optional[str] = None
     last_known_ip: Optional[str] = None
     last_known_device_id: Optional[str] = None
     last_activity: Optional[str] = None
@@ -36,6 +37,7 @@ class Transaction(SQLModel, table=True):
     currency: str = "NGN"
     channel: str  # ATM, POS, WEB, MOBILE
     terminal_id: Optional[str] = None
+    hardware_imei: Optional[str] = None
     ip_address: Optional[str] = None
     device_fingerprint: Optional[str] = None
     location: Optional[str] = None
@@ -57,6 +59,13 @@ class InvestigationReport(SQLModel, table=True):
     narrative: str
     liability_assignment: str
     status: str
+
+class SystemRule(SQLModel, table=True):
+    """Dynamic risk engine configuration - adjustable without code deployment."""
+    rule_key: str = Field(primary_key=True)
+    rule_value: str
+    description: Optional[str] = None
+    category: str = "scoring"  # scoring, velocity, kyc, notification
 
 # Non-persistent models can remain as SQLModel without table=True (similar to Pydantic)
 class MeshQueryResponse(SQLModel):

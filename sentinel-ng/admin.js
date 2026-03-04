@@ -196,5 +196,134 @@ btnReverse.addEventListener('click', () => {
 
 btnDismiss.addEventListener('click', () => resolveCase("DISMISS", "Analyst marked as legitimate."));
 
+// ──────────────────────── Tab Switching ────────────────────────
+const tabCases = document.getElementById('tabCases');
+const tabRules = document.getElementById('tabRules');
+const casesPanel = document.querySelector('.bg-gray-800.rounded-xl.border.border-gray-700.shadow-2xl.overflow-hidden.flex.flex-col');
+const statsPanel = document.querySelector('.mb-6.grid');
+const rulesPanel = document.getElementById('rulesPanel');
+
+tabCases.addEventListener('click', () => {
+    tabCases.className = "px-4 py-2 bg-blue-600 text-white rounded-lg text-sm transition-colors shadow-lg tab-btn active";
+    tabRules.className = "px-4 py-2 bg-gray-700 text-gray-300 hover:bg-gray-600 rounded-lg text-sm transition-colors tab-btn";
+    casesPanel.classList.remove('hidden');
+    statsPanel.classList.remove('hidden');
+    rulesPanel.classList.add('hidden');
+});
+
+tabRules.addEventListener('click', () => {
+    tabRules.className = "px-4 py-2 bg-blue-600 text-white rounded-lg text-sm transition-colors shadow-lg tab-btn active";
+    tabCases.className = "px-4 py-2 bg-gray-700 text-gray-300 hover:bg-gray-600 rounded-lg text-sm transition-colors tab-btn";
+    casesPanel.classList.add('hidden');
+    statsPanel.classList.add('hidden');
+    rulesPanel.classList.remove('hidden');
+    loadRules();
+});
+
+// ──────────────────────── Rule Configuration ────────────────────────
+const rulesContainer = document.getElementById('rulesContainer');
+
+async function loadRules() {
+    rulesContainer.innerHTML = '<p class="text-gray-500">Loading rules...</p>';
+    try {
+        const res = await fetch(`${API_BASE}/v1/admin/rules`, {
+            headers: { "X-Sentinel-Key": API_KEY }
+        });
+        if (!res.ok) throw new Error("Failed to fetch rules");
+        const data = await res.json();
+        renderRules(data.rules);
+    } catch (e) {
+        rulesContainer.innerHTML = '<p class="text-red-500">Error loading rules.</p>';
+    }
+}
+
+function renderRules(rules) {
+    rulesContainer.innerHTML = "";
+
+    // Group rules by category
+    const categories = {};
+    rules.forEach(r => {
+        if (!categories[r.category]) categories[r.category] = [];
+        categories[r.category].push(r);
+    });
+
+    for (const [cat, catRules] of Object.entries(categories)) {
+        const catLabel = cat.charAt(0).toUpperCase() + cat.slice(1);
+        const section = document.createElement("div");
+        section.className = "col-span-2 mb-2";
+        section.innerHTML = `<h3 class="text-sm font-bold text-blue-400 uppercase tracking-wider border-b border-gray-700 pb-2 mb-3">${catLabel} Rules</h3>`;
+        rulesContainer.appendChild(section);
+
+        catRules.forEach(r => {
+            const card = document.createElement("div");
+            card.className = "bg-gray-900/50 rounded-lg p-4 border border-gray-700";
+            card.innerHTML = `
+        <div class="flex justify-between items-start mb-2">
+          <div>
+            <p class="text-sm font-medium text-white">${r.rule_key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}</p>
+            <p class="text-xs text-gray-500 mt-1">${r.description || ''}</p>
+          </div>
+        </div>
+        <div class="flex items-center space-x-2 mt-3">
+          <input type="text" value="${r.rule_value}" id="input-${r.rule_key}" 
+                 class="flex-1 bg-gray-800 border border-gray-600 rounded-lg px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none">
+          <button onclick="saveRule('${r.rule_key}')" 
+                  class="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs transition-colors">
+            Save
+          </button>
+        </div>
+      `;
+            rulesContainer.appendChild(card);
+        });
+    }
+}
+
+window.saveRule = async function (ruleKey) {
+    const input = document.getElementById(`input-${ruleKey}`);
+    const newValue = input.value;
+
+    try {
+        const res = await fetch(`${API_BASE}/v1/admin/rules/${ruleKey}?new_value=${encodeURIComponent(newValue)}`, {
+            method: "PUT",
+            headers: { "X-Sentinel-Key": API_KEY }
+        });
+        if (!res.ok) throw new Error("Failed to update rule");
+
+        // Flash green border to confirm
+        input.classList.add("border-green-500");
+        setTimeout(() => input.classList.remove("border-green-500"), 1500);
+    } catch (e) {
+        input.classList.add("border-red-500");
+        setTimeout(() => input.classList.remove("border-red-500"), 1500);
+    }
+};
+
+// ──────────────────────── CBN-F-102 Export ────────────────────────
+const btnExportCBN = document.getElementById('btnExportCBN');
+btnExportCBN.addEventListener('click', async () => {
+    btnExportCBN.innerText = "Generating...";
+    btnExportCBN.disabled = true;
+
+    try {
+        const res = await fetch(`${API_BASE}/v1/admin/reports/cbn`, {
+            headers: { "X-Sentinel-Key": API_KEY }
+        });
+        if (!res.ok) throw new Error("Failed to generate report");
+
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "CBN-F-102-Report.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+    } catch (e) {
+        alert("Error generating CBN report.");
+    } finally {
+        btnExportCBN.innerText = "Export CBN-F-102";
+        btnExportCBN.disabled = false;
+    }
+});
+
 // Initial Load
 document.addEventListener("DOMContentLoaded", loadCases);

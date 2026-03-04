@@ -1,10 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlmodel import Session, select
 from typing import List, Dict, Any
 from .database import get_session
-from .models import InvestigationReport, Transaction
+from .models import InvestigationReport, Transaction, SystemRule
 from .security import verify_api_key
 from .core_banking_adapter import core_adapter
+from .cbn_reporter import generate_cbn_f102_csv
+import io
 
 router = APIRouter(
     prefix="/v1/admin",
@@ -12,19 +15,40 @@ router = APIRouter(
     dependencies=[Depends(verify_api_key)]
 )
 
+# ──────────────────────── Default Rules ────────────────────────
+DEFAULT_RULES = [
+    {"rule_key": "high_amount_threshold", "rule_value": "500000", "description": "Transaction amount (NGN) above which the risk score gets a major boost", "category": "scoring"},
+    {"rule_key": "medium_amount_threshold", "rule_value": "100000", "description": "Transaction amount (NGN) above which the risk score gets a minor boost", "category": "scoring"},
+    {"rule_key": "velocity_window_hours", "rule_value": "24", "description": "Time window (hours) for tracking transaction velocity per account", "category": "velocity"},
+    {"rule_key": "max_transactions_per_window", "rule_value": "10", "description": "Max transactions per velocity window before flagging", "category": "velocity"},
+    {"rule_key": "auto_freeze_score", "rule_value": "95", "description": "Risk score above which the account is automatically frozen", "category": "scoring"},
+    {"rule_key": "mfa_threshold_score", "rule_value": "60", "description": "Risk score above which MFA is required", "category": "scoring"},
+    {"rule_key": "kyc_watchlist_enabled", "rule_value": "true", "description": "Enable KYC/AML watchlist screening on all transactions", "category": "kyc"},
+    {"rule_key": "notification_sms_enabled", "rule_value": "true", "description": "Enable SMS notifications for high-risk events", "category": "notification"},
+    {"rule_key": "notification_email_enabled", "rule_value": "true", "description": "Enable Email notifications for high-risk events", "category": "notification"},
+]
+
+def seed_default_rules(session: Session):
+    """Seeds default rules if the table is empty."""
+    existing = session.exec(select(SystemRule)).all()
+    if not existing:
+        for rule_data in DEFAULT_RULES:
+            session.add(SystemRule(**rule_data))
+        session.commit()
+
+# ──────────────────────── Case Management ────────────────────────
+
 @router.get("/cases")
 async def get_investigation_cases(session: Session = Depends(get_session)):
     """
     Fetches all investigation reports along with their original transaction details 
     for the human analysts to review.
     """
-    # Fetch latest 50 investigations
     statement = select(InvestigationReport).order_by(InvestigationReport.id.desc()).limit(50)
     reports = session.exec(statement).all()
     
     cases = []
     for rep in reports:
-        # Fetch associated transaction
         txn = session.get(Transaction, rep.transaction_id)
         cases.append({
             "investigation_id": rep.id,
@@ -69,3 +93,41 @@ async def resolve_case(investigation_id: int, action: str, resolution_notes: str
         "new_status": report.status,
         "core_banking": core_response
     }
+
+# ──────────────────────── Rule Configuration ────────────────────────
+
+@router.get("/rules")
+async def get_system_rules(session: Session = Depends(get_session)):
+    """Returns all configurable system rules for the risk engine."""
+    seed_default_rules(session)
+    rules = session.exec(select(SystemRule)).all()
+    return {"rules": [{"rule_key": r.rule_key, "rule_value": r.rule_value, "description": r.description, "category": r.category} for r in rules]}
+
+@router.put("/rules/{rule_key}")
+async def update_system_rule(rule_key: str, new_value: str, session: Session = Depends(get_session)):
+    """Updates a specific rule's value. Used by the Admin UI to tune risk thresholds."""
+    rule = session.get(SystemRule, rule_key)
+    if not rule:
+        raise HTTPException(status_code=404, detail=f"Rule '{rule_key}' not found")
+    
+    rule.rule_value = new_value
+    session.add(rule)
+    session.commit()
+    
+    return {"status": "success", "rule_key": rule_key, "new_value": new_value}
+
+# ──────────────────────── CBN-F-102 Regulatory Reporting ────────────────────────
+
+@router.get("/reports/cbn")
+async def generate_cbn_report(session: Session = Depends(get_session)):
+    """
+    Generates a CBN-F-102 Anti-Money Laundering compliance report as a downloadable CSV.
+    """
+    csv_content = generate_cbn_f102_csv(session)
+    
+    return StreamingResponse(
+        io.StringIO(csv_content),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=CBN-F-102-Report.csv"}
+    )
+
