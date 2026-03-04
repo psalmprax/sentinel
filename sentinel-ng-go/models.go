@@ -7,16 +7,28 @@ import (
 )
 
 type Transaction struct {
-	TransactionID string    `json:"transaction_id" gorm:"primaryKey"`
-	Amount        float64   `json:"amount"`
-	Currency      string    `json:"currency"`
-	SenderID      string    `json:"sender_id"`
-	ReceiverID    string    `json:"receiver_id"`
-	Channel       string    `json:"channel"`
-	TerminalID    string    `json:"terminal_id"`
-	Location      string    `json:"location"`
-	Description   string    `json:"description"`
-	Timestamp     time.Time `json:"timestamp"`
+	TransactionID     string    `json:"transaction_id" gorm:"primaryKey"`
+	Amount            float64   `json:"amount"`
+	Currency          string    `json:"currency"`
+	SenderID          string    `json:"sender_id"`
+	ReceiverID        string    `json:"receiver_id"`
+	Channel           string    `json:"channel"`
+	TerminalID        string    `json:"terminal_id"`
+	IPAddress         string    `json:"ip_address"`
+	DeviceFingerprint string    `json:"device_fingerprint"`
+	Location          string    `json:"location"`
+	Description       string    `json:"description"`
+	Timestamp         time.Time `json:"timestamp"`
+}
+
+type AccountProfile struct {
+	AccountID             string  `json:"account_id" gorm:"primaryKey"`
+	Status                string  `json:"status"` // ACTIVE, FROZEN, UNDER_INVESTIGATION
+	TotalDepositVolume    float64 `json:"total_deposit_volume"`
+	TotalWithdrawalVolume float64 `json:"total_withdrawal_volume"`
+	LastKnownIP           string  `json:"last_known_ip"`
+	LastKnownDeviceID     string  `json:"last_known_device_id"`
+	LastActivity          string  `json:"last_activity"`
 }
 
 type RiskAssessment struct {
@@ -31,14 +43,16 @@ type RiskAssessment struct {
 
 // Struct for the incoming score request (matches Python API)
 type ScoreRequest struct {
-	TransactionID string  `json:"transaction_id"`
-	Amount        float64 `json:"amount"`
-	Currency      string  `json:"currency"`
-	SenderID      string  `json:"sender_id"`
-	ReceiverID    string  `json:"receiver_id"`
-	Channel       string  `json:"channel"`
-	TerminalID    string  `json:"terminal_id"`
-	Location      string  `json:"location"`
-	Description   string  `json:"description"`
-	Timestamp     string  `json:"timestamp"`
+	TransactionID     string  `json:"transaction_id"`
+	Amount            float64 `json:"amount"`
+	Currency          string  `json:"currency"`
+	SenderID          string  `json:"sender_id"`
+	ReceiverID        string  `json:"receiver_id"`
+	Channel           string  `json:"channel"`
+	TerminalID        string  `json:"terminal_id"`
+	IPAddress         string  `json:"ip_address"`
+	DeviceFingerprint string  `json:"device_fingerprint"`
+	Location          string  `json:"location"`
+	Description       string  `json:"description"`
+	Timestamp         string  `json:"timestamp"`
 }

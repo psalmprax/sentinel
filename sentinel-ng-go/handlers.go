@@ -29,16 +29,36 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 	}
 
 	txn := Transaction{
-		TransactionID: req.TransactionID,
-		Amount:        req.Amount,
-		Currency:      req.Currency,
-		SenderID:      req.SenderID,
-		ReceiverID:    req.ReceiverID,
-		Channel:       strings.ToUpper(strings.TrimSpace(req.Channel)),
-		TerminalID:    strings.TrimSpace(req.TerminalID),
-		Location:      req.Location,
-		Description:   strings.TrimSpace(req.Description),
-		Timestamp:     parsedTime,
+		TransactionID:     req.TransactionID,
+		Amount:            req.Amount,
+		Currency:          req.Currency,
+		SenderID:          req.SenderID,
+		ReceiverID:        req.ReceiverID,
+		Channel:           strings.ToUpper(strings.TrimSpace(req.Channel)),
+		TerminalID:        strings.TrimSpace(req.TerminalID),
+		IPAddress:         strings.TrimSpace(req.IPAddress),
+		DeviceFingerprint: strings.TrimSpace(req.DeviceFingerprint),
+		Location:          req.Location,
+		Description:       strings.TrimSpace(req.Description),
+		Timestamp:         parsedTime,
+	}
+
+	// 0. Pre-Check: Account Lockdown & Behavioral Profiling
+	var profile AccountProfile
+	// Attempt to load the sender's profile
+	result := DB.First(&profile, "account_id = ?", txn.SenderID)
+	if result.Error != nil {
+		// New account, create an active profile
+		profile = AccountProfile{
+			AccountID:             txn.SenderID,
+			Status:                "ACTIVE",
+			TotalDepositVolume:    0,
+			TotalWithdrawalVolume: 0,
+			LastKnownIP:           txn.IPAddress,
+			LastKnownDeviceID:     txn.DeviceFingerprint,
+			LastActivity:          txn.Timestamp.Format(time.RFC3339),
+		}
+		DB.Create(&profile)
 	}
 
 	// 1. Persist Transaction
@@ -48,8 +68,15 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		})
 	}
 
-	// 2. High-Speed Static Scoring
-	score, flags, level, action, analysis := calculateStaticRisk(txn)
+	// 2. High-Speed Static Scoring (Now includes Profile context)
+	score, flags, level, action, analysis := calculateStaticRisk(txn, profile)
+
+	// Update Behavioral Profile Volumes
+	profile.TotalWithdrawalVolume += txn.Amount
+	profile.LastKnownIP = txn.IPAddress
+	profile.LastKnownDeviceID = txn.DeviceFingerprint
+	profile.LastActivity = txn.Timestamp.Format(time.RFC3339)
+	DB.Save(&profile)
 
 	assessment := RiskAssessment{
 		TransactionID:     txn.TransactionID,
@@ -84,14 +111,41 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 	return c.JSON(assessment)
 }
 
-// calculateStaticRisk implements a Tier 1 heuristic risk matrix.
-// This is designed for extreme speed (sub-millisecond) before deciding if AI is needed.
-func calculateStaticRisk(txn Transaction) (float64, []string, string, string, string) {
+// calculateStaticRisk implements a Tier 1 heuristic risk matrix with Contextual Profiling.
+func calculateStaticRisk(txn Transaction, profile AccountProfile) (float64, []string, string, string, string) {
 	score := 0.0
 	var flags []string
 	analysis := "Tier 1 Edge Heuristic Analysis: "
 
-	// 1. Transaction Value & Channel Heuristics
+	// --- 0. IMMEDIATE LOCKDOWN CHECK ---
+	if profile.Status == "FROZEN" {
+		flags = append(flags, "ACCOUNT_LOCKED")
+		return 100.0, flags, "CRITICAL", "BLOCK", analysis + "Transaction rejected; account is frozen due to prior compromise."
+	}
+	if profile.Status == "UNDER_INVESTIGATION" {
+		score += 50
+		flags = append(flags, "ACTIVE_INVESTIGATION")
+	}
+
+	// --- 1. IDENTITY & DEVICE HEURISTICS ---
+	if txn.DeviceFingerprint != "" && profile.LastKnownDeviceID != "" && txn.DeviceFingerprint != profile.LastKnownDeviceID {
+		score += 25
+		flags = append(flags, "NEW_DEVICE_FINGERPRINT")
+	}
+
+	if txn.IPAddress != "" && profile.LastKnownIP != "" && txn.IPAddress != profile.LastKnownIP {
+		score += 15
+		flags = append(flags, "NEW_IP_ADDRESS")
+	}
+
+	// --- 2. BEHAVIORAL VELOCITY ---
+	// If cumulative withdrawals suddenly exceed cumulative deposits by a massive margin
+	if profile.TotalDepositVolume > 0 && (profile.TotalWithdrawalVolume+txn.Amount) > (profile.TotalDepositVolume*2.0) {
+		score += 30
+		flags = append(flags, "EXCESSIVE_WITHDRAWAL_VELOCITY")
+	}
+
+	// --- 3. TRANSACTION VALUE & CHANNEL HEURISTICS ---
 	if txn.Amount > 50000 {
 		score += 45
 		flags = append(flags, "CRITICAL_AMOUNT")
@@ -103,19 +157,15 @@ func calculateStaticRisk(txn Transaction) (float64, []string, string, string, st
 		flags = append(flags, "ELEVATED_AMOUNT")
 	}
 
-	// Channel-specific velocity limits (e.g. ATM cash out limits)
 	if txn.Channel == "ATM" && txn.Amount > 2000 {
 		score += 30
 		flags = append(flags, "SUSPICIOUS_ATM_WITHDRAWAL_VELOCITY")
 	}
 
-	// 2. Geographic & Distance Heuristics (In-Country / Inter-City)
-	// Example: Identifying high-risk terminal/location mismatches.
-
+	// --- 4. GEOGRAPHIC / DISTANCE HEURISTICS ---
 	highRiskCountries := map[string]bool{
 		"North Korea": true,
 	}
-
 	for country := range highRiskCountries {
 		if strings.Contains(txn.Location, country) {
 			score += 35
@@ -124,14 +174,12 @@ func calculateStaticRisk(txn Transaction) (float64, []string, string, string, st
 		}
 	}
 
-	// Analyze inter-city vs in-city anomalies (Simulated Check)
-	// In production, we compare the terminal's registered city with the user's home city
 	if txn.Channel == "POS" && strings.Contains(txn.Location, "Lagos") && strings.Contains(txn.Description, "Inter-City") {
 		score += 20
 		flags = append(flags, "INTER_CITY_POS_ANOMALY")
 	}
 
-	// 3. Sender/Receiver & Terminal Heuristics
+	// --- 5. NETWORK SENDER/RECEIVER HEURISTICS ---
 	if strings.HasPrefix(txn.ReceiverID, "NEW_") {
 		score += 20
 		flags = append(flags, "NEW_RECIPIENT_ACCOUNT")
@@ -142,19 +190,18 @@ func calculateStaticRisk(txn Transaction) (float64, []string, string, string, st
 		flags = append(flags, "WEB_SELF_TRANSFER_ANOMALY")
 	}
 
-	// Terminal ID blacklisting
 	if strings.HasPrefix(txn.TerminalID, "TERM_BLACK_") {
 		score += 50
 		flags = append(flags, "BLACKLISTED_TERMINAL")
 	}
 
-	// 4. Currency Anomalies
 	if txn.Currency != "USD" && txn.Currency != "EUR" && txn.Currency != "NGN" {
 		score += 10
 		flags = append(flags, "UNUSUAL_CURRENCY")
 	}
 
 	// Determine final action thresholds
+
 	level := "LOW"
 	action := "PASS"
 

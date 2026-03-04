@@ -14,6 +14,20 @@ class Action(str, Enum):
     FREEZE = "ACCOUNT_FREEZE"
     REVIEW = "MANUAL_REVIEW"
 
+class AccountStatus(str, Enum):
+    ACTIVE = "ACTIVE"
+    FROZEN = "FROZEN"
+    UNDER_INVESTIGATION = "UNDER_INVESTIGATION"
+
+class AccountProfile(SQLModel, table=True):
+    account_id: str = Field(primary_key=True)
+    status: AccountStatus = Field(default=AccountStatus.ACTIVE)
+    total_deposit_volume: float = 0.0
+    total_withdrawal_volume: float = 0.0
+    last_known_ip: Optional[str] = None
+    last_known_device_id: Optional[str] = None
+    last_activity: Optional[str] = None
+
 class Transaction(SQLModel, table=True):
     transaction_id: str = Field(primary_key=True)
     sender_id: str
@@ -22,6 +36,8 @@ class Transaction(SQLModel, table=True):
     currency: str = "NGN"
     channel: str  # ATM, POS, WEB, MOBILE
     terminal_id: Optional[str] = None
+    ip_address: Optional[str] = None
+    device_fingerprint: Optional[str] = None
     location: Optional[str] = None
     description: Optional[str] = None
     timestamp: str
