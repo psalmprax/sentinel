@@ -138,6 +138,21 @@ async def health_check():
         "nats": "connected" if broker.nc and broker.nc.is_connected else "disconnected"
     }
 
+@app.websocket("/ws/alerts/{account_id}")
+async def websocket_endpoint(websocket: WebSocket, account_id: str):
+    """
+    Real-time alert pushes to the user's mobile app or web dashboard.
+    """
+    await notifier.connect(account_id, websocket)
+    try:
+        while True:
+            # Keep connection alive
+            await websocket.receive_text()
+    except Exception as e:
+        logger.warning(f"WebSocket closed: {e}")
+    finally:
+        notifier.disconnect(account_id, websocket)
+
 @app.post("/v1/account/{account_id}/freeze", dependencies=[Depends(get_api_key)], tags=["Security"])
 async def freeze_account(account_id: str, reason: str = "Suspected Compromise", session: Session = Depends(get_session)):
     """
