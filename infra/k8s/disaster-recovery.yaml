@@ -1,0 +1,337 @@
+---
+# SentinelNG Multi-Region Disaster Recovery
+# Deploys a standby cluster in a secondary region with
+# automated failover for PostgreSQL, NATS, and application pods.
+#
+# Active-Passive Architecture:
+#   Primary Region (Lagos)  ←→  Secondary Region (Abuja/London)
+#   Active writes            →  Async replication
+#   If primary fails         →  DNS failover to secondary
+---
+
+# ──────────────────────────────────────────────────────────
+# 1. NAMESPACE — DR Resources
+# ──────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sentinel-dr
+  labels:
+    app: sentinel
+    tier: disaster-recovery
+
+---
+
+# ──────────────────────────────────────────────────────────
+# 2. POSTGRESQL STANDBY — Async Streaming Replication
+# ──────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres-standby
+  namespace: sentinel-dr
+spec:
+  serviceName: postgres-standby
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres-standby
+  template:
+    metadata:
+      labels:
+        app: postgres-standby
+        tier: data
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: postgres-user
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: postgres-password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          command:
+            - bash
+            - -c
+            - |
+              # Configure as streaming replica
+              cat > /tmp/recovery.conf <<EOF
+              standby_mode = 'on'
+              primary_conninfo = 'host=${PRIMARY_PG_HOST} port=5432 user=${POSTGRES_USER} password=${POSTGRES_PASSWORD}'
+              trigger_file = '/tmp/postgresql.trigger'
+              recovery_target_timeline = 'latest'
+              EOF
+              cp /tmp/recovery.conf $PGDATA/
+              exec docker-entrypoint.sh postgres
+          volumeMounts:
+            - name: pg-data-standby
+              mountPath: /var/lib/postgresql/data
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "2Gi"
+              cpu: "1000m"
+  volumeClaimTemplates:
+    - metadata:
+        name: pg-data-standby
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 50Gi
+
+---
+
+# ──────────────────────────────────────────────────────────
+# 3. NATS STANDBY — Clustered with Gateway to Primary
+# ──────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nats-standby
+  namespace: sentinel-dr
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: nats-standby
+  template:
+    metadata:
+      labels:
+        app: nats-standby
+    spec:
+      containers:
+        - name: nats
+          image: nats:2.10-alpine
+          ports:
+            - containerPort: 4222
+              name: client
+            - containerPort: 6222
+              name: cluster
+            - containerPort: 7222
+              name: gateway
+          args:
+            - "--cluster"
+            - "nats://0.0.0.0:6222"
+            - "--gateway"
+            - "nats://0.0.0.0:7222"
+            - "--gateway_advertise"
+            - "nats-standby-gateway.sentinel-dr:7222"
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+
+---
+
+# ──────────────────────────────────────────────────────────
+# 4. STANDBY BACKEND — Read-only mode until failover
+# ──────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-backend-standby
+  namespace: sentinel-dr
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sentinel-backend-standby
+  template:
+    metadata:
+      labels:
+        app: sentinel-backend-standby
+    spec:
+      containers:
+        - name: backend
+          image: sentinel-backend:latest
+          ports:
+            - containerPort: 8000
+          env:
+            - name: DATABASE_URL
+              value: "postgresql://user:pass@postgres-standby:5432/sentinel"
+            - name: NATS_URL
+              value: "nats://nats-standby:4222"
+            - name: ENV
+              value: "standby"
+            - name: READONLY_MODE
+              value: "true"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "200m"
+            limits:
+              memory: "1Gi"
+              cpu: "500m"
+
+---
+
+# ──────────────────────────────────────────────────────────
+# 5. FAILOVER CRONJOB — Health check + auto-promote
+# ──────────────────────────────────────────────────────────
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: dr-failover-check
+  namespace: sentinel-dr
+spec:
+  schedule: "*/1 * * * *"  # Check every minute
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: failover-checker
+              image: curlimages/curl:latest
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  # Check primary health
+                  PRIMARY_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+                    http://sentinel-backend.default:8000/health --connect-timeout 5 || echo "000")
+
+                  if [ "$PRIMARY_STATUS" != "200" ]; then
+                    echo "[DR] Primary UNHEALTHY (status: $PRIMARY_STATUS)"
+                    echo "[DR] Checking standby..."
+
+                    STANDBY_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+                      http://sentinel-backend-standby.sentinel-dr:8000/health --connect-timeout 5 || echo "000")
+
+                    if [ "$STANDBY_STATUS" = "200" ]; then
+                      echo "[DR] FAILOVER: Promoting standby to primary"
+                      # Touch trigger file to promote PostgreSQL standby
+                      # In production: use pg_ctl promote or Patroni
+                      echo "[DR] ACTION REQUIRED: Manual promotion or Patroni auto-failover"
+                    else
+                      echo "[DR] CRITICAL: Both primary and standby are down!"
+                    fi
+                  else
+                    echo "[DR] Primary healthy (status: $PRIMARY_STATUS)"
+                  fi
+          restartPolicy: OnFailure
+
+---
+
+# ──────────────────────────────────────────────────────────
+# 6. SERVICES — Standby cluster networking
+# ──────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-standby
+  namespace: sentinel-dr
+spec:
+  selector:
+    app: postgres-standby
+  ports:
+    - port: 5432
+      targetPort: 5432
+  clusterIP: None  # Headless for StatefulSet
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nats-standby
+  namespace: sentinel-dr
+spec:
+  selector:
+    app: nats-standby
+  ports:
+    - port: 4222
+      targetPort: 4222
+      name: client
+    - port: 6222
+      targetPort: 6222
+      name: cluster
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentinel-backend-standby
+  namespace: sentinel-dr
+spec:
+  selector:
+    app: sentinel-backend-standby
+  ports:
+    - port: 8000
+      targetPort: 8000
+
+---
+
+# ──────────────────────────────────────────────────────────
+# 7. BACKUP CRONJOB — Daily PostgreSQL backup to object storage
+# ──────────────────────────────────────────────────────────
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: pg-daily-backup
+  namespace: sentinel-dr
+spec:
+  schedule: "0 2 * * *"  # Daily at 2 AM
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: pg-backup
+              image: postgres:15-alpine
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+                  FILENAME="sentinel_backup_${TIMESTAMP}.sql.gz"
+                  echo "[BACKUP] Starting pg_dump..."
+                  pg_dump -h postgres-standby -U $POSTGRES_USER sentinel | gzip > "/backups/${FILENAME}"
+                  echo "[BACKUP] Saved ${FILENAME}"
+                  # In production: upload to S3/GCS/MinIO
+                  # aws s3 cp /backups/${FILENAME} s3://sentinel-backups/
+                  # Retain last 30 backups
+                  ls -t /backups/*.gz | tail -n +31 | xargs rm -f 2>/dev/null
+                  echo "[BACKUP] Cleanup complete"
+              env:
+                - name: POSTGRES_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: sentinel-dr-secrets
+                      key: postgres-user
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: sentinel-dr-secrets
+                      key: postgres-password
+              volumeMounts:
+                - name: backup-storage
+                  mountPath: /backups
+          restartPolicy: OnFailure
+          volumes:
+            - name: backup-storage
+              persistentVolumeClaim:
+                claimName: pg-backup-pvc

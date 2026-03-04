@@ -445,3 +445,36 @@ async def mobile_stats():
     """Get mobile SDK service statistics."""
     from .mobile_sdk import mobile_sdk
     return mobile_sdk.get_stats()
+
+# ──────────────────────── Voice Biometrics ────────────────────────
+
+@router.post("/biometrics/voice/verify")
+async def verify_voice_biometric(account_id: str, voice_sample_hash: str = ""):
+    """Verify voice biometric for phone/IVR banking authentication."""
+    from .biometric_adapter import biometric_service
+    result = await biometric_service.verify_voice(account_id, voice_sample_hash)
+    return result.to_dict() if hasattr(result, 'to_dict') else {
+        "account_id": account_id, "biometric_type": "VOICE",
+        "verified": result.verified, "confidence": result.confidence_score,
+        "risk_adjustment": result.risk_adjustment,
+    }
+
+@router.post("/biometrics/fingerprint/verify")
+async def verify_fingerprint(account_id: str, fingerprint_hash: str = ""):
+    """Verify fingerprint biometric."""
+    from .biometric_adapter import biometric_service
+    result = await biometric_service.verify_fingerprint(account_id, fingerprint_hash)
+    return result.to_dict() if hasattr(result, 'to_dict') else {
+        "account_id": account_id, "biometric_type": "FINGERPRINT",
+        "verified": result.verified, "confidence": result.confidence_score,
+    }
+
+@router.post("/biometrics/face/verify")
+async def verify_face(account_id: str, face_hash: str = ""):
+    """Verify face ID biometric."""
+    from .biometric_adapter import biometric_service
+    result = await biometric_service.verify_face(account_id, face_hash)
+    return result.to_dict() if hasattr(result, 'to_dict') else {
+        "account_id": account_id, "biometric_type": "FACE",
+        "verified": result.verified, "confidence": result.confidence_score,
+    }
