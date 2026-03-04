@@ -131,3 +131,52 @@ async def generate_cbn_report(session: Session = Depends(get_session)):
         headers={"Content-Disposition": "attachment; filename=CBN-F-102-Report.csv"}
     )
 
+# ──────────────────────── ML Model Management ────────────────────────
+
+@router.post("/ml/train")
+async def train_ml_model(n_samples: int = 50000):
+    """
+    Triggers ML model training with synthetic data.
+    In production: train on real historical transaction data from Kafka.
+    """
+    from .ml_pipeline import train_initial_model
+    metrics = train_initial_model(n_samples=n_samples)
+    return {"status": "success", "metrics": metrics}
+
+@router.post("/ml/score")
+async def ml_score_transaction(
+    amount: float,
+    currency: str = "NGN",
+    channel: str = "WEB",
+    timestamp: str = None,
+    sender_id: str = "UNKNOWN",
+    receiver_id: str = "UNKNOWN",
+):
+    """
+    Scores a transaction using the ML dynamic scoring engine.
+    Returns probability-based risk assessment.
+    """
+    from datetime import datetime
+    from .ml_scorer import ml_scorer
+    result = ml_scorer.score_transaction(
+        amount=amount,
+        currency=currency,
+        channel=channel,
+        timestamp=timestamp or datetime.utcnow().isoformat(),
+        sender_id=sender_id,
+        receiver_id=receiver_id,
+    )
+    return result
+
+@router.get("/ml/status")
+async def ml_model_status():
+    """Returns the current ML model status and metadata."""
+    from .ml_pipeline import MODEL_PATH, METADATA_PATH
+    import json
+    
+    if METADATA_PATH.exists():
+        with open(METADATA_PATH) as f:
+            metadata = json.load(f)
+        return {"status": "loaded", "metadata": metadata}
+    else:
+        return {"status": "no_model", "message": "No model trained yet. Call POST /v1/admin/ml/train"}

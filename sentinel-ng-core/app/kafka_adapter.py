@@ -1,0 +1,155 @@
+"""
+Kafka Streaming Adapter
+High-throughput event streaming for production-scale transaction processing.
+Supplements NATS for scenarios requiring guaranteed delivery and replay.
+"""
+import os
+import json
+import time
+import logging
+from typing import Optional, Callable
+
+logger = logging.getLogger("sentinel.kafka")
+
+
+class KafkaStreamingAdapter:
+    """
+    Apache Kafka adapter for high-throughput transaction streaming.
+    
+    Use alongside NATS:
+    - NATS: Low-latency pub/sub for real-time alerts (fire-and-forget)
+    - Kafka: Durable streaming for audit replay, ML training data, and analytics
+    
+    Topics:
+    - sentinel.transactions     - Raw transaction stream (for ML training)
+    - sentinel.risk.alerts      - Scored risk alerts
+    - sentinel.investigations   - Completed Gemini investigations
+    - sentinel.federation       - Inter-bank federation events
+    """
+
+    TOPIC_TRANSACTIONS = "sentinel.transactions"
+    TOPIC_RISK_ALERTS = "sentinel.risk.alerts"
+    TOPIC_INVESTIGATIONS = "sentinel.investigations"
+    TOPIC_FEDERATION = "sentinel.federation"
+
+    def __init__(self):
+        self.producer = None
+        self.consumer = None
+        self.bootstrap_servers = os.getenv("KAFKA_BROKERS", "localhost:9092")
+        self.is_connected = False
+
+    async def connect_producer(self):
+        """Initialize Kafka producer for publishing events."""
+        try:
+            from aiokafka import AIOKafkaProducer
+            self.producer = AIOKafkaProducer(
+                bootstrap_servers=self.bootstrap_servers,
+                value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+                key_serializer=lambda k: k.encode("utf-8") if k else None,
+                acks="all",  # Guarantee durability
+                compression_type="gzip",
+                linger_ms=5,  # Batch for efficiency
+            )
+            await self.producer.start()
+            self.is_connected = True
+            logger.info(f"[KAFKA] Producer connected to {self.bootstrap_servers}")
+        except ImportError:
+            logger.warning("[KAFKA] aiokafka not installed. Kafka streaming disabled.")
+            self._setup_mock_producer()
+        except Exception as e:
+            logger.error(f"[KAFKA] Producer connection failed: {e}")
+            self._setup_mock_producer()
+
+    async def connect_consumer(self, topics: list, group_id: str = "sentinel-workers"):
+        """Initialize Kafka consumer for processing events."""
+        try:
+            from aiokafka import AIOKafkaConsumer
+            self.consumer = AIOKafkaConsumer(
+                *topics,
+                bootstrap_servers=self.bootstrap_servers,
+                group_id=group_id,
+                value_deserializer=lambda v: json.loads(v.decode("utf-8")),
+                auto_offset_reset="earliest",
+                enable_auto_commit=True,
+            )
+            await self.consumer.start()
+            logger.info(f"[KAFKA] Consumer connected, subscribed to {topics}")
+        except ImportError:
+            logger.warning("[KAFKA] aiokafka not installed. Kafka consumer disabled.")
+        except Exception as e:
+            logger.error(f"[KAFKA] Consumer connection failed: {e}")
+
+    def _setup_mock_producer(self):
+        """Fallback mock producer that logs events instead of publishing."""
+        class MockProducer:
+            async def send(self, topic, value=None, key=None):
+                logger.info(f"[KAFKA-MOCK] Would publish to {topic}: key={key}")
+                return None
+            async def stop(self):
+                pass
+
+        self.producer = MockProducer()
+        self.is_connected = True  # Mark as "connected" so code doesn't break
+        logger.info("[KAFKA] Using mock producer (development mode)")
+
+    async def publish_transaction(self, transaction_id: str, data: dict):
+        """Publish raw transaction to the durable stream for ML training."""
+        if self.producer:
+            data["_kafka_timestamp"] = time.time()
+            await self.producer.send(
+                self.TOPIC_TRANSACTIONS,
+                value=data,
+                key=transaction_id
+            )
+
+    async def publish_risk_alert(self, transaction_id: str, risk_data: dict):
+        """Publish scored risk alert for downstream processing."""
+        if self.producer:
+            await self.producer.send(
+                self.TOPIC_RISK_ALERTS,
+                value=risk_data,
+                key=transaction_id
+            )
+
+    async def publish_investigation(self, investigation_id: str, report: dict):
+        """Publish completed investigation for audit trail."""
+        if self.producer:
+            await self.producer.send(
+                self.TOPIC_INVESTIGATIONS,
+                value=report,
+                key=investigation_id
+            )
+
+    async def publish_federation_event(self, bank_code: str, event: dict):
+        """Publish inter-bank federation event."""
+        if self.producer:
+            await self.producer.send(
+                self.TOPIC_FEDERATION,
+                value=event,
+                key=bank_code
+            )
+
+    async def consume_stream(self, callback: Callable):
+        """Process events from Kafka in a continuous loop."""
+        if not self.consumer:
+            logger.warning("[KAFKA] No consumer available")
+            return
+
+        try:
+            async for msg in self.consumer:
+                await callback(msg.topic, msg.key, msg.value)
+        except Exception as e:
+            logger.error(f"[KAFKA] Consumer error: {e}")
+
+    async def disconnect(self):
+        """Gracefully close connections."""
+        if self.producer:
+            await self.producer.stop()
+        if self.consumer:
+            await self.consumer.stop()
+        self.is_connected = False
+        logger.info("[KAFKA] Disconnected")
+
+
+# Singleton
+kafka_adapter = KafkaStreamingAdapter()
