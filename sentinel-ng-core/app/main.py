@@ -19,6 +19,7 @@ from .investigator import SentinelInvestigator, SentinelFederation
 from .security import SentinelInsider, SentinelAuth
 from .database import init_db, get_session
 from .broker import SentinelBroker
+from .admin import router as admin_router
 
 # Load environment variables
 load_dotenv()
@@ -137,6 +138,9 @@ async def health_check():
         "database": "connected",
         "nats": "connected" if broker.nc and broker.nc.is_connected else "disconnected"
     }
+
+# Register Routers
+app.include_router(admin_router)
 
 @app.websocket("/ws/alerts/{account_id}")
 async def websocket_endpoint(websocket: WebSocket, account_id: str):
