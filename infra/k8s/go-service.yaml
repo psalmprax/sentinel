@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-go
+  labels:
+    app: sentinel-go
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: sentinel-go
+  template:
+    metadata:
+      labels:
+        app: sentinel-go
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+      - name: sentinel-go
+        image: sentinel-go:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8081
+        envFrom:
+        - configMapRef:
+            name: sentinel-config
+        env:
+        - name: SENTINEL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: sentinel-api-key
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8081
+          initialDelaySeconds: 5
+          periodSeconds: 15
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8081
+          initialDelaySeconds: 5
+          periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentinel-go
+  labels:
+    app: sentinel-go
+spec:
+  selector:
+    app: sentinel-go
+  ports:
+    - protocol: TCP
+      port: 8081
+      targetPort: 8081
