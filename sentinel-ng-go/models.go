@@ -14,6 +14,7 @@ type Transaction struct {
 	ReceiverID        string    `json:"receiver_id"`
 	Channel           string    `json:"channel"`
 	TerminalID        string    `json:"terminal_id"`
+	HardwareIMEI      string    `json:"hardware_imei"`
 	IPAddress         string    `json:"ip_address"`
 	DeviceFingerprint string    `json:"device_fingerprint"`
 	Location          string    `json:"location"`
@@ -26,6 +27,7 @@ type AccountProfile struct {
 	Status                string  `json:"status"` // ACTIVE, FROZEN, UNDER_INVESTIGATION
 	TotalDepositVolume    float64 `json:"total_deposit_volume"`
 	TotalWithdrawalVolume float64 `json:"total_withdrawal_volume"`
+	LastKnownIMEI         string  `json:"last_known_imei"`
 	LastKnownIP           string  `json:"last_known_ip"`
 	LastKnownDeviceID     string  `json:"last_known_device_id"`
 	LastActivity          string  `json:"last_activity"`
@@ -50,6 +52,7 @@ type ScoreRequest struct {
 	ReceiverID        string  `json:"receiver_id"`
 	Channel           string  `json:"channel"`
 	TerminalID        string  `json:"terminal_id"`
+	HardwareIMEI      string  `json:"hardware_imei"`
 	IPAddress         string  `json:"ip_address"`
 	DeviceFingerprint string  `json:"device_fingerprint"`
 	Location          string  `json:"location"`

@@ -36,6 +36,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		ReceiverID:        req.ReceiverID,
 		Channel:           strings.ToUpper(strings.TrimSpace(req.Channel)),
 		TerminalID:        strings.TrimSpace(req.TerminalID),
+		HardwareIMEI:      strings.TrimSpace(req.HardwareIMEI),
 		IPAddress:         strings.TrimSpace(req.IPAddress),
 		DeviceFingerprint: strings.TrimSpace(req.DeviceFingerprint),
 		Location:          req.Location,
@@ -54,6 +55,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 			Status:                "ACTIVE",
 			TotalDepositVolume:    0,
 			TotalWithdrawalVolume: 0,
+			LastKnownIMEI:         txn.HardwareIMEI,
 			LastKnownIP:           txn.IPAddress,
 			LastKnownDeviceID:     txn.DeviceFingerprint,
 			LastActivity:          txn.Timestamp.Format(time.RFC3339),
@@ -73,6 +75,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 
 	// Update Behavioral Profile Volumes
 	profile.TotalWithdrawalVolume += txn.Amount
+	profile.LastKnownIMEI = txn.HardwareIMEI
 	profile.LastKnownIP = txn.IPAddress
 	profile.LastKnownDeviceID = txn.DeviceFingerprint
 	profile.LastActivity = txn.Timestamp.Format(time.RFC3339)
@@ -128,6 +131,12 @@ func calculateStaticRisk(txn Transaction, profile AccountProfile) (float64, []st
 	}
 
 	// --- 1. IDENTITY & DEVICE HEURISTICS ---
+	// High Confidence Hardware Spoof Check
+	if txn.HardwareIMEI != "" && profile.LastKnownIMEI != "" && txn.HardwareIMEI != profile.LastKnownIMEI {
+		score += 35
+		flags = append(flags, "HARDWARE_IMEI_MISMATCH")
+	}
+
 	if txn.DeviceFingerprint != "" && profile.LastKnownDeviceID != "" && txn.DeviceFingerprint != profile.LastKnownDeviceID {
 		score += 25
 		flags = append(flags, "NEW_DEVICE_FINGERPRINT")
