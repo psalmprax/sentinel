@@ -70,21 +70,21 @@ Formal investigation referrals between banks.
 
 ### Register a Bank
 ```bash
-curl -X POST http://localhost:8000/v1/tenant/banks \
+curl -X POST http://localhost:8010/v1/tenant/banks \
   -H "X-Sentinel-Key: admin_key" \
   -d "bank_code=zenith&bank_name=Zenith%20Bank&bank_type=COMMERCIAL"
 ```
 
 ### Share an Alert
 ```bash
-curl -X POST http://localhost:8000/v1/tenant/alerts/share \
+curl -X POST http://localhost:8010/v1/tenant/alerts/share \
   -H "X-Sentinel-Key: bank_key" \
   -d "alert_type=MULE_DETECTED&severity=HIGH&account_id=ACC_999&description=Suspected%20mule"
 ```
 
 ### Query Cross-Bank
 ```bash
-curl http://localhost:8000/v1/tenant/query/ACC_999 \
+curl http://localhost:8010/v1/tenant/query/ACC_999 \
   -H "X-Sentinel-Key: bank_key"
 ```
 

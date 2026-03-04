@@ -79,14 +79,14 @@ Transaction → Feature Extraction (35 features)
 ### Bootstrap with Synthetic Data
 
 ```bash
-curl -X POST "http://localhost:8000/v1/admin/ml/train?n_samples=50000" \
+curl -X POST "http://localhost:8010/v1/admin/ml/train?n_samples=50000" \
   -H "X-Sentinel-Key: your_key"
 ```
 
 ### Train Ensemble
 
 ```bash
-curl -X POST "http://localhost:8000/v1/admin/ml/ensemble/train?n_samples=50000" \
+curl -X POST "http://localhost:8010/v1/admin/ml/ensemble/train?n_samples=50000" \
   -H "X-Sentinel-Key: your_key"
 ```
 
@@ -118,11 +118,11 @@ The `realtime_trainer.py` module provides continuous model improvement:
 
 ```bash
 # Check retraining status
-curl http://localhost:8000/v1/admin/ml/retrain/status \
+curl http://localhost:8010/v1/admin/ml/retrain/status \
   -H "X-Sentinel-Key: your_key"
 
 # Force retrain
-curl -X POST http://localhost:8000/v1/admin/ml/retrain \
+curl -X POST http://localhost:8010/v1/admin/ml/retrain \
   -H "X-Sentinel-Key: your_key"
 ```
 
@@ -143,7 +143,7 @@ Detects 6 structural fraud patterns:
 
 ```bash
 # Analyze full graph
-curl http://localhost:8000/v1/admin/graph/analyze \
+curl http://localhost:8010/v1/admin/graph/analyze \
   -H "X-Sentinel-Key: your_key"
 ```
 

@@ -6,7 +6,7 @@ services:
       context: ./sentinel-ng-go
       dockerfile: Dockerfile
     ports:
-      - "8081:8081"
+      - "8011:8081" # Host 8011 → Container 8081 (avoids Viral Forge & AfroAgric 8081)
     environment:
       - HOST=0.0.0.0
       - PORT=8081
@@ -25,7 +25,7 @@ services:
       context: ./sentinel-ng-core
       dockerfile: Dockerfile
     ports:
-      - "8000:8000"
+      - "8010:8000" # Host 8010 → Container 8000 (avoids Viral Forge & AfroAgric 8000)
     environment:
       - HOST=0.0.0.0
       - PORT=8000
@@ -61,15 +61,15 @@ services:
       - POSTGRES_PASSWORD=sentinel
       - POSTGRES_DB=sentinel
     ports:
-      - "5432:5432"
+      - "5433:5432" # Host 5433 → Container 5432 (avoids Viral Forge & AfroAgric 5432)
     networks:
       - sentinel-mesh
 
   nats:
     image: nats:latest
     ports:
-      - "4222:4222"
-      - "8222:8222" # HTTP management port
+      - "4223:4222" # Host 4223 → Container 4222 (avoids NSP 4222)
+      - "8223:8222" # NATS HTTP management
     networks:
       - sentinel-mesh
 

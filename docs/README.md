@@ -32,9 +32,9 @@ docker-compose up -d
 # Access the services
 # Frontend: http://localhost:5173
 # Admin Dashboard: http://localhost:5173/admin.html
-# API: http://localhost:8000
-# API Docs: http://localhost:8000/docs
-# Go Ingestion: http://localhost:8081
+# API: http://localhost:8010
+# API Docs: http://localhost:8010/docs
+# Go Ingestion: http://localhost:8011
 ```
 
 ---

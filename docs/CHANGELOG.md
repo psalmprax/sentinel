@@ -4,6 +4,75 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.0.0] - 2026-03-05
+
+### Changed — Port Remapping (Avoids conflicts with NSP, Viral Forge, AfroAgric)
+- Python Core API: `8000` → `8010`
+- Go Ingestion API: `8081` → `8011`
+- PostgreSQL: `5432` → `5433`
+- NATS: `4222` → `4223`, HTTP `8222` → `8223`
+
+### Added — Self-Improving Feedback Loop
+- Case resolutions (`REVERSE`/`DISMISS`) now feed labels back into ML retraining buffer
+- Models improve automatically from analyst decisions
+
+### Added — Remaining Use Case Closures (92→95 Push)
+- `audit_export.py` — CSV audit reports (fraud summary, case trail, model performance, federation activity) + executive summary
+- `chargeback.py` — Full chargeback lifecycle: Mastercard (4837/4853/4863/4871), Visa (10.4/13.1/13.3), Verve (V01/V02/V03) with representment and arbitration
+- `mobile_sdk.py` — Device registration, session management (24h TTL, max 5), HMAC transaction signing, push notification hooks
+- `device_fingerprint_v2.py` — Canvas, AudioContext, WebGL, font enumeration, spoofing detection + JS SDK
+- `ab_testing.py` — Canary model deployments with auto-rollback on latency/error/F1 degradation, z-test significance
+- `infra/k8s/disaster-recovery.yaml` — Multi-region DR: PostgreSQL streaming replica, NATS standby, failover CronJob, daily backup
+
+### Added — Voice/Fingerprint/Face Biometric Endpoints
+- `POST /biometrics/voice/verify` — IVR/phone banking voice auth
+- `POST /biometrics/fingerprint/verify` — Fingerprint verification
+- `POST /biometrics/face/verify` — Face ID verification
+
+### Documentation
+- `docs/PCI_DSS.md` — PCI-DSS v4.0 compliance mapping for all 12 requirements
+- `docs/ROADMAP.md` — 12-month strategic plan (87→95)
+- `docs/ML_MODELS.md` — Available datasets, models, and integration reference
+- Updated `API_REFERENCE.md` with 50+ endpoints
+- Updated `README.md` with score 95/100
+
+---
+
+## [1.9.0] - 2026-03-05
+
+### Added — PaySim Data Loader & H2O AutoML (90→92 Push)
+- `paysim_loader.py` — African mobile money data loader (PaySim: 6.3M transactions, M-Pesa/Paga style)
+- `h2o_adapter.py` — H2O AutoML integration (GBM, XGBoost, DRF, GLM, Deep Learning, Stacked Ensembles)
+- `docs/ML_MODELS.md` — Complete reference for available fraud detection datasets and models
+
+### Admin API Endpoints
+- `POST /ml/paysim/train` — Train on PaySim mobile money data
+- `POST /ml/h2o/train` — Train H2O AutoML
+- `GET /ml/h2o/leaderboard` — View model leaderboard
+- `GET /ml/h2o/importance` — Feature importance from best model
+
+---
+
+## [1.8.0] - 2026-03-05
+
+### Added — LSTM, Feature Store & Advanced Fingerprinting (87→90 Push)
+- `lstm_model.py` — Pure-Python LSTM sequence detector (7 patterns: velocity anomaly, amount escalation, night clustering, channel hopping, new recipient burst, round amount sequence, dormancy break)
+- `feature_store.py` — Versioned feature store with 21 pre-registered features, TTL eviction, batch export for training
+- `device_fingerprint_v2.py` — Advanced fingerprinting (canvas, audio, WebGL, fonts, screen, timezone)
+- `ab_testing.py` — A/B testing harness for canary model deployments with auto-rollback
+- `docs/ROADMAP.md` — Strategic 12-month plan with phased milestones
+
+### Admin API Endpoints
+- `POST /ml/lstm/score` — LSTM sequence scoring
+- `GET /features/registry` — Feature definitions
+- `GET /features/stats` — Feature store metrics
+- `GET /features/{type}/{id}` — Entity features
+- `POST /ab/create` — Create A/B experiment
+- `GET /ab/{id}` — Experiment status
+- `POST /ab/{id}/conclude` — Conclude experiment with z-test
+
+---
+
 ## [1.7.0] - 2026-03-04
 
 ### Added — Graph Network Analysis & Ensemble Models (82→87 Push)

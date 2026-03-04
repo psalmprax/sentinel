@@ -92,19 +92,19 @@ Transaction → Feature Engineering (35 features)
 ### Train on PaySim Data
 ```bash
 # Train all models on PaySim mobile money patterns
-curl -X POST "http://localhost:8000/v1/admin/ml/paysim/train?n_samples=50000" \
+curl -X POST "http://localhost:8010/v1/admin/ml/paysim/train?n_samples=50000" \
   -H "X-Sentinel-Key: your_key"
 ```
 
 ### Train Ensemble
 ```bash
-curl -X POST "http://localhost:8000/v1/admin/ml/ensemble/train?n_samples=50000" \
+curl -X POST "http://localhost:8010/v1/admin/ml/ensemble/train?n_samples=50000" \
   -H "X-Sentinel-Key: your_key"
 ```
 
 ### Train H2O AutoML
 ```bash
-curl -X POST "http://localhost:8000/v1/admin/ml/h2o/train" \
+curl -X POST "http://localhost:8010/v1/admin/ml/h2o/train" \
   -H "X-Sentinel-Key: your_key"
 ```
 
@@ -116,7 +116,7 @@ unzip /tmp/paysim/paysim1.zip -d /tmp/paysim/
 
 # Set path and train
 export PAYSIM_CSV_PATH=/tmp/paysim/PS_20174392719_1491204439457_log.csv
-curl -X POST "http://localhost:8000/v1/admin/ml/paysim/train?n_samples=100000"
+curl -X POST "http://localhost:8010/v1/admin/ml/paysim/train?n_samples=100000"
 ```
 
 ---

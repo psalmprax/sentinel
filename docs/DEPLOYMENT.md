@@ -40,9 +40,9 @@ docker-compose up -d
 
 - Frontend: http://localhost:5173
 - Admin: http://localhost:5173/admin.html
-- API: http://localhost:8000
-- API Docs: http://localhost:8000/docs
-- NATS: localhost:4222
+- API: http://localhost:8010
+- API Docs: http://localhost:8010/docs
+- NATS: localhost:4223
 
 ---
 
@@ -277,7 +277,7 @@ readinessProbe:
 
 ### Prometheus Metrics
 
-Access at: `http://localhost:8000/metrics`
+Access at: `http://localhost:8010/metrics`
 
 Key metrics:
 - `http_requests_total` - Request count

@@ -22,10 +22,10 @@ Token-based auth for federated bank access.
 
 ```bash
 # Generate token
-curl -X POST "http://localhost:8000/v1/admin/gateway/token?bank_code=zenith&role=analyst&tier=STANDARD"
+curl -X POST "http://localhost:8010/v1/admin/gateway/token?bank_code=zenith&role=analyst&tier=STANDARD"
 
 # Use token
-curl -H "Authorization: Bearer eyJ..." http://localhost:8000/v1/score
+curl -H "Authorization: Bearer eyJ..." http://localhost:8010/v1/score
 ```
 
 - HMAC-SHA256 signed
