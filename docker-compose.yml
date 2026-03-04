@@ -1,0 +1,59 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./sentinel-ng-core
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel
+      - NATS_URL=nats://nats:4222
+      - ENV=production
+    depends_on:
+      - postgres
+      - nats
+    networks:
+      - sentinel-mesh
+
+  worker:
+    build:
+      context: ./sentinel-ng-core
+      dockerfile: Dockerfile
+    command: python -m app.worker
+    environment:
+      - DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel
+      - NATS_URL=nats://nats:4222
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - ENV=production
+    depends_on:
+      - postgres
+      - nats
+    networks:
+      - sentinel-mesh
+
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      - POSTGRES_USER=sentinel
+      - POSTGRES_PASSWORD=sentinel
+      - POSTGRES_DB=sentinel
+    ports:
+      - "5432:5432"
+    networks:
+      - sentinel-mesh
+
+  nats:
+    image: nats:latest
+    ports:
+      - "4222:4222"
+      - "8222:8222" # HTTP management port
+    networks:
+      - sentinel-mesh
+
+networks:
+  sentinel-mesh:
+    driver: bridge

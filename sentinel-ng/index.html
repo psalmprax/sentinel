@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SentinelNG — AI-Powered National Fraud Prevention Strategy</title>
+  <meta name="description"
+    content="SentinelNG: Nigeria's AI-powered fraud prevention strategy delivering 80%+ fraud reduction across banks, fintechs, and telcos. Executive dashboard for stakeholders." />
+  <meta property="og:title" content="SentinelNG — National Fraud Prevention Strategy" />
+  <meta property="og:description"
+    content="₦52B fraud baseline → 80% reduction. AI-powered defense for Nigeria's financial ecosystem." />
+  <meta property="og:type" content="website" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800;900&display=swap"
+    rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml"
+    href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛡️</text></svg>" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+
+<body>
+  <!-- Navigation -->
+  <nav class="navbar" id="navbar">
+    <div class="nav-container">
+      <a href="#hero" class="nav-brand">
+        <span class="brand-icon">🛡️</span>
+        <span class="brand-text">Sentinel<span class="brand-accent">NG</span></span>
+      </a>
+      <button class="nav-toggle" id="navToggle" aria-label="Toggle navigation">
+        <span></span><span></span><span></span>
+      </button>
+      <ul class="nav-links" id="navLinks">
+        <li><a href="#matrix" class="nav-link">Fraud Matrix</a></li>
+        <li><a href="#roi" class="nav-link">ROI Model</a></li>
+        <li><a href="#rollout" class="nav-link">Rollout Strategy</a></li>
+        <li><a href="#comparison" class="nav-link">Evolution</a></li>
+        <li><a href="#monitor" class="nav-link">Monitor</a></li>
+        <li><a href="#governance" class="nav-link">Governance</a></li>
+        <li><a href="#impact" class="nav-link">Impact</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <main>
+    <!-- Hero Section -->
+    <section class="hero" id="hero">
+      <div class="hero-bg-effects">
+        <div class="orb orb-1"></div>
+        <div class="orb orb-2"></div>
+        <div class="orb orb-3"></div>
+        <div class="grid-overlay"></div>
+      </div>
+      <div class="hero-content">
+        <div class="shield-container animate-on-scroll">
+          <div class="shield-glow"></div>
+          <div class="shield-icon">🛡️</div>
+        </div>
+        <h1 class="hero-title animate-on-scroll">
+          Sentinel<span class="text-gradient">NG</span>
+        </h1>
+        <p class="hero-subtitle animate-on-scroll">AI-Powered National Fraud Prevention Strategy</p>
+        <p class="hero-desc animate-on-scroll">
+          A comprehensive ecosystem-wide deployment framework involving banks, fintechs, telcos,
+          and coordination with the Central Bank of Nigeria &amp; NIBSS.
+        </p>
+        <div class="hero-stats animate-on-scroll">
+          <div class="stat-card">
+            <div class="stat-value" data-target="52" data-prefix="₦" data-suffix="B">₦0B</div>
+            <div class="stat-label">Annual Fraud Baseline</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" data-target="80" data-suffix="%">0%</div>
+            <div class="stat-label">Target Reduction</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" data-target="3.5" data-suffix="x" data-decimal="true">0x</div>
+            <div class="stat-label">Maximum ROI</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value" data-target="36" data-suffix=" Mo">0 Mo</div>
+            <div class="stat-label">Full Rollout</div>
+          </div>
+        </div>
+        <a href="#matrix" class="hero-cta animate-on-scroll">
+          Explore the Strategy
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 5v14M5 12l7 7 7-7" />
+          </svg>
+        </a>
+      </div>
+    </section>
+
+    <!-- Fraud Coverage Matrix -->
+    <section class="section" id="matrix">
+      <div class="container">
+        <div class="section-header animate-on-scroll">
+          <span class="section-tag">01</span>
+          <h2 class="section-title">Fraud Coverage Matrix</h2>
+          <p class="section-desc">Threat vs. Control coverage across Nigeria's digital financial ecosystem</p>
+        </div>
+
+        <div class="matrix-table-wrapper animate-on-scroll">
+          <div class="table-scroll">
+            <table class="matrix-table" id="matrixTable">
+              <thead>
+                <tr>
+                  <th>Fraud Type</th>
+                  <th>Loss Share</th>
+                  <th>AI/Agent Controls</th>
+                  <th>Prevention Rate</th>
+                  <th>Net Impact</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-prevention="67">
+                  <td class="fraud-type">
+                    <span class="fraud-icon">🎭</span>
+                    APP / Social Engineering
+                  </td>
+                  <td><span class="loss-badge high">30–35%</span></td>
+                  <td class="controls-cell">Behavioral AI, scam nudges, mule scoring, LLM call analysis</td>
+                  <td>
+                    <div class="prevention-bar-container">
+                      <div class="prevention-bar" style="--bar-width: 67%"><span>60–75%</span></div>
+                    </div>
+                  </td>
+                  <td><span class="impact-value positive">20–26%↓</span></td>
+                </tr>
+                <tr data-prevention="85">
+                  <td class="fraud-type">
+                    <span class="fraud-icon">🔐</span>
+                    Account Takeover (OTP/SIM)
+                  </td>
+                  <td><span class="loss-badge high">20–25%</span></td>
+                  <td class="controls-cell">Push auth, SIM cooling, telco API, device binding</td>
+                  <td>
+                    <div class="prevention-bar-container">
+                      <div class="prevention-bar excellent" style="--bar-width: 85%"><span>80–90%</span></div>
+                    </div>
+                  </td>
+                  <td><span class="impact-value positive">16–22%↓</span></td>
+                </tr>
+                <tr data-prevention="80">
+                  <td class="fraud-type">
+                    <span class="fraud-icon">🕸️</span>
+                    Mule Networks
+                  </td>
+                  <td><span class="loss-badge medium">10–15%</span></td>
+                  <td class="controls-cell">GNN fraud graph, cross-bank mesh</td>
+                  <td>
+                    <div class="prevention-bar-container">
+                      <div class="prevention-bar good" style="--bar-width: 80%"><span>75–85%</span></div>
+                    </div>
+                  </td>
+                  <td><span class="impact-value positive">8–12%↓</span></td>
+                </tr>
+                <tr data-prevention="60">
+                  <td class="fraud-type">
+                    <span class="fraud-icon">🕵️</span>
+                    Insider / Mole Fraud
+                  </td>
+                  <td><span class="loss-badge medium">10–15%</span></td>
+                  <td class="controls-cell">Staff anomaly AI, access monitoring, audit bots</td>
+                  <td>
+                    <div class="prevention-bar-container">
+                      <div class="prevention-bar moderate" style="--bar-width: 60%"><span>50–70%</span></div>
+                    </div>
+                  </td>
+                  <td><span class="impact-value positive">6–10%↓</span></td>
+                </tr>
+                <tr data-prevention="67">
+                  <td class="fraud-type">
+                    <span class="fraud-icon">🏪</span>
+                    Agency / POS Fraud
+                  </td>
+                  <td><span class="loss-badge low">5–10%</span></td>
+                  <td class="controls-cell">Agent risk scoring, geo analytics</td>
+                  <td>
+                    <div class="prevention-bar-container">
+                      <div class="prevention-bar" style="--bar-width: 67%"><span>60–75%</span></div>
+                    </div>
+                  </td>
+                  <td><span class="impact-value positive">3–7%↓</span></td>
+                </tr>
+                <tr data-prevention="77">
+                  <td class="fraud-type">
+                    <span class="fraud-icon">💳</span>
+                    Card / ATM Fraud
+                  </td>
+                  <td><span class="loss-badge low">5–10%</span></td>
+                  <td class="controls-cell">ATM edge AI, withdrawal velocity</td>
+                  <td>
+                    <div class="prevention-bar-container">
+                      <div class="prevention-bar good" style="--bar-width: 77%"><span>70–85%</span></div>
+                    </div>
+                  </td>
+                  <td><span class="impact-value positive">4–8%↓</span></td>
+                </tr>
+                <tr data-prevention="67">
+                  <td class="fraud-type">
+                    <span class="fraud-icon">👤</span>
+                    Synthetic Identity
+                  </td>
+                  <td><span class="loss-badge low">5–8%</span></td>
+                  <td class="controls-cell">Identity graph, biometric liveness</td>
+                  <td>
+                    <div class="prevention-bar-container">
+                      <div class="prevention-bar" style="--bar-width: 67%"><span>60–75%</span></div>
+                    </div>
+                  </td>
+                  <td><span class="impact-value positive">3–6%↓</span></td>
+                </tr>
+                <tr data-prevention="60">
+                  <td class="fraud-type">
+                    <span class="fraud-icon">📧</span>
+                    Corporate / BEC
+                  </td>
+                  <td><span class="loss-badge low">3–5%</span></td>
+                  <td class="controls-cell">Vendor anomaly AI</td>
+                  <td>
+                    <div class="prevention-bar-container">
+                      <div class="prevention-bar moderate" style="--bar-width: 60%"><span>50–70%</span></div>
+                    </div>
+                  </td>
+                  <td><span class="impact-value positive">2–3%↓</span></td>
+                </tr>
+                <tr data-prevention="60">
+                  <td class="fraud-type">
+                    <span class="fraud-icon">🪙</span>
+                    Crypto Laundering
+                  </td>
+                  <td><span class="loss-badge low">2–4%</span></td>
+                  <td class="controls-cell">Wallet clustering intelligence</td>
+                  <td>
+                    <div class="prevention-bar-container">
+                      <div class="prevention-bar moderate" style="--bar-width: 60%"><span>50–70%</span></div>
+                    </div>
+                  </td>
+                  <td><span class="impact-value positive">1–2%↓</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Aggregated Impact -->
+        <div class="aggregate-cards animate-on-scroll">
+          <div class="agg-card conservative">
+            <div class="agg-icon">🟡</div>
+            <h3>Conservative Deployment</h3>
+            <div class="agg-range">65–72%</div>
+            <p>Total Fraud Reduction</p>
+          </div>
+          <div class="agg-card optimized">
+            <div class="agg-icon">🟢</div>
+            <h3>Optimized Ecosystem</h3>
+            <div class="agg-range">75–85%</div>
+            <p>Total Fraud Reduction</p>
+          </div>
+          <div class="agg-card note">
+            <div class="agg-icon">⚠️</div>
+            <h3>Realistic Ceiling</h3>
+            <div class="agg-range">&lt; 85%</div>
+            <p>Due to human behavioral risk &amp; evolving tactics</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ROI & Economic Impact Model -->
+    <section class="section section-alt" id="roi">
+      <div class="container">
+        <div class="section-header animate-on-scroll">
+          <span class="section-tag">02</span>
+          <h2 class="section-title">ROI & Economic Impact Model</h2>
+          <p class="section-desc">Industry fraud losses ≈ ₦52B annually — three deployment scenarios modeled</p>
+        </div>
+
+        <div class="roi-grid animate-on-scroll">
+          <!-- Scenario A -->
+          <div class="roi-card scenario-a">
+            <div class="roi-header">
+              <span class="scenario-badge">Scenario A</span>
+              <h3>Partial Adoption</h3>
+              <p class="scenario-scope">Major 5 Banks Only</p>
+            </div>
+            <div class="roi-body">
+              <div class="roi-metric">
+                <span class="metric-label">Fraud Reduction</span>
+                <div class="metric-bar-wrap">
+                  <div class="metric-bar" style="--bar-pct: 45%"></div>
+                </div>
+                <span class="metric-val">45%</span>
+              </div>
+              <div class="roi-finance">
+                <div class="finance-row">
+                  <span>Recovered / Prevented</span>
+                  <strong class="text-green">₦23.4B</strong>
+                </div>
+                <div class="finance-row">
+                  <span>Annual System Cost</span>
+                  <strong class="text-red">₦8–10B</strong>
+                </div>
+                <div class="finance-row highlight">
+                  <span>Net Industry Gain</span>
+                  <strong class="text-gold">₦13–15B</strong>
+                </div>
+              </div>
+              <div class="roi-badge-wrap">
+                <div class="roi-multiplier">2.3x <span>ROI</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Scenario B -->
+          <div class="roi-card scenario-b featured">
+            <div class="featured-ribbon">Recommended</div>
+            <div class="roi-header">
+              <span class="scenario-badge">Scenario B</span>
+              <h3>Broad Adoption</h3>
+              <p class="scenario-scope">Banks + Top Fintechs</p>
+            </div>
+            <div class="roi-body">
+              <div class="roi-metric">
+                <span class="metric-label">Fraud Reduction</span>
+                <div class="metric-bar-wrap">
+                  <div class="metric-bar" style="--bar-pct: 70%"></div>
+                </div>
+                <span class="metric-val">70%</span>
+              </div>
+              <div class="roi-finance">
+                <div class="finance-row">
+                  <span>Recovered / Prevented</span>
+                  <strong class="text-green">₦36.4B</strong>
+                </div>
+                <div class="finance-row">
+                  <span>Annual System Cost</span>
+                  <strong class="text-red">₦12–15B</strong>
+                </div>
+                <div class="finance-row highlight">
+                  <span>Net Industry Gain</span>
+                  <strong class="text-gold">₦21–24B</strong>
+                </div>
+              </div>
+              <div class="roi-badge-wrap">
+                <div class="roi-multiplier">2.5–3x <span>ROI</span></div>
+              </div>
+              <ul class="roi-benefits">
+                <li>Lower dispute handling costs</li>
+                <li>Reduced reputational loss</li>
+                <li>Improved customer trust</li>
+                <li>Lower regulatory penalties</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- Scenario C -->
+          <div class="roi-card scenario-c">
+            <div class="roi-header">
+              <span class="scenario-badge">Scenario C</span>
+              <h3>Full Ecosystem</h3>
+              <p class="scenario-scope">Banks + Fintechs + Telcos + NIBSS Mesh</p>
+            </div>
+            <div class="roi-body">
+              <div class="roi-metric">
+                <span class="metric-label">Fraud Reduction</span>
+                <div class="metric-bar-wrap">
+                  <div class="metric-bar" style="--bar-pct: 80%"></div>
+                </div>
+                <span class="metric-val">80%</span>
+              </div>
+              <div class="roi-finance">
+                <div class="finance-row">
+                  <span>Recovered / Prevented</span>
+                  <strong class="text-green">₦41.6B</strong>
+                </div>
+                <div class="finance-row">
+                  <span>Annual System Cost</span>
+                  <strong class="text-red">₦15–18B</strong>
+                </div>
+                <div class="finance-row highlight">
+                  <span>Net Industry Gain</span>
+                  <strong class="text-gold">₦23–26B</strong>
+                </div>
+              </div>
+              <div class="roi-badge-wrap">
+                <div class="roi-multiplier">2.5–3.5x <span>ROI</span></div>
+              </div>
+              <ul class="roi-benefits">
+                <li>Africa's most secure digital finance market</li>
+                <li>Increased foreign fintech investment</li>
+                <li>Lower fraud insurance premiums</li>
+                <li>Stronger capital retention</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Phased National Rollout -->
+    <section class="section" id="rollout">
+      <div class="container">
+        <div class="section-header animate-on-scroll">
+          <span class="section-tag">03</span>
+          <h2 class="section-title">Phased National Rollout Strategy</h2>
+          <p class="section-desc">Regulator-backed, phased deployment across 36 months</p>
+        </div>
+
+        <div class="timeline">
+          <!-- Phase 1 -->
+          <div class="timeline-item animate-on-scroll" data-phase="1">
+            <div class="timeline-marker phase-green">
+              <span>1</span>
+            </div>
+            <div class="timeline-card phase-green-card">
+              <div class="phase-header">
+                <span class="phase-badge green">Phase 1</span>
+                <span class="phase-duration">0–6 Months</span>
+              </div>
+              <h3>🟢 Core Risk Containment</h3>
+              <div class="phase-focus">
+                <h4>Focus Areas</h4>
+                <ul>
+                  <li>Real-time transaction AI scoring</li>
+                  <li>Device binding</li>
+                  <li>SIM-change cooling rules</li>
+                  <li>Fraud graph pilot among 3–5 major banks</li>
+                </ul>
+              </div>
+              <div class="phase-deliverables">
+                <h4>Key Deliverables</h4>
+                <ul>
+                  <li>30–40% fraud reduction in pilot institutions</li>
+                  <li>Fraud intelligence exchange framework draft</li>
+                  <li>Regulatory sandbox approval</li>
+                </ul>
+              </div>
+              <div class="phase-reduction">
+                <div class="reduction-bar" style="--reduction: 35%"></div>
+                <span>~35% Fraud Reduction</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Phase 2 -->
+          <div class="timeline-item animate-on-scroll" data-phase="2">
+            <div class="timeline-marker phase-yellow">
+              <span>2</span>
+            </div>
+            <div class="timeline-card phase-yellow-card">
+              <div class="phase-header">
+                <span class="phase-badge yellow">Phase 2</span>
+                <span class="phase-duration">6–12 Months</span>
+              </div>
+              <h3>🟡 Intelligence Network Expansion</h3>
+              <div class="phase-focus">
+                <h4>Focus Areas</h4>
+                <ul>
+                  <li>NIBSS-level fraud graph mesh</li>
+                  <li>Fintech integration</li>
+                  <li>Push-based authentication rollout</li>
+                  <li>LLM-powered investigation agents</li>
+                  <li>Insider monitoring AI</li>
+                </ul>
+              </div>
+              <div class="phase-deliverables">
+                <h4>Key Deliverables</h4>
+                <ul>
+                  <li>Mule network disruption nationwide</li>
+                  <li>Faster dispute resolution (&lt;48 hours)</li>
+                  <li>55–65% national fraud reduction</li>
+                </ul>
+              </div>
+              <div class="phase-reduction">
+                <div class="reduction-bar" style="--reduction: 60%"></div>
+                <span>~60% Fraud Reduction</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Phase 3 -->
+          <div class="timeline-item animate-on-scroll" data-phase="3">
+            <div class="timeline-marker phase-blue">
+              <span>3</span>
+            </div>
+            <div class="timeline-card phase-blue-card">
+              <div class="phase-header">
+                <span class="phase-badge blue">Phase 3</span>
+                <span class="phase-duration">12–18 Months</span>
+              </div>
+              <h3>🔵 Telco & Agency Integration</h3>
+              <div class="phase-focus">
+                <h4>Focus Areas</h4>
+                <ul>
+                  <li>Telco API integration (SIM, number tenure)</li>
+                  <li>Agent banking risk scoring</li>
+                  <li>ATM edge AI deployment</li>
+                  <li>Crypto on/off ramp monitoring</li>
+                  <li>Cross-border intelligence coordination</li>
+                </ul>
+              </div>
+              <div class="phase-deliverables">
+                <h4>Key Deliverables</h4>
+                <ul>
+                  <li>70–80% fraud reduction</li>
+                  <li>Cross-institution automatic freeze protocols</li>
+                  <li>National fraud risk dashboard</li>
+                </ul>
+              </div>
+              <div class="phase-reduction">
+                <div class="reduction-bar" style="--reduction: 75%"></div>
+                <span>~75% Fraud Reduction</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Phase 4 -->
+          <div class="timeline-item animate-on-scroll" data-phase="4">
+            <div class="timeline-marker phase-red">
+              <span>4</span>
+            </div>
+            <div class="timeline-card phase-red-card">
+              <div class="phase-header">
+                <span class="phase-badge red">Phase 4</span>
+                <span class="phase-duration">18–36 Months</span>
+              </div>
+              <h3>🔴 Predictive & Autonomous Fraud Governance</h3>
+              <div class="phase-focus">
+                <h4>Focus Areas</h4>
+                <ul>
+                  <li>Self-learning fraud agents</li>
+                  <li>Deepfake detection AI</li>
+                  <li>Behavioral scam coaching</li>
+                  <li>Automated liability assessment</li>
+                  <li>Regulator-side AI audit bots</li>
+                </ul>
+              </div>
+              <div class="phase-deliverables">
+                <h4>Key Deliverables</h4>
+                <ul>
+                  <li>75–85% stable fraud suppression</li>
+                  <li>Nigeria as regional fraud intelligence hub</li>
+                  <li>ECOWAS-level expansion</li>
+                </ul>
+              </div>
+              <div class="phase-reduction">
+                <div class="reduction-bar" style="--reduction: 82%"></div>
+                <span>~82% Fraud Reduction</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Evolution vs. Revolution: Comparison -->
+    <section class="section section-alt" id="comparison">
+      <div class="container">
+        <div class="section-header animate-on-scroll">
+          <span class="section-tag">DIFFERENTIATOR</span>
+          <h2 class="section-title">Evolution vs. Revolution</h2>
+          <p class="section-desc">Grounding the strategy in real-world innovation vs. the Nigerian status quo</p>
+        </div>
+
+        <div class="comparison-wrapper animate-on-scroll">
+          <table class="comparison-table">
+            <thead>
+              <tr>
+                <th>Aspect</th>
+                <th>Current Nigeria Systems 🏛️</th>
+                <th>SentinelNG Proposed Solution 🛡️</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="aspect-label">AI Use</td>
+                <td class="status-quo">Mostly anomaly detection</td>
+                <td class="revolution">Integrated AI + LLM + Agents</td>
+              </tr>
+              <tr>
+                <td class="aspect-label">Data Sharing</td>
+                <td class="status-quo">Reactive, report-based</td>
+                <td class="revolution">Federated, real-time mesh</td>
+              </tr>
+              <tr>
+                <td class="aspect-label">Identity/Auth</td>
+                <td class="status-quo">BVN + SMS OTP</td>
+                <td class="revolution">Cryptographic + Biometrics</td>
+              </tr>
+              <tr>
+                <td class="aspect-label">Insider Fraud</td>
+                <td class="status-quo">Minimal detection focus</td>
+                <td class="revolution">Active insider risk analytics</td>
+              </tr>
+              <tr>
+                <td class="aspect-label">Cross-Institution</td>
+                <td class="status-quo">Limited / Post-fact</td>
+                <td class="revolution">Unified graph intelligence</td>
+              </tr>
+              <tr>
+                <td class="aspect-label">Investigation</td>
+                <td class="status-quo">Manual human auditing</td>
+                <td class="revolution">LLM-driven case orchestration</td>
+              </tr>
+              <tr>
+                <td class="aspect-label">Fraud Response</td>
+                <td class="status-quo">Reactive / Corrective</td>
+                <td class="revolution">Preventive and real-time</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sentinel Monitor: Real-time Scoring -->
+    <section class="section" id="monitor">
+      <div class="container">
+        <div class="section-header animate-on-scroll">
+          <span class="section-tag">LIVE</span>
+          <h2 class="section-title">Sentinel Monitor</h2>
+          <p class="section-desc">Real-time transaction risk scoring and behavioral analysis</p>
+        </div>
+
+        <div class="monitor-container animate-on-scroll">
+          <div class="monitor-header">
+            <div class="monitor-dots">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="monitor-title">sentinel-core.logs</div>
+            <div class="monitor-status">
+              <span class="status-pulse"></span>
+              Live Feed
+            </div>
+          </div>
+          <div class="monitor-terminal" id="monitorTerminal">
+            <div class="terminal-line system-msg">Initializing SentinelNG Core v1.0.0...</div>
+            <div class="terminal-line system-msg">Connecting to transaction mesh...</div>
+            <div class="terminal-line system-msg">Ready. Monitoring ecosystem traffic.</div>
+          </div>
+          <div class="monitor-controls">
+            <button id="simulateBtn" class="monitor-btn">
+              Simulate Transaction
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M5 12h14M12 5l7 7-7 7" />
+              </svg>
+            </button>
+            <button id="clearBtn" class="monitor-btn outline">Clear Log</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Governance Model -->
+    <section class="section section-alt" id="governance">
+      <div class="container">
+        <div class="section-header animate-on-scroll">
+          <span class="section-tag">04</span>
+          <h2 class="section-title">Governance Model</h2>
+          <p class="section-desc">Fraud is networked — defense must also be networked</p>
+        </div>
+
+        <div class="governance-grid animate-on-scroll">
+          <div class="gov-card">
+            <div class="gov-icon">🏛️</div>
+            <h3>Oversight</h3>
+            <p>Central Bank of Nigeria</p>
+          </div>
+          <div class="gov-card">
+            <div class="gov-icon">🔗</div>
+            <h3>Infrastructure Host</h3>
+            <p>NIBSS</p>
+          </div>
+          <div class="gov-card">
+            <div class="gov-icon">🔒</div>
+            <h3>Data Sharing</h3>
+            <p>Secure Federated Model</p>
+          </div>
+          <div class="gov-card">
+            <div class="gov-icon">📡</div>
+            <h3>Telco Integration</h3>
+            <p>Tier-1 Operators</p>
+          </div>
+          <div class="gov-card">
+            <div class="gov-icon">🤖</div>
+            <h3>AI Consortium</h3>
+            <p>Shared Cost Model</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Long-Term National Impact -->
+    <section class="section" id="impact">
+      <div class="container">
+        <div class="section-header animate-on-scroll">
+          <span class="section-tag">05</span>
+          <h2 class="section-title">Long-Term National Impact</h2>
+          <p class="section-desc">Nigeria's path to becoming Africa's fraud intelligence leader</p>
+        </div>
+
+        <div class="impact-grid animate-on-scroll">
+          <div class="impact-card">
+            <div class="impact-icon">💰</div>
+            <div class="impact-value">~₦40B</div>
+            <p>Annual digital crime reduction</p>
+          </div>
+          <div class="impact-card">
+            <div class="impact-icon">📈</div>
+            <div class="impact-value">Trust ↑</div>
+            <p>Improved fintech adoption confidence</p>
+          </div>
+          <div class="impact-card">
+            <div class="impact-icon">🌍</div>
+            <div class="impact-value">Inclusion ↑</div>
+            <p>Financial inclusion in rural zones</p>
+          </div>
+          <div class="impact-card">
+            <div class="impact-icon">🛑</div>
+            <div class="impact-value">Flight ↓</div>
+            <p>Lower capital flight from fraud laundering</p>
+          </div>
+          <div class="impact-card featured-impact">
+            <div class="impact-icon">🏆</div>
+            <div class="impact-value">Leader</div>
+            <p>Africa's fraud intelligence leader</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-content">
+        <div class="footer-brand">
+          <span class="brand-icon">🛡️</span>
+          <span>Sentinel<span class="brand-accent">NG</span></span>
+        </div>
+        <p class="footer-text">AI-Powered National Fraud Prevention Strategy for Nigeria's Financial Ecosystem</p>
+        <p class="footer-copy">&copy; 2026 SentinelNG — Executive Strategy Dashboard</p>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/main.js"></script>
+</body>
+
+</html>
