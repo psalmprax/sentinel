@@ -21,6 +21,7 @@ class Transaction(SQLModel, table=True):
     amount: float
     currency: str = "NGN"
     channel: str  # ATM, POS, WEB, MOBILE
+    terminal_id: Optional[str] = None
     location: Optional[str] = None
     description: Optional[str] = None
     timestamp: str

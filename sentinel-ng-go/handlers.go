@@ -34,7 +34,10 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		Currency:      req.Currency,
 		SenderID:      req.SenderID,
 		ReceiverID:    req.ReceiverID,
+		Channel:       strings.ToUpper(strings.TrimSpace(req.Channel)),
+		TerminalID:    strings.TrimSpace(req.TerminalID),
 		Location:      req.Location,
+		Description:   strings.TrimSpace(req.Description),
 		Timestamp:     parsedTime,
 	}
 
@@ -88,7 +91,7 @@ func calculateStaticRisk(txn Transaction) (float64, []string, string, string, st
 	var flags []string
 	analysis := "Tier 1 Edge Heuristic Analysis: "
 
-	// 1. Transaction Value Heuristics
+	// 1. Transaction Value & Channel Heuristics
 	if txn.Amount > 50000 {
 		score += 45
 		flags = append(flags, "CRITICAL_AMOUNT")
@@ -100,11 +103,16 @@ func calculateStaticRisk(txn Transaction) (float64, []string, string, string, st
 		flags = append(flags, "ELEVATED_AMOUNT")
 	}
 
-	// 2. Geographic / Distance Heuristics (Simulated for Go edge)
-	// In a real production system, this would use a fast GeoIP lookup in memory
+	// Channel-specific velocity limits (e.g. ATM cash out limits)
+	if txn.Channel == "ATM" && txn.Amount > 2000 {
+		score += 30
+		flags = append(flags, "SUSPICIOUS_ATM_WITHDRAWAL_VELOCITY")
+	}
+
+	// 2. Geographic & Distance Heuristics (In-Country / Inter-City)
+	// Example: Identifying high-risk terminal/location mismatches.
+
 	highRiskCountries := map[string]bool{
-		"Nigeria":     true, // Using test data examples
-		"Russia":      true,
 		"North Korea": true,
 	}
 
@@ -116,16 +124,28 @@ func calculateStaticRisk(txn Transaction) (float64, []string, string, string, st
 		}
 	}
 
-	// 3. Sender/Receiver Heuristics (Simulated)
-	// E.g., detecting newly created accounts or known bad actors
+	// Analyze inter-city vs in-city anomalies (Simulated Check)
+	// In production, we compare the terminal's registered city with the user's home city
+	if txn.Channel == "POS" && strings.Contains(txn.Location, "Lagos") && strings.Contains(txn.Description, "Inter-City") {
+		score += 20
+		flags = append(flags, "INTER_CITY_POS_ANOMALY")
+	}
+
+	// 3. Sender/Receiver & Terminal Heuristics
 	if strings.HasPrefix(txn.ReceiverID, "NEW_") {
 		score += 20
 		flags = append(flags, "NEW_RECIPIENT_ACCOUNT")
 	}
 
-	if txn.SenderID == txn.ReceiverID {
+	if txn.SenderID == txn.ReceiverID && txn.Channel == "WEB" {
 		score += 15
-		flags = append(flags, "SELF_TRANSFER_ANOMALY")
+		flags = append(flags, "WEB_SELF_TRANSFER_ANOMALY")
+	}
+
+	// Terminal ID blacklisting
+	if strings.HasPrefix(txn.TerminalID, "TERM_BLACK_") {
+		score += 50
+		flags = append(flags, "BLACKLISTED_TERMINAL")
 	}
 
 	// 4. Currency Anomalies
