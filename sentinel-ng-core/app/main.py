@@ -21,6 +21,7 @@ from .database import init_db, get_session
 from .broker import SentinelBroker
 from .admin import router as admin_router
 from .claims import router as claims_router
+from .tenant_api import router as tenant_router
 
 # Load environment variables
 load_dotenv()
@@ -143,6 +144,7 @@ async def health_check():
 # Register Routers
 app.include_router(admin_router)
 app.include_router(claims_router)
+app.include_router(tenant_router)
 
 @app.websocket("/ws/alerts/{account_id}")
 async def websocket_endpoint(websocket: WebSocket, account_id: str):

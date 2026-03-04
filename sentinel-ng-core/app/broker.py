@@ -21,7 +21,20 @@ class SentinelBroker:
         if self.nc:
             await self.nc.close()
 
+    def is_connected(self) -> bool:
+        """Check if NATS is connected."""
+        return self.nc is not None and self.nc.is_connected
+
     async def publish_event(self, subject: str, data: dict):
+        """
+        Publish event to NATS with optional bank-specific subject.
+        
+        Subject patterns:
+        - federation.alerts.broadcast - All banks
+        - federation.alerts.{bank_code} - Specific bank
+        - {bank_code}.transactions - Bank-specific (internal)
+        - federation.query - Cross-bank queries
+        """
         if not self.nc:
             await self.connect()
         
@@ -33,10 +46,33 @@ class SentinelBroker:
                     "metadata": {
                         "timestamp": time.time(),
                         "source": "sentinel-ng-core",
-                        "environment": os.getenv("ENV", "development")
+                        "environment": os.getenv("ENV", "development"),
+                        "subject": subject
                     }
                 }
                 await self.nc.publish(subject, json.dumps(enriched_data).encode())
                 self.logger.debug(f"Published event to {subject}")
             except Exception as e:
                 self.logger.error(f"Failed to publish event: {str(e)}")
+
+    async def subscribe(self, subject: str, callback):
+        """
+        Subscribe to NATS subject for receiving federation events.
+        """
+        if not self.nc:
+            await self.connect()
+        
+        if self.nc:
+            try:
+                await self.nc.subscribe(subject, cb=callback)
+                self.logger.info(f"Subscribed to {subject}")
+            except Exception as e:
+                self.logger.error(f"Failed to subscribe to {subject}: {str(e)}")
+
+    async def publish_bank_alert(self, bank_code: str, alert_data: dict):
+        """Publish alert to a specific bank's subject."""
+        await self.publish_event(f"federation.alerts.{bank_code}", alert_data)
+
+    async def publish_broadcast_alert(self, alert_data: dict):
+        """Publish alert to all federation participants."""
+        await self.publish_event("federation.alerts.broadcast", alert_data)

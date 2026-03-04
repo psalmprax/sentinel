@@ -171,11 +171,10 @@ func calculateStaticRisk(txn Transaction, profile AccountProfile) (float64, []st
 		flags = append(flags, "SUSPICIOUS_ATM_WITHDRAWAL_VELOCITY")
 	}
 
-	// --- 4. GEOGRAPHIC / DISTANCE HEURISTICS ---
-	highRiskCountries := map[string]bool{
-		"North Korea": true,
-	}
-	for country := range highRiskCountries {
+	// --- 4. GEOGRAPHIC / TERRITORIAL INTELLIGENCE ---
+	// High-Risk International Jurisdictions
+	highRiskCountries := []string{"North Korea", "Iran", "Syria", "Russia", "Belarus"}
+	for _, country := range highRiskCountries {
 		if strings.Contains(txn.Location, country) {
 			score += 35
 			flags = append(flags, "HIGH_RISK_JURISDICTION")
@@ -183,9 +182,42 @@ func calculateStaticRisk(txn Transaction, profile AccountProfile) (float64, []st
 		}
 	}
 
-	if txn.Channel == "POS" && strings.Contains(txn.Location, "Lagos") && strings.Contains(txn.Description, "Inter-City") {
+	// Nigerian State-Level Risk Heatmap (mirrors Python geo_intelligence.py)
+	highRiskNGStates := map[string]float64{
+		"Lagos": 5.0, "Rivers": 4.0, "Edo": 4.0, "Abuja": 4.5,
+		"Delta": 3.5, "Anambra": 3.5, "Ogun": 3.0, "Oyo": 3.0,
+	}
+	for state, riskBoost := range highRiskNGStates {
+		if strings.Contains(txn.Location, state) && txn.Amount > 20000 {
+			score += riskBoost
+			flags = append(flags, "HIGH_RISK_REGION_"+strings.ToUpper(state))
+			break
+		}
+	}
+
+	// Cross-City / Inter-State anomaly (location doesn't match profile history)
+	if profile.LastKnownIP != "" && txn.IPAddress != "" && txn.IPAddress != profile.LastKnownIP {
+		// Different IP + different location = possible device theft or SIM clone
+		if txn.Location != "" && !strings.Contains(txn.Location, "Lagos") {
+			score += 10
+			flags = append(flags, "GEO_IP_LOCATION_DRIFT")
+		}
+	}
+
+	// POS Inter-City Anomaly
+	if txn.Channel == "POS" && strings.Contains(txn.Description, "Inter-City") {
 		score += 20
 		flags = append(flags, "INTER_CITY_POS_ANOMALY")
+	}
+
+	// International transaction from a domestic-only account
+	internationalIndicators := []string{"London", "Dubai", "New York", "Accra", "Johannesburg", "Nairobi"}
+	for _, city := range internationalIndicators {
+		if strings.Contains(txn.Location, city) {
+			score += 20
+			flags = append(flags, "INTERNATIONAL_TRANSACTION")
+			break
+		}
 	}
 
 	// --- 5. NETWORK SENDER/RECEIVER HEURISTICS ---

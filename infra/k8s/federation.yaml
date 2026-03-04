@@ -1,0 +1,355 @@
+# =============================================================================
+# SentinelNG Federation Deployment
+# Supports both individual bank and inter-bank deployments
+# =============================================================================
+
+---
+# Shared NATS Cluster for Inter-Bank Communication
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nats-federation
+  labels:
+    app: nats-federation
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: nats-federation
+  template:
+    metadata:
+      labels:
+        app: nats-federation
+    spec:
+      containers:
+      - name: nats
+        image: nats:2.10
+        ports:
+        - containerPort: 4222
+          name: client
+        - containerPort: 6222
+          name: cluster
+        - containerPort: 8222
+          name: monitoring
+        args:
+        - --cluster
+        - nats://0.0.0.0:6222
+        - --routes
+        - nats-route://nats-federation-0.nats-federation.default.svc:6222
+        - nats-route://nats-federation-1.nats-federation.default.svc:6222
+        - nats-route://nats-federation-2.nats-federation.default.svc:6222
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nats-federation
+spec:
+  selector:
+    app: nats-federation
+  ports:
+  - name: client
+    port: 4222
+    targetPort: 4222
+  - name: cluster
+    port: 6222
+    targetPort: 6222
+  - name: monitoring
+    port: 8222
+    targetPort: 8222
+  clusterIP: None
+
+---
+# Shared PostgreSQL for Federation Data
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: federation-db-pvc
+spec:
+  accessModes:
+    - ReadWriteMany  # Allow multiple banks to read shared data
+  resources:
+    requests:
+      storage: 20Gi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: federation-postgres
+  labels:
+    app: federation-postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: federation-postgres
+  template:
+    metadata:
+      labels:
+        app: federation-postgres
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:15
+        env:
+        - name: POSTGRES_USER
+          value: sentinel_federation
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: federation-secrets
+              key: postgres-password
+        - name: POSTGRES_DB
+          value: sentinel_federation
+        ports:
+        - containerPort: 5432
+        volumeMounts:
+        - name: federation-data
+          mountPath: /var/lib/postgresql/data
+      volumes:
+      - name: federation-data
+        persistentVolumeClaim:
+          claimName: federation-db-pvc
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: federation-postgres
+spec:
+  selector:
+    app: federation-postgres
+  ports:
+  - port: 5432
+    targetPort: 5432
+
+---
+# Bank Registration API (for on-boarding new banks)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: federation-portal
+  labels:
+    app: federation-portal
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: federation-portal
+  template:
+    metadata:
+      labels:
+        app: federation-portal
+    spec:
+      containers:
+      - name: portal
+        image: sentinel-backend:latest
+        env:
+        - name: MODE
+          value: "FEDERATION_PORTAL"
+        - name: DATABASE_URL
+          value: "postgresql://sentinel_federation:@federation-postgres:5432/sentinel_federation"
+        - name: NATS_URL
+          value: "nats://nats-federation:4222"
+        ports:
+        - containerPort: 8000
+        - containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8000
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: federation-portal
+spec:
+  selector:
+    app: federation-portal
+  ports:
+  - port: 80
+    targetPort: 8000
+    name: api
+  - port: 8080
+    targetPort: 8080
+    name: metrics
+
+---
+# Example: Bank-Specific Deployment (e.g., Zenith Bank)
+# Each bank gets their own namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bank-zenith
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-zenith
+  namespace: bank-zenith
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: sentinel-zenith
+  template:
+    metadata:
+      labels:
+        app: sentinel-zenith
+    spec:
+      containers:
+      - name: backend
+        image: sentinel-backend:latest
+        env:
+        - name: BANK_CODE
+          value: "zenith"
+        - name: BANK_NAME
+          value: "Zenith Bank"
+        - name: DATABASE_URL
+          value: "postgresql://sentinel_bank_zenith:@bank-db:5432/sentinel_zenith"
+        - name: NATS_URL
+          value: "nats://nats-federation:4222"
+        - name: FEDERATION_ENABLED
+          value: "true"
+        - name: SHARING_LEVEL
+          value: "peers"
+        - name: SENTINEL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: zenith-secrets
+              key: api-key
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentinel-zenith
+  namespace: bank-zenith
+spec:
+  selector:
+    app: sentinel-zenith
+  ports:
+  - port: 80
+    targetPort: 8000
+
+---
+# Example: Second Bank (GTBank) in separate namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bank-gtb
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-gtb
+  namespace: bank-gtb
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: sentinel-gtb
+  template:
+    metadata:
+      labels:
+        app: sentinel-gtb
+    spec:
+      containers:
+      - name: backend
+        image: sentinel-backend:latest
+        env:
+        - name: BANK_CODE
+          value: "gtb"
+        - name: BANK_NAME
+          value: "Guaranty Trust Bank"
+        - name: DATABASE_URL
+          value: "postgresql://sentinel_bank_gtb:@bank-db:5432/sentinel_gtb"
+        - name: NATS_URL
+          value: "nats://nats-federation:4222"
+        - name: FEDERATION_ENABLED
+          value: "true"
+        - name: SHARING_LEVEL
+          value: "all"
+        - name: SENTINEL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: gtb-secrets
+              key: api-key
+
+---
+# NetworkPolicy: Restrict bank isolation within Kubernetes
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bank-isolation
+  namespace: bank-zenith
+spec:
+  podSelector:
+    matchLabels:
+      app: sentinel-zenith
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow from federation services
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: default
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Allow from other banks in federation
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: bank-gtb
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    # Allow NATS federation
+    - to:
+        - podSelector:
+            matchLabels:
+              app: nats-federation
+      ports:
+        - protocol: TCP
+          port: 4222
+    # Allow federation DB
+    - to:
+        - podSelector:
+            matchLabels:
+              app: federation-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+
+---
+# Federated Alert Aggregator (reads all inter-bank alerts)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: federation-aggregator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: federation-aggregator
+  template:
+    metadata:
+      labels:
+        app: federation-aggregator
+    spec:
+      containers:
+      - name: aggregator
+        image: sentinel-worker:latest
+        env:
+        - name: MODE
+          value: "FEDERATION_AGGREGATOR"
+        - name: NATS_SUBJECT
+          value: "federation.alerts.>"
+        - name: DATABASE_URL
+          value: "postgresql://sentinel_federation:@federation-postgres:5432/sentinel_federation"
