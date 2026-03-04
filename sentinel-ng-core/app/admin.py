@@ -180,3 +180,80 @@ async def ml_model_status():
         return {"status": "loaded", "metadata": metadata}
     else:
         return {"status": "no_model", "message": "No model trained yet. Call POST /v1/admin/ml/train"}
+
+# ──────────────────────── Ensemble Scoring ────────────────────────
+
+@router.post("/ml/ensemble/train")
+async def train_ensemble(n_samples: int = 50000):
+    """Train the 4-model ensemble (XGBoost + RF + NN + Logistic)."""
+    from .ml_pipeline import SyntheticDataGenerator
+    from .ensemble_scorer import ensemble_scorer
+    gen = SyntheticDataGenerator(n_samples=n_samples)
+    X, y = gen.generate_dataset()
+    metrics = ensemble_scorer.train(X, y)
+    return {"status": "success", "metrics": metrics}
+
+@router.post("/ml/ensemble/score")
+async def ensemble_score(amount: float, channel: str = "WEB", currency: str = "NGN"):
+    """Score a transaction with the ensemble model and get per-model breakdown."""
+    from .feature_engineering import feature_extractor
+    from .ensemble_scorer import ensemble_scorer
+    from .ml_pipeline import FEATURE_NAMES
+    from datetime import datetime
+    features = feature_extractor.extract_all_features(
+        amount=amount, currency=currency, channel=channel,
+        timestamp=datetime.utcnow().isoformat(), sender_id="TEST", receiver_id="TEST"
+    )
+    vector = [features.get(f, 0.0) for f in FEATURE_NAMES]
+    return ensemble_scorer.predict_with_breakdown(vector)
+
+# ──────────────────────── Graph Network Analysis ────────────────────────
+
+@router.get("/graph/analyze")
+async def analyze_graph():
+    """Run full graph pattern analysis on the in-memory transaction network."""
+    from .graph_network import fraud_graph
+    return fraud_graph.analyze_all_patterns()
+
+@router.get("/graph/account/{account_id}")
+async def graph_account_risk(account_id: str):
+    """Get graph-based risk assessment for a specific account."""
+    from .graph_network import fraud_graph
+    return fraud_graph.get_account_risk_from_graph(account_id)
+
+@router.post("/graph/ingest")
+async def ingest_to_graph(sender: str, receiver: str, amount: float, transaction_id: str, channel: str = "WEB"):
+    """Add a transaction to the in-memory graph for network analysis."""
+    from .graph_network import fraud_graph
+    from datetime import datetime
+    fraud_graph.add_transaction(sender, receiver, amount, datetime.utcnow().isoformat(), transaction_id, channel)
+    return {"status": "ingested", "total_nodes": len(fraud_graph.nodes), "total_edges": len(fraud_graph.edges)}
+
+# ──────────────────────── Real-Time Retraining ────────────────────────
+
+@router.post("/ml/retrain")
+async def trigger_retrain():
+    """Manually trigger model retraining with buffered samples."""
+    from .realtime_trainer import realtime_trainer
+    return realtime_trainer.retrain(force=True)
+
+@router.get("/ml/retrain/status")
+async def retrain_status():
+    """Get the real-time retraining service status."""
+    from .realtime_trainer import realtime_trainer
+    return realtime_trainer.get_status()
+
+# ──────────────────────── API Gateway Metrics ────────────────────────
+
+@router.get("/gateway/metrics")
+async def gateway_metrics():
+    """Returns API gateway performance stats."""
+    from .api_gateway import gateway
+    return gateway.get_metrics()
+
+@router.post("/gateway/token")
+async def create_jwt_token(bank_code: str, role: str = "analyst", tier: str = "STANDARD"):
+    """Generate a JWT token for API access."""
+    from .api_gateway import jwt_manager
+    token = jwt_manager.create_token(bank_id=0, bank_code=bank_code, role=role, tier=tier)
+    return {"token": token, "bank_code": bank_code, "role": role, "tier": tier}
