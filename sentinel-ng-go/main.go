@@ -4,7 +4,11 @@ import (
 	"log"
 	"os"
 
+	"time"
+
+	"github.com/ansrivas/fiberprometheus/v2"
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/joho/godotenv"
@@ -29,6 +33,25 @@ func main() {
 		Format: "[${ip}]:${port} ${status} - ${method} ${path}\n",
 	}))
 
+	// Prometheus Metrics
+	prometheus := fiberprometheus.New("sentinel_go")
+	prometheus.RegisterAt(app, "/metrics")
+	app.Use(prometheus.Middleware)
+
+	// Rate Limiting (5 requests per minute per IP)
+	app.Use(limiter.New(limiter.Config{
+		Max:        5,
+		Expiration: 1 * time.Minute,
+		KeyGenerator: func(c *fiber.Ctx) string {
+			return c.IP()
+		},
+		LimitReached: func(c *fiber.Ctx) error {
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+				"error": "Rate limit exceeded. Try again later.",
+			})
+		},
+	}))
+
 	// API Key Middleware
 	apiKey := os.Getenv("SENTINEL_API_KEY")
 	if apiKey == "" && os.Getenv("ENV") == "production" {
@@ -39,7 +62,7 @@ func main() {
 	}
 
 	app.Use(func(c *fiber.Ctx) error {
-		if c.Path() == "/health" || c.Path() == "/ready" {
+		if c.Path() == "/health" || c.Path() == "/ready" || c.Path() == "/metrics" {
 			return c.Next()
 		}
 
