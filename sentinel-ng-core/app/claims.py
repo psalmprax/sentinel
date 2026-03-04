@@ -1,0 +1,126 @@
+"""
+Fraud Claim Workflow
+Handles customer dispute lifecycle from submission through investigation to resolution.
+"""
+import logging
+from typing import Optional, List
+from datetime import datetime
+from sqlmodel import SQLModel, Field
+from fastapi import APIRouter, Depends, HTTPException
+from sqlmodel import Session, select
+from .database import get_session
+from .security import verify_api_key
+
+logger = logging.getLogger("sentinel.claims")
+
+
+class FraudClaim(SQLModel, table=True):
+    """Tracks the full lifecycle of a customer fraud dispute."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    transaction_id: str
+    claimant_account_id: str
+    claim_type: str  # UNAUTHORIZED_TXN, CARD_NOT_PRESENT, ATM_DISPUTE, POS_DISPUTE, PHISHING
+    description: str
+    amount_disputed: float
+    status: str = "SUBMITTED"  # SUBMITTED, UNDER_REVIEW, APPROVED, DENIED, REFUNDED
+    submitted_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    resolved_at: Optional[str] = None
+    resolution_notes: Optional[str] = None
+    assigned_analyst: Optional[str] = None
+
+
+router = APIRouter(
+    prefix="/v1/claims",
+    tags=["Fraud Claims"],
+    dependencies=[Depends(verify_api_key)]
+)
+
+
+@router.post("/")
+async def submit_claim(
+    transaction_id: str,
+    claimant_account_id: str,
+    claim_type: str,
+    description: str,
+    amount_disputed: float,
+    session: Session = Depends(get_session)
+):
+    """
+    Customer submits a fraud dispute claim.
+    """
+    claim = FraudClaim(
+        transaction_id=transaction_id,
+        claimant_account_id=claimant_account_id,
+        claim_type=claim_type,
+        description=description,
+        amount_disputed=amount_disputed,
+    )
+    session.add(claim)
+    session.commit()
+    session.refresh(claim)
+
+    logger.info(f"[CLAIM] New fraud claim #{claim.id} submitted for txn {transaction_id}")
+
+    return {
+        "status": "success",
+        "claim_id": claim.id,
+        "message": "Your fraud claim has been submitted and is under review."
+    }
+
+
+@router.get("/")
+async def list_claims(status: Optional[str] = None, session: Session = Depends(get_session)):
+    """Lists all fraud claims, optionally filtered by status."""
+    if status:
+        statement = select(FraudClaim).where(FraudClaim.status == status.upper())
+    else:
+        statement = select(FraudClaim).order_by(FraudClaim.id.desc()).limit(50)
+
+    claims = session.exec(statement).all()
+    return {"claims": claims}
+
+
+@router.get("/{claim_id}")
+async def get_claim(claim_id: int, session: Session = Depends(get_session)):
+    """Gets details of a specific fraud claim."""
+    claim = session.get(FraudClaim, claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    return claim
+
+
+@router.put("/{claim_id}/resolve")
+async def resolve_claim(
+    claim_id: int,
+    new_status: str,
+    resolution_notes: str,
+    assigned_analyst: str = "AUTO",
+    session: Session = Depends(get_session)
+):
+    """
+    Analyst resolves a fraud claim - approve for refund, deny, or escalate.
+    """
+    claim = session.get(FraudClaim, claim_id)
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+
+    valid_statuses = ["UNDER_REVIEW", "APPROVED", "DENIED", "REFUNDED"]
+    if new_status.upper() not in valid_statuses:
+        raise HTTPException(status_code=400, detail=f"Invalid status. Must be one of: {valid_statuses}")
+
+    claim.status = new_status.upper()
+    claim.resolution_notes = resolution_notes
+    claim.assigned_analyst = assigned_analyst
+    claim.resolved_at = datetime.utcnow().isoformat()
+
+    session.add(claim)
+    session.commit()
+
+    logger.info(f"[CLAIM] Claim #{claim_id} resolved as {new_status} by {assigned_analyst}")
+
+    return {
+        "status": "success",
+        "claim_id": claim_id,
+        "new_status": claim.status,
+        "resolution_notes": resolution_notes
+    }
