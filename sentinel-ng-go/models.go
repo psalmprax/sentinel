@@ -33,6 +33,15 @@ type AccountProfile struct {
 	LastActivity          string  `json:"last_activity"`
 }
 
+type MerchantProfile struct {
+	MerchantID      string  `json:"merchant_id" gorm:"primaryKey"`
+	BusinessName    string  `json:"business_name"`
+	DailyVolume     float64 `json:"daily_volume"`
+	VolumeThreshold float64 `json:"volume_threshold"`
+	RiskFlags       string  `json:"risk_flags"`
+	Status          string  `json:"status"` // ACTIVE, SUSPENDED
+}
+
 type RiskAssessment struct {
 	gorm.Model
 	TransactionID     string  `json:"transaction_id" gorm:"index"`

@@ -85,3 +85,16 @@ class AuthResponse(SQLModel):
     auth_method: str
     status: str
     otp_used: bool
+
+class RegistrationRequest(SQLModel):
+    bvn: str
+    email: str
+    phone: str
+    device_id: str
+    ip_address: str
+
+class OnboardingResponse(SQLModel):
+    score: float
+    flags: List[str]
+    recommendation: str
+    bvn_verified: bool

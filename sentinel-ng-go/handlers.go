@@ -70,8 +70,24 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		})
 	}
 
-	// 2. High-Speed Static Scoring (Now includes Profile context)
-	score, flags, level, action, analysis := calculateStaticRisk(txn, profile)
+	// 1.5 Merchant Profiling
+	var merchant MerchantProfile
+	if txn.ReceiverID != "" {
+		if err := DB.First(&merchant, "merchant_id = ?", txn.ReceiverID).Error; err != nil {
+			// Create new merchant profile if it doesn't exist
+			merchant = MerchantProfile{
+				MerchantID:      txn.ReceiverID,
+				BusinessName:    "Merchant_" + txn.ReceiverID,
+				DailyVolume:     0,
+				VolumeThreshold: 1000000.0, // Default 1M NGN threshold
+				Status:          "ACTIVE",
+			}
+			DB.Create(&merchant)
+		}
+	}
+
+	// 2. High-Speed Static Scoring (Now includes Profile & Merchant context)
+	score, flags, level, action, analysis := calculateStaticRisk(txn, profile, merchant)
 
 	// Update Behavioral Profile Volumes
 	profile.TotalWithdrawalVolume += txn.Amount
@@ -80,6 +96,16 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 	profile.LastKnownDeviceID = txn.DeviceFingerprint
 	profile.LastActivity = txn.Timestamp.Format(time.RFC3339)
 	DB.Save(&profile)
+
+	// Update Merchant Volumes
+	if merchant.MerchantID != "" {
+		merchant.DailyVolume += txn.Amount
+		// Tag as high risk if threshold is smashed
+		if merchant.DailyVolume > merchant.VolumeThreshold {
+			merchant.RiskFlags = "VOLUME_THRESHOLD_EXCEEDED"
+		}
+		DB.Save(&merchant)
+	}
 
 	assessment := RiskAssessment{
 		TransactionID:     txn.TransactionID,
@@ -115,7 +141,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 }
 
 // calculateStaticRisk implements a Tier 1 heuristic risk matrix with Contextual Profiling.
-func calculateStaticRisk(txn Transaction, profile AccountProfile) (float64, []string, string, string, string) {
+func calculateStaticRisk(txn Transaction, profile AccountProfile, merchant MerchantProfile) (float64, []string, string, string, string) {
 	score := 0.0
 	var flags []string
 	analysis := "Tier 1 Edge Heuristic Analysis: "
@@ -128,6 +154,16 @@ func calculateStaticRisk(txn Transaction, profile AccountProfile) (float64, []st
 	if profile.Status == "UNDER_INVESTIGATION" {
 		score += 50
 		flags = append(flags, "ACTIVE_INVESTIGATION")
+	}
+
+	if merchant.Status == "SUSPENDED" {
+		score += 60
+		flags = append(flags, "SUSPENDED_MERCHANT_LINK")
+	}
+
+	if merchant.DailyVolume > merchant.VolumeThreshold {
+		score += 40
+		flags = append(flags, "MERCHANT_VOLUME_SPIKE")
 	}
 
 	// --- 1. IDENTITY & DEVICE HEURISTICS ---

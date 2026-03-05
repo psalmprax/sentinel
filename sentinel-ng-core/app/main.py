@@ -24,6 +24,8 @@ from .admin import router as admin_router
 from .claims import router as claims_router
 from .tenant_api import router as tenant_router
 from .nibss_adapter import bvn_verifier, fraud_db, nip_adapter, BVNVerificationResult, FraudCheckResult
+from .identity_scorer import identity_scorer
+from .models import RegistrationRequest, OnboardingResponse
 
 # Load environment variables
 load_dotenv()
@@ -223,6 +225,16 @@ async def score_transaction(request: Request, txn: Transaction, session: Session
     if score > 20:
         await broker.publish_event("sentinel.risk.alert", assessment.dict())
     
+    # 🚨 REGULATORY KILL-SWITCH: Auto-report to NIBSS if score is critical
+    if score >= 90:
+        logger.warning(f"CRITICAL RISK DETECTED ({score}%). Auto-reporting {txn.transaction_id} to NIBSS.")
+        await fraud_db.report_suspicious_activity(
+            transaction_id=txn.transaction_id,
+            amount=txn.amount,
+            parties={"sender": txn.sender_id, "receiver": txn.receiver_id},
+            suspicion_reason=f"Automated SentinelNG Critical Alert: {assessment.analysis}"
+        )
+
     return assessment
 
 @app.get("/v1/investigate/{txn_id}", response_model=InvestigationReport, dependencies=[Depends(get_api_key)])
@@ -260,6 +272,28 @@ async def get_staff_risk(staff_id: str):
 async def authorize_user(user_id: str):
     res = auth.authorize(user_id)
     return AuthResponse(user_id=user_id, **res)
+
+@app.post("/v1/identity/onboard", response_model=OnboardingResponse, dependencies=[Depends(get_api_key)])
+async def onboard_identity(reg: RegistrationRequest):
+    """
+    Score a new registration attempt for synthetic identity risk.
+    """
+    score, flags = await identity_scorer.score_onboarding(
+        bvn=reg.bvn,
+        email=reg.email,
+        phone=reg.phone,
+        device_id=reg.device_id,
+        ip_address=reg.ip_address
+    )
+    
+    recommendation = identity_scorer.get_recommendation(score)
+    
+    return OnboardingResponse(
+        score=score,
+        flags=flags,
+        recommendation=recommendation,
+        bvn_verified=True # If score call returns, BVN was at least reachable
+    )
 
 # ============== NIBSS Integration Endpoints ==============
 
