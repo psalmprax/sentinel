@@ -96,7 +96,18 @@ class FederationService:
     ) -> dict:
         """
         Queries other banks for information about an account.
+        Results cached for 5 minutes.
         """
+        # ── Cache-aside: check Redis/in-memory first ──
+        try:
+            from .redis_cache import cache
+            cached = cache.get_federation_query(account_id)
+            if cached is not None:
+                cached["cached"] = True
+                return cached
+        except Exception:
+            pass
+
         # Find all active federation nodes
         statement = select(FederationNode).where(
             FederationNode.is_active == True,
@@ -115,14 +126,24 @@ class FederationService:
             await self.broker.publish_event(self.QUERY_SUBJECT, query_payload)
         
         # For now, return mock results (in production, wait for responses)
-        return {
+        result = {
             "account_id": account_id,
             "queried_by": requesting_bank_code,
             "banks_queried": len(nodes),
             "mule_cluster_hits": 0,  # Would come from real responses
             "known_alerts": [],  # Would aggregate from other banks
-            "status": "QUERY_PUBLISHED"
+            "status": "QUERY_PUBLISHED",
+            "cached": False
         }
+
+        # ── Cache the result (5 min TTL) ──
+        try:
+            from .redis_cache import cache
+            cache.cache_federation_query(account_id, result)
+        except Exception:
+            pass
+
+        return result
     
     async def create_case_referral(
         self,
