@@ -113,48 +113,41 @@ pipeline {
             steps {
                 echo "Deploying to staging..."
                 withCredentials([
-                    string(credentialsId: 'SENTINEL_API_KEY', variable: 'CRED_API_KEY'),
-                    string(credentialsId: 'SENTINEL_GEMINI_API_KEY', variable: 'CRED_GEMINI'),
-                    string(credentialsId: 'SENTINEL_DATABASE_URL', variable: 'CRED_DB'),
-                    string(credentialsId: 'SENTINEL_JWT_SECRET', variable: 'CRED_JWT'),
-                    string(credentialsId: 'SENTINEL_NATS_URL', variable: 'CRED_NATS'),
-                    string(credentialsId: 'SENTINEL_KAFKA_BROKERS', variable: 'CRED_KAFKA'),
-                    string(credentialsId: 'SENTINEL_BVN_API_URL', variable: 'CRED_BVN'),
-                    string(credentialsId: 'SENTINEL_THREEDS_MERCHANT_ID', variable: 'CRED_3DS_MID'),
-                    string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'CRED_3DS_URL'),
-                    string(credentialsId: 'SENTINEL_REDIS_URL', variable: 'CRED_REDIS'),
+                    string(credentialsId: 'SENTINEL_API_KEY', variable: 'SENTINEL_API_KEY'),
+                    string(credentialsId: 'SENTINEL_GEMINI_API_KEY', variable: 'GEMINI_API_KEY'),
+                    string(credentialsId: 'SENTINEL_DATABASE_URL', variable: 'DATABASE_URL'),
+                    string(credentialsId: 'SENTINEL_JWT_SECRET', variable: 'JWT_SECRET'),
+                    string(credentialsId: 'SENTINEL_NATS_URL', variable: 'NATS_URL'),
+                    string(credentialsId: 'SENTINEL_KAFKA_BROKERS', variable: 'KAFKA_BROKERS'),
+                    string(credentialsId: 'SENTINEL_BVN_API_URL', variable: 'BVN_API_URL'),
+                    string(credentialsId: 'SENTINEL_THREEDS_MERCHANT_ID', variable: 'THREEDS_MERCHANT_ID'),
+                    string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'THREEDS_SERVER_URL'),
+                    string(credentialsId: 'SENTINEL_REDIS_URL', variable: 'REDIS_URL'),
                 ]) {
-                    // Use withEnv to safely pass vars — avoid Groovy interpolation in sh
-                    withEnv([
-                        "SENTINEL_API_KEY=${env.CRED_API_KEY}",
-                        "GEMINI_API_KEY=${env.CRED_GEMINI}",
-                        "DATABASE_URL=${env.CRED_DB}",
-                        "JWT_SECRET=${env.CRED_JWT}",
-                        "NATS_URL=${env.CRED_NATS}",
-                        "REDIS_URL=${env.CRED_REDIS ?: 'redis://redis:6379/0'}",
-                        "KAFKA_BROKERS=${env.CRED_KAFKA}",
-                        "BVN_API_URL=${env.CRED_BVN}",
-                        "THREEDS_MERCHANT_ID=${env.CRED_3DS_MID}",
-                        "THREEDS_SERVER_URL=${env.CRED_3DS_URL}",
-                        "ENV=production",
-                        "CORS_ALLOWED_ORIGINS=*",
-                        "JWT_TTL_HOURS=24",
-                        "MODEL_DIR=/opt/sentinel/models",
-                        "THREEDS_ENABLED=true",
-                        "BIOMETRIC_ENABLED=true",
-                        "BIOMETRIC_PROVIDER=mock",
-                    ]) {
-                        sh """
-                            # Fix for common Docker file-mount-as-directory bug
-                            if [ -d nginx.conf ]; then
-                                echo 'Found nginx.conf as directory, removing to fix mount conflict...'
-                                rm -rf nginx.conf
-                                git checkout nginx.conf
-                            fi
-                            ls -la nginx.conf
-                            docker-compose up -d --force-recreate
-                        """
-                    }
+                    sh '''
+                        # Provide fallbacks if credentials are not in store
+                        export SENTINEL_API_KEY="${SENTINEL_API_KEY:-sentinel-dev-key}"
+                        export GEMINI_API_KEY="${GEMINI_API_KEY:-demo-gemini-key-for-local-dev}"
+                        export DATABASE_URL="${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}"
+                        export NATS_URL="${NATS_URL:-nats://nats:4222}"
+                        export REDIS_URL="${REDIS_URL:-redis://redis:6379/0}"
+                        export ENV="production"
+                        export CORS_ALLOWED_ORIGINS="*"
+                        export JWT_TTL_HOURS="24"
+                        export MODEL_DIR="/opt/sentinel/models"
+                        export THREEDS_ENABLED="true"
+                        export BIOMETRIC_ENABLED="true"
+                        export BIOMETRIC_PROVIDER="mock"
+
+                        # Fix for common Docker file-mount-as-directory bug
+                        if [ -d nginx.conf ]; then
+                            echo 'Found nginx.conf as directory, removing to fix mount conflict...'
+                            rm -rf nginx.conf
+                            git checkout nginx.conf
+                        fi
+                        ls -la nginx.conf
+                        docker-compose up -d --force-recreate
+                    '''
                 }
                 echo "SentinelNG v2.0.0 is live!"
                 echo "  Backend API:  http://staging:8010"
