@@ -12,7 +12,7 @@ class SentinelBroker:
 
     async def connect(self):
         try:
-            self.nc = await nats.connect(self.nats_url)
+            self.nc = await nats.connect(self.nats_url, connect_timeout=5)
             self.logger.info(f"Connected to NATS at {self.nats_url}")
         except Exception as e:
             self.logger.error(f"Failed to connect to NATS: {str(e)}")
