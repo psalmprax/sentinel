@@ -28,3 +28,4 @@ redis==5.0.1
 xgboost==2.0.3
 scikit-learn==1.4.0
 numpy==1.26.4
+psycopg2-binary==2.9.9
