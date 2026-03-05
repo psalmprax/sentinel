@@ -238,13 +238,20 @@ curl http://localhost:8000/v1/admin/graph/analyze \
 | `SENTINEL_API_KEY` | API authentication key | — |
 | `GEMINI_API_KEY` | Google Gemini API key | — |
 | `DATABASE_URL` | PostgreSQL connection string | `sqlite:///sentinel.db` |
-| `NATS_URL` | NATS broker URL | `nats://localhost:4222` |
+| `NATS_URL` | NATS broker URL | `nats://localhost:4223` |
 | `KAFKA_BROKERS` | Kafka broker addresses | `localhost:9092` |
 | `JWT_SECRET` | JWT signing secret | auto-generated |
+| `JWT_TTL_HOURS` | JWT token expiry (hours) | `24` |
 | `CORS_ALLOWED_ORIGINS` | Allowed CORS origins | `*` |
-| `THREEDS_ENABLED` | Enable 3D Secure | `false` |
-| `BIOMETRIC_ENABLED` | Enable biometric auth | `false` |
 | `ENV` | Environment (development/production) | `development` |
+| `MODEL_DIR` | ML model persistence directory | `/tmp/sentinel_models` |
+| `PAYSIM_CSV_PATH` | Path to PaySim CSV dataset | `/tmp/paysim/PS_*.csv` |
+| `THREEDS_ENABLED` | Enable 3D Secure | `false` |
+| `THREEDS_MERCHANT_ID` | 3DS merchant identifier | — |
+| `THREEDS_SERVER_URL` | 3DS directory server URL | — |
+| `BIOMETRIC_ENABLED` | Enable biometric auth | `false` |
+| `BIOMETRIC_PROVIDER` | Biometric service provider | `mock` |
+| `BVN_API_URL` | NIBSS BVN verification API URL | — |
 
 ---
 
