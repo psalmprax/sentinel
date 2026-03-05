@@ -131,6 +131,7 @@ pipeline {
                         export DATABASE_URL="${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}"
                         export NATS_URL="${NATS_URL:-nats://nats:4222}"
                         export REDIS_URL="${REDIS_URL:-redis://redis:6379/0}"
+                        export SCORING_RATE_LIMIT="${SCORING_RATE_LIMIT:-100/minute}"
                         export ENV="production"
                         export CORS_ALLOWED_ORIGINS="*"
                         export JWT_TTL_HOURS="24"
@@ -146,7 +147,7 @@ pipeline {
                             git checkout nginx.conf
                         fi
                         ls -la nginx.conf
-                        docker-compose up -d --force-recreate
+                        docker-compose up -d --build --force-recreate
                     '''
                 }
                 echo "SentinelNG v2.0.0 is live!"
