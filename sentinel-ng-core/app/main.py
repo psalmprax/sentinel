@@ -132,7 +132,7 @@ async def on_startup():
 async def on_shutdown():
     await broker.disconnect()
 
-@app.get("/ready")
+@app.get("/v1/ready")
 async def readiness_check():
     return {"status": "ready"}
 
@@ -140,7 +140,7 @@ async def readiness_check():
 async def root():
     return {"status": "online", "system": "SentinelNG Core", "version": "1.3.1"}
 
-@app.get("/health")
+@app.get("/v1/health")
 async def health_check():
     return {
         "status": "healthy",
