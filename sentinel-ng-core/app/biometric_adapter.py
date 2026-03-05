@@ -9,6 +9,7 @@ import time
 import logging
 from typing import Optional, Dict, List
 from enum import Enum
+from .voice_biometrics import voice_scorer
 
 logger = logging.getLogger("sentinel.biometric")
 
@@ -121,8 +122,17 @@ class BiometricAdapter:
         if not self.is_enabled:
             return self._mock_verify(result, account_id, "voice")
 
-        logger.info(f"[BIOMETRIC] Voice verification for {account_id}")
-        return self._mock_verify(result, account_id, "voice")
+        # Integration with Voice Defender
+        analysis = voice_scorer.analyze_voice_sample(account_id, {"voiceprint_hash": voice_sample_hash})
+        
+        result.verified = analysis["recommendation"] == "ALLOW"
+        result.confidence = (100.0 - analysis["risk_score"]) / 100.0
+        result.match_score = result.confidence
+        result.liveness_check = not analysis["is_deepfake"]
+        result.provider = "SENTINEL_VOICE_DEFENDER"
+
+        logger.info(f"[BIOMETRIC] Voice verification result for {account_id}: {analysis['recommendation']}")
+        return result
 
     async def verify_bvn(
         self,

@@ -65,6 +65,10 @@ def generate_cbn_f102_csv(session: Session, start_date: str = None, end_date: st
         narrative_summary = (rep.narrative[:200] + "...") if rep.narrative and len(rep.narrative) > 200 else (rep.narrative or "N/A")
         narrative_summary = narrative_summary.replace("\n", " ").replace(",", ";")
 
+        # Enhanced AML/CFT Fields for CBN Compliance
+        fraud_category = rep.fraud_category if hasattr(rep, 'fraud_category') else "IDENTITY_THEFT"
+        beneficiary_name = txn.receiver_name if txn and hasattr(txn, 'receiver_name') else "N/A"
+        
         writer.writerow([
             f"CBN-F102-{datetime.utcnow().strftime('%Y%m%d')}-{idx + 1:04d}",
             REPORTING_ENTITY,
@@ -77,12 +81,12 @@ def generate_cbn_f102_csv(session: Session, start_date: str = None, end_date: st
             txn.currency if txn else "NGN",
             txn.channel if txn else "Unknown",
             txn.location if txn else "Unknown",
-            "SUSPECTED_FRAUD",
-            "HIGH",
+            fraud_category,
+            rep.risk_level or "HIGH",
             narrative_summary,
             rep.status,
-            rep.liability_assignment,
-            "REVERSED" if rep.status == "REVERSED_BY_ANALYST" else "FLAGGED",
+            rep.liability_assignment or "BANK_ASSUMED",
+            "REVERSED" if rep.status == "REVERSED_BY_ANALYST" else "FLAGGED_FOR_AML",
         ])
 
     logger.info(f"Generated CBN-F-102 report with {len(reports)} entries.")

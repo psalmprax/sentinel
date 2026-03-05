@@ -39,6 +39,9 @@ import json
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("sentinel.audit")
 
+from .ussd_adapter import ussd_adapter
+from .voice_biometrics import voice_scorer
+
 import bleach
 
 # Initialize FastAPI with Rate Limiting and Doc Security
@@ -312,6 +315,23 @@ async def verify_liveness(challenge_id: str, payload: str, signature: str):
     if not success:
         raise HTTPException(status_code=403, detail=message)
     return {"status": "success", "message": message}
+
+@app.post("/v1/ussd/verify", dependencies=[Depends(get_api_key)])
+async def verify_ussd(session_data: Dict[str, Any]):
+    """
+    Ingest a USSD session for real-time fraud analysis.
+    Used by USSD Gateways to verify *737# etc. sessions.
+    """
+    result = ussd_adapter.verify_ussd_session(session_data)
+    return result
+
+@app.post("/v1/voice/analyze", dependencies=[Depends(get_api_key)])
+async def analyze_voice(account_id: str, audio_metadata: Dict[str, Any]):
+    """
+    Vishing and Deepfake detection for phone banking.
+    """
+    result = voice_scorer.analyze_voice_sample(account_id, audio_metadata)
+    return result
 
 # ============== NIBSS Integration Endpoints ==============
 
