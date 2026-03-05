@@ -10,10 +10,10 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=8081
-      - DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel
-      - NATS_URL=nats://nats:4222
+      - DATABASE_URL=${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}
+      - NATS_URL=${NATS_URL:-nats://nats:4222}
       - ENV=production
-      - SENTINEL_API_KEY=sentinel-dev-key
+      - SENTINEL_API_KEY=${SENTINEL_API_KEY:-sentinel-dev-key}
     depends_on:
       - postgres
       - nats
@@ -29,9 +29,9 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=8000
-      - DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel
-      - NATS_URL=nats://nats:4222
-      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}
+      - NATS_URL=${NATS_URL:-nats://nats:4222}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - ENV=production
     depends_on:
       - postgres
@@ -46,10 +46,10 @@ services:
       dockerfile: Dockerfile
     command: python -m app.worker
     environment:
-      - DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel
-      - NATS_URL=nats://nats:4222
-      - REDIS_URL=redis://redis:6379/0
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}
+      - NATS_URL=${NATS_URL:-nats://nats:4222}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-demo-gemini-key-for-local-dev}
       - ENV=production
     depends_on:
       - postgres
