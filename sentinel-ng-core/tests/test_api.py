@@ -13,12 +13,12 @@ def test_root():
     assert "SentinelNG Core" in response.json()["system"]
 
 def test_health():
-    response = client.get("/health")
+    response = client.get("/v1/health")
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
 
 def test_ready():
-    response = client.get("/ready")
+    response = client.get("/v1/ready")
     assert response.status_code == 200
     assert response.json()["status"] == "ready"
 

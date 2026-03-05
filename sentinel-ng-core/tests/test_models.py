@@ -1,7 +1,10 @@
 import pytest
-from sqlmodel import Session, select
+from sqlmodel import Session, select, SQLModel
 from app.database import engine
 from app.models import Transaction, RiskAssessment, RiskLevel, Action
+
+# Initialize database for testing
+SQLModel.metadata.create_all(engine)
 
 def test_transaction_persistence():
     with Session(engine) as session:
@@ -28,7 +31,7 @@ def test_risk_assessment_relation():
             transaction_id="TXN_DB_1",
             risk_score=15.0,
             risk_level=RiskLevel.LOW,
-            recommended_action=Action.PASS,
+            recommended_action=Action.APPROVE,
             flags="NONE",
             analysis="Test analysis"
         )
