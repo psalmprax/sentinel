@@ -23,6 +23,7 @@ from .broker import SentinelBroker
 from .admin import router as admin_router
 from .claims import router as claims_router
 from .tenant_api import router as tenant_router
+from .nibss_adapter import bvn_verifier, fraud_db, nip_adapter, BVNVerificationResult, FraudCheckResult
 
 # Load environment variables
 load_dotenv()
@@ -259,6 +260,64 @@ async def get_staff_risk(staff_id: str):
 async def authorize_user(user_id: str):
     res = auth.authorize(user_id)
     return AuthResponse(user_id=user_id, **res)
+
+# ============== NIBSS Integration Endpoints ==============
+
+@app.post("/v1/nibss/bvn/verify", response_model=BVNVerificationResult, dependencies=[Depends(get_api_key)])
+async def verify_bvn(
+    bvn: str,
+    fingerprint: str = None,
+    face: str = None,
+    phone: str = None
+):
+    """Verify BVN with NIBSS and optional biometrics."""
+    return await bvn_verifier.verify(bvn, fingerprint, face, phone)
+
+
+@app.get("/v1/nibss/bvn/{bvn}", dependencies=[Depends(get_api_key)])
+async def get_bvn_details(bvn: str):
+    """Get BVN details from NIBSS."""
+    details = await bvn_verifier.get_details(bvn)
+    if not details:
+        raise HTTPException(status_code=404, detail="BVN not found")
+    return details
+
+
+@app.post("/v1/nibss/fraud/lookup", response_model=FraudCheckResult, dependencies=[Depends(get_api_key)])
+async def check_fraud_database(account: str, include_history: bool = False):
+    """Check account against NIBSS fraud database."""
+    return await fraud_db.lookup(account, include_history)
+
+
+@app.post("/v1/nibss/report", dependencies=[Depends(get_api_key)])
+async def report_to_nibss(
+    transaction_id: str,
+    amount: float,
+    sender_id: str,
+    receiver_id: str,
+    reason: str
+):
+    """Report suspicious activity to NIBSS."""
+    success = await fraud_db.report_suspicious_activity(
+        transaction_id=transaction_id,
+        amount=amount,
+        parties={"sender": sender_id, "receiver": receiver_id},
+        suspicion_reason=reason
+    )
+    return {"reported": success}
+
+
+@app.get("/v1/nibss/nip/name-inquiry/{account_number}", dependencies=[Depends(get_api_key)])
+async def nip_name_inquiry(account_number: str, bank_code: str = None):
+    """NIP name inquiry - confirm account name."""
+    return await nip_adapter.query_account(account_number, bank_code)
+
+
+@app.get("/v1/nibss/nip/status/{rrn}", dependencies=[Depends(get_api_key)])
+async def nip_transaction_status(rrn: str):
+    """Get NIP transaction status."""
+    return await nip_adapter.get_transaction_status(rrn)
+
 
 if __name__ == "__main__":
     import uvicorn

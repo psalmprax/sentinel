@@ -267,6 +267,177 @@ def safe_score_transaction(txn_data, max_retries=3):
 
 ---
 
+## NIBSS Integration Guide
+
+SentinelNG is designed to integrate seamlessly with NIBSS (Nigerian Interbank Settlement Scheme), enhancing fraud detection capabilities while respecting NIBSS's role in the national payment ecosystem.
+
+### Integration Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                    Nigerian Payment Ecosystem                        │
+├─────────────────────────────────────────────────────────────────────┤
+│                                                                      │
+│   Bank Channel ──► SentinelNG ──► NIBSS ──► Destination Bank         │
+│   (Mobile/Web)    (Fraud Scoring)   (Routing)    (Settlement)       │
+│                                                                      │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### NIBSS Integration Points
+
+#### 1. BVN Verification
+
+SentinelNG integrates with NIBSS BVN API for identity verification:
+
+```python
+from app.bvn_adapter import BVNVerifier
+
+bvn_verifier = BVNVerifier()
+
+async def verify_bvn(bvn_number: str, bio_data: dict):
+    """Verify BVN against NIBSS with biometric matching."""
+    result = await bvn_verifier.verify(
+        bvn=bvn_number,
+        fingerprint=bio_data.get("fingerprint"),
+        face=bio_data.get("face")
+    )
+    
+    if result.is_verified:
+        # Link BVN to account
+        await link_bvn_to_account(result.bvn_details)
+    
+    return result
+```
+
+#### 2. NIBSS Fraud Database Lookup
+
+Check transactions against NIBSS fraud intelligence:
+
+```python
+from app.nibss_fraud_db import NIBSSFraudDB
+
+fraud_db = NIBSSFraudDB()
+
+async def check_nibss_blacklist(account_id: str) -> FraudCheckResult:
+    """Check if account is flagged in NIBSS fraud database."""
+    result = await fraud_db.lookup(
+        account=account_id,
+        include_history=True  # Get fraud history
+    )
+    
+    if result.is_blacklisted:
+        # Apply enhanced scrutiny
+        return FraudCheckResult(
+            risk_factor="NIBSS_BLACKLIST",
+            score=100,
+            action="BLOCK"
+        )
+    
+    return result
+```
+
+#### 3. Transaction Notification to NIBSS
+
+Report suspicious transactions to NIBSS:
+
+```python
+from app.nibss_reporter import NIBSSReporter
+
+reporter = NIBSSReporter()
+
+async def report_to_nibss(transaction: Transaction, reason: str):
+    """Report suspicious transaction to NIBSS fraud intelligence."""
+    await reporter.submit_suspicious_activity(
+        transaction_id=transaction.transaction_id,
+        amount=transaction.amount,
+        parties={"sender": transaction.sender_id, "receiver": transaction.receiver_id},
+        suspicion_reason=reason,
+        bank_code="058"  # Your bank code
+    )
+```
+
+#### 4. NIBSS NIP Integration
+
+For Instant Payments (NIP) transactions:
+
+```python
+from app.nip_adapter import NIPAdapter
+
+nip_adapter = NIPAdapter()
+
+async def score_nip_transaction(nip_message: NIPMessage) -> RiskAssessment:
+    """Score NIP transaction before submission to NIBSS."""
+    # Convert NIP message to SentinelNG format
+    txn = Transaction(
+        transaction_id=nip_message.rrn,
+        sender_id=nip_message.sender_account,
+        receiver_id=nip_message.recipient_account,
+        amount=nip_message.amount,
+        channel="NIP",
+        location=nip_message.sender_location,
+        timestamp=nip_message.transaction_time
+    )
+    
+    # Get risk score
+    score = await scorer.calculate_risk(txn)
+    
+    # Return recommendation
+    return RiskAssessment(
+        transaction_id=txn.transaction_id,
+        risk_score=score.risk_score,
+        recommended_action=score.recommendation,
+        flags=score.flags
+    )
+```
+
+### Configuration
+
+```yaml
+# NIBSS Integration Configuration
+nibss:
+  # BVN API (NIBSS Production)
+  bvn_api_url: "https://api.nibss.gov.ng/bvn"
+  bvn_api_key: "${NIBSS_BVN_API_KEY}"
+  
+  # Fraud Database
+  fraud_db_url: "https://fraud.nibss.gov.ng/api"
+  fraud_api_key: "${NIBSS_FRAUD_API_KEY}"
+  
+  # NIP Gateway
+  nip_gateway_url: "https://nip-gateway.nibss.gov.ng"
+  bank_code: "058"
+  
+  # Retry Configuration
+  timeout_seconds: 5
+  max_retries: 3
+```
+
+### Environment Variables
+
+```bash
+# NIBSS Credentials
+NIBSS_BVN_API_KEY=your_bvn_api_key
+NIBSS_FRAUD_API_KEY=your_fraud_api_key
+NIBSS_NIP_API_KEY=your_nip_api_key
+NIBSS_BANK_CODE=058
+```
+
+### What SentinelNG Adds Beyond NIBSS
+
+| NIBSS Provides | SentinelNG Adds |
+|---------------|-----------------|
+| Basic fraud flags | ML-powered risk scoring |
+| BVN verification | Behavioral biometrics |
+| Transaction routing | Device fingerprinting |
+| Settlement | Impossible travel detection |
+| Blacklist lookup | Real-time behavioral analysis |
+| | Per-bank custom rules |
+| | AI investigation reports |
+| | Case management workflow |
+
+---
+
 ## Sandbox Testing
 
 Use the sandbox environment for testing:
