@@ -1,5 +1,8 @@
 # SentinelNG Gap Analysis: Covered vs Uncovered Use Cases
 
+> **Last Updated:** 2026-03-05  
+> **Coverage Status:** ~78% Complete
+
 This document provides a comprehensive gap analysis of the SentinelNG fraud detection platform, identifying what use cases are covered and what gaps remain.
 
 ---

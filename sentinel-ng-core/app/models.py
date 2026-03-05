@@ -42,6 +42,10 @@ class Transaction(SQLModel, table=True):
     device_fingerprint: Optional[str] = None
     location: Optional[str] = None
     description: Optional[str] = None
+    # USSD & Voice Metadata
+    ussd_imsi: Optional[str] = None
+    ussd_lac: Optional[str] = None
+    voice_sample_hash: Optional[str] = None
     timestamp: str
 
 class RiskAssessment(SQLModel, table=True):

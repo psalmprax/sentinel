@@ -1,6 +1,7 @@
-import re
-from typing import List, Tuple, Set
+from typing import List, Tuple, Set, Optional
 from .models import Transaction, RiskLevel, Action
+from .ussd_adapter import ussd_adapter
+from .voice_biometrics import voice_scorer
 
 class Scorer:
     def __init__(self, mule_accounts: Set[str] = None, blacklisted_locations: Set[str] = None):
@@ -35,6 +36,33 @@ class Scorer:
             score += 60
             flags.append("KNOWN_MULE_NETWORK_LINK")
 
+        # 5. USSD Specific Ingestion (Phase 7)
+        if txn.channel == "USSD" or txn.ussd_imsi:
+            ussd_result = ussd_adapter.verify_ussd_session({
+                "msisdn": txn.sender_id,
+                "imsi": txn.ussd_imsi,
+                "lac": txn.ussd_lac,
+                "command": txn.description
+            })
+            if ussd_result["decision"] == "BLOCK":
+                score += 80
+                flags.extend(ussd_result["flags"])
+            elif ussd_result["risk_score"] > 0:
+                score += ussd_result["risk_score"]
+                flags.extend(ussd_result["flags"])
+
+        # 6. Voice Biometrics (Phase 7)
+        if txn.voice_sample_hash:
+            voice_result = voice_scorer.analyze_voice_sample(txn.sender_id, {
+                "voiceprint_hash": txn.voice_sample_hash
+            })
+            if voice_result["recommendation"] == "BLOCK_VOICE_AUTH":
+                score += 70
+                flags.extend(voice_result["flags"])
+            elif voice_result["risk_score"] > 0:
+                score += voice_result["risk_score"]
+                flags.extend(voice_result["flags"])
+
         # Cap score at 100
         score = min(score, 100)
         return score, flags
@@ -59,5 +87,13 @@ class Scorer:
             analysis += "Transaction metadata indicates potential APP fraud / social engineering pressure. "
         if "BLACKLISTED_IP_GEOGRAPHY" in flags:
             analysis += "Access attempt from identified fraudulent infrastructure. "
+        if "SIM_SWAP_DETECTED" in flags:
+            analysis += "Critical USSD signal: Illegal SIM swap detected during session. "
+        if "USSD_LOCATION_ANOMALY" in flags:
+            analysis += "USSD session originated from an impossible geographic jump. "
+        if "SPEAKER_IDENTITY_MISMATCH" in flags:
+            analysis += "Voice biometric mismatch: Attacker identity suspected. "
+        if "UNNATURAL_SPECTRAL_STABILITY" in flags:
+            analysis += "Audio analysis flagged potential AI-generated deepfake voice. "
             
         return analysis.strip()

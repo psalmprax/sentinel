@@ -26,6 +26,9 @@ type Transaction struct {
 	MandateID         string  `json:"mandate_id,omitempty"`
 	Currency          string  `json:"currency,omitempty"`
 	Description       string  `json:"description,omitempty"`
+	USSDIMSI          string  `json:"ussd_imsi,omitempty"`
+	USSDLAC           string  `json:"ussd_lac,omitempty"`
+	VoiceSampleHash   string  `json:"voice_sample_hash,omitempty"`
 }
 
 // RiskAssessment represents the scoring response from SentinelNG.

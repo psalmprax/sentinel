@@ -19,6 +19,14 @@ pub struct Transaction {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
     pub currency: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ussd_imsi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ussd_lac: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_sample_hash: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

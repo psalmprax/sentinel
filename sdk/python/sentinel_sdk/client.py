@@ -32,6 +32,9 @@ class Transaction(BaseModel):
     mandate_id: Optional[str] = None
     currency: str = "NGN"
     description: Optional[str] = None
+    ussd_imsi: Optional[str] = None
+    ussd_lac: Optional[str] = None
+    voice_sample_hash: Optional[str] = None
 
 class SentinelClient:
     """
