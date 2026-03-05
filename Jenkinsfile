@@ -29,6 +29,7 @@ pipeline {
                         string(credentialsId: 'SENTINEL_BVN_API_URL', variable: 'BVN_API_URL'),
                         string(credentialsId: 'SENTINEL_THREEDS_MERCHANT_ID', variable: 'THREEDS_MERCHANT_ID'),
                         string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'THREEDS_SERVER_URL'),
+                        string(credentialsId: 'SENTINEL_REDIS_URL', variable: 'REDIS_URL'),
                     ]) {
                         // Set fallbacks if credentials are empty
                         env.SENTINEL_API_KEY = env.SENTINEL_API_KEY ?: 'sentinel-dev-key'
@@ -36,6 +37,7 @@ pipeline {
                         env.DATABASE_URL = env.DATABASE_URL ?: 'postgresql://sentinel:sentinel@postgres:5432/sentinel'
                         env.JWT_SECRET = env.JWT_SECRET ?: 'dev-jwt-secret-change-in-production'
                         env.NATS_URL = env.NATS_URL ?: 'nats://nats:4222'
+                        env.REDIS_URL = env.REDIS_URL ?: 'redis://redis:6379/0'
                         env.KAFKA_BROKERS = env.KAFKA_BROKERS ?: 'localhost:9092'
                         env.BVN_API_URL = env.BVN_API_URL ?: 'https://api.bvn.gov.ng/dev'
                         env.THREEDS_MERCHANT_ID = env.THREEDS_MERCHANT_ID ?: 'MERCHANT_DEV_001'
@@ -120,6 +122,7 @@ pipeline {
                     string(credentialsId: 'SENTINEL_BVN_API_URL', variable: 'CRED_BVN'),
                     string(credentialsId: 'SENTINEL_THREEDS_MERCHANT_ID', variable: 'CRED_3DS_MID'),
                     string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'CRED_3DS_URL'),
+                    string(credentialsId: 'SENTINEL_REDIS_URL', variable: 'CRED_REDIS'),
                 ]) {
                     // Use withEnv to safely pass vars — no Groovy interpolation in sh
                     withEnv([
@@ -128,6 +131,7 @@ pipeline {
                         "DATABASE_URL=${CRED_DB}",
                         "JWT_SECRET=${CRED_JWT}",
                         "NATS_URL=${CRED_NATS}",
+                        "REDIS_URL=${CRED_REDIS ?: 'redis://redis:6379/0'}",
                         "KAFKA_BROKERS=${CRED_KAFKA}",
                         "BVN_API_URL=${CRED_BVN}",
                         "THREEDS_MERCHANT_ID=${CRED_3DS_MID}",
