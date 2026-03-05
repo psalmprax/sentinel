@@ -5,12 +5,14 @@ import (
 	"os"
 	"strings"
 
+	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 var DB *gorm.DB
+var RDB *redis.Client
 
 func InitDB() {
 	dsn := os.Getenv("DATABASE_URL")
@@ -34,8 +36,19 @@ func InitDB() {
 	}
 
 	// Auto Migrate the schemas
-	err = DB.AutoMigrate(&Transaction{}, &RiskAssessment{})
+	err = DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{})
 	if err != nil {
 		log.Fatalf("Failed to auto-migrate database: %v", err)
 	}
+}
+
+func InitRedis() {
+	redisURL := os.Getenv("REDIS_URL")
+	if redisURL == "" {
+		redisURL = "localhost:6379"
+	}
+	RDB = redis.NewClient(&redis.Options{
+		Addr: redisURL,
+	})
+	log.Println("Connected to Redis for Sentinel BotShield")
 }

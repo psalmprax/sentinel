@@ -25,6 +25,7 @@ from .claims import router as claims_router
 from .tenant_api import router as tenant_router
 from .nibss_adapter import bvn_verifier, fraud_db, nip_adapter, BVNVerificationResult, FraudCheckResult
 from .identity_scorer import identity_scorer
+from .liveness_service import liveness_service, LivenessChallenge
 from .models import RegistrationRequest, OnboardingResponse
 
 # Load environment variables
@@ -294,6 +295,23 @@ async def onboard_identity(reg: RegistrationRequest):
         recommendation=recommendation,
         bvn_verified=True # If score call returns, BVN was at least reachable
     )
+
+@app.post("/v1/identity/liveness/challenge", response_model=LivenessChallenge, dependencies=[Depends(get_api_key)])
+async def create_liveness_challenge(account_id: str):
+    """
+    Generate a cryptographic liveness challenge for the mobile app.
+    """
+    return liveness_service.create_challenge(account_id)
+
+@app.post("/v1/identity/liveness/verify", dependencies=[Depends(get_api_key)])
+async def verify_liveness(challenge_id: str, payload: str, signature: str):
+    """
+    Verify the hardware-backed liveness attestation.
+    """
+    success, message = liveness_service.verify_attestation(challenge_id, payload, signature)
+    if not success:
+        raise HTTPException(status_code=403, detail=message)
+    return {"status": "success", "message": message}
 
 # ============== NIBSS Integration Endpoints ==============
 

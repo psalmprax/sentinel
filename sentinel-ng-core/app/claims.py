@@ -35,6 +35,31 @@ router = APIRouter(
     dependencies=[Depends(verify_api_key)]
 )
 
+def check_friendly_fraud_propensity(account_id: str, session: Session) -> Tuple[float, List[str]]:
+    """
+    Calculate the likelihood of a dispute being first-party (friendly) fraud.
+    """
+    # 1. Lifetime Dispute Count
+    statement = select(FraudClaim).where(FraudClaim.claimant_account_id == account_id)
+    existing_claims = session.exec(statement).all()
+    
+    # 2. Approved-to-Submitted Ratio
+    # If a user has 5+ claims and more than 50% were DENIED or SUSPICIOUS
+    total = len(existing_claims)
+    denied = len([c for c in existing_claims if c.status == "DENIED"])
+    
+    score = 0.0
+    flags = []
+    
+    if total >= 3:
+        score += 20 * total
+        flags.append(f"HIGH_CLAIM_VOLUME ({total})")
+        
+    if total > 0 and (denied / total) > 0.4:
+        score += 40
+        flags.append("PRIOR_DENIED_CLAIMS_FREQUENT")
+        
+    return min(score, 100), flags
 
 @router.post("/")
 async def submit_claim(
@@ -48,18 +73,31 @@ async def submit_claim(
     """
     Customer submits a fraud dispute claim.
     """
+    # Calculate Friendly Fraud Propensity Score
+    propensity_score, propensity_flags = check_friendly_fraud_propensity(claimant_account_id, session)
+
     claim = FraudClaim(
         transaction_id=transaction_id,
         claimant_account_id=claimant_account_id,
         claim_type=claim_type,
         description=description,
         amount_disputed=amount_disputed,
+        status="UNDER_REVIEW" if propensity_score > 50 else "SUBMITTED",
+        resolution_notes=f"Propensity Score: {propensity_score}%. Flags: {','.join(propensity_flags)}" if propensity_flags else None
     )
     session.add(claim)
     session.commit()
     session.refresh(claim)
 
-    logger.info(f"[CLAIM] New fraud claim #{claim.id} submitted for txn {transaction_id}")
+    logger.info(f"[CLAIM] New fraud claim #{claim.id} submitted for txn {transaction_id}. Propensity: {propensity_score}%")
+
+    if propensity_score >= 80:
+        return {
+            "status": "flagged",
+            "claim_id": claim.id,
+            "message": "Security Alert: This claim has triggered an automated 'Friendly Fraud' review and requires manual bank verification.",
+            "propensity_score": propensity_score
+        }
 
     return {
         "status": "success",

@@ -17,6 +17,14 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		})
 	}
 
+	// 0. INSTITUTIONAL BOT SHIELD
+	// Check if this subnet is currently blacklisted
+	if botShield.IsBlocked(c.IP()) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error": "Access Denied: Institutional BotShield active for this subnet.",
+		})
+	}
+
 	// Basic Input Sanitization (equivalent to Python's bleach.clean but manual for speed)
 	req.ReceiverID = strings.TrimSpace(req.ReceiverID)
 	req.SenderID = strings.TrimSpace(req.SenderID)
@@ -41,6 +49,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		DeviceFingerprint: strings.TrimSpace(req.DeviceFingerprint),
 		Location:          req.Location,
 		Description:       strings.TrimSpace(req.Description),
+		MandateID:         strings.TrimSpace(req.MandateID),
 		Timestamp:         parsedTime,
 	}
 
@@ -151,6 +160,8 @@ func calculateStaticRisk(txn Transaction, profile AccountProfile, merchant Merch
 		flags = append(flags, "ACCOUNT_LOCKED")
 		return 100.0, flags, "CRITICAL", "BLOCK", analysis + "Transaction rejected; account is frozen due to prior compromise."
 	}
+
+	// Track failure velocity for BotShield if score is high (MOCK TRIGGER)
 	if profile.Status == "UNDER_INVESTIGATION" {
 		score += 50
 		flags = append(flags, "ACTIVE_INVESTIGATION")
@@ -275,6 +286,18 @@ func calculateStaticRisk(txn Transaction, profile AccountProfile, merchant Merch
 	if txn.Currency != "USD" && txn.Currency != "EUR" && txn.Currency != "NGN" {
 		score += 10
 		flags = append(flags, "UNUSUAL_CURRENCY")
+	}
+
+	// --- 6. MICRO-MANDATE DETECTION (The Final 8% Gap) ---
+	if txn.MandateID != "" {
+		if txn.Amount < 2000 {
+			score += 15
+			flags = append(flags, "MICRO_MANDATE_PROBATION")
+		}
+		if strings.Contains(strings.ToUpper(txn.Description), "MANDATE") {
+			score += 10
+			flags = append(flags, "MANDATE_INTENT_CONFIRMED")
+		}
 	}
 
 	// Determine final action thresholds

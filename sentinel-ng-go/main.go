@@ -14,11 +14,15 @@ import (
 	"github.com/joho/godotenv"
 )
 
+var botShield *BotShield
+
 func main() {
 	// Load environment variables
 	_ = godotenv.Load()
 
 	InitDB()
+	InitRedis()
+	botShield = NewBotShield(RDB)
 	InitBroker()
 	defer CloseBroker()
 

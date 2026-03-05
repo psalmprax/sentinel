@@ -19,6 +19,7 @@ type Transaction struct {
 	DeviceFingerprint string    `json:"device_fingerprint"`
 	Location          string    `json:"location"`
 	Description       string    `json:"description"`
+	MandateID         string    `json:"mandate_id"`
 	Timestamp         time.Time `json:"timestamp"`
 }
 
@@ -66,5 +67,6 @@ type ScoreRequest struct {
 	DeviceFingerprint string  `json:"device_fingerprint"`
 	Location          string  `json:"location"`
 	Description       string  `json:"description"`
+	MandateID         string  `json:"mandate_id"`
 	Timestamp         string  `json:"timestamp"`
 }
