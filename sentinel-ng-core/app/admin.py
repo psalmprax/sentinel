@@ -478,3 +478,32 @@ async def verify_face(account_id: str, face_hash: str = ""):
         "account_id": account_id, "biometric_type": "FACE",
         "verified": result.verified, "confidence": result.confidence_score,
     }
+
+# ──────────────────────── Redis Cache ────────────────────────
+
+@router.get("/cache/stats")
+async def cache_stats():
+    """Get Redis/in-memory cache statistics."""
+    from .redis_cache import cache
+    return cache.get_stats()
+
+@router.post("/cache/flush-scores")
+async def cache_flush_scores():
+    """Flush all cached ML risk scores (call after model retrain)."""
+    from .redis_cache import cache
+    count = cache.flush_scores()
+    return {"status": "flushed", "keys_removed": count}
+
+@router.post("/cache/invalidate/{account_id}")
+async def cache_invalidate_account(account_id: str):
+    """Invalidate all cached data for an account (scores, graph, KYC, federation)."""
+    from .redis_cache import cache
+    count = cache.invalidate_account(account_id)
+    return {"status": "invalidated", "account_id": account_id, "keys_removed": count}
+
+@router.post("/cache/reconnect")
+async def cache_reconnect():
+    """Attempt to reconnect to Redis (if previously failed over to in-memory)."""
+    from .redis_cache import cache
+    success = cache.reconnect()
+    return {"status": "connected" if success else "fallback", "backend": "redis" if success else "in-memory"}

@@ -31,10 +31,12 @@ services:
       - PORT=8000
       - DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel
       - NATS_URL=nats://nats:4222
+      - REDIS_URL=redis://redis:6379/0
       - ENV=production
     depends_on:
       - postgres
       - nats
+      - redis
     networks:
       - sentinel-mesh
 
@@ -46,11 +48,13 @@ services:
     environment:
       - DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel
       - NATS_URL=nats://nats:4222
+      - REDIS_URL=redis://redis:6379/0
       - GEMINI_API_KEY=${GEMINI_API_KEY}
       - ENV=production
     depends_on:
       - postgres
       - nats
+      - redis
     networks:
       - sentinel-mesh
 
@@ -70,6 +74,19 @@ services:
     ports:
       - "4223:4222" # Host 4223 → Container 4222 (avoids NSP 4222)
       - "8223:8222" # NATS HTTP management
+    networks:
+      - sentinel-mesh
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6380:6379" # Host 6380 → Container 6379 (avoids conflicts)
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
     networks:
       - sentinel-mesh
 

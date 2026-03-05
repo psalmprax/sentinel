@@ -360,7 +360,17 @@ class FraudGraphAnalyzer:
         """
         Returns the graph-based risk assessment for a specific account.
         Used to boost the ML scorer's output.
+        Results cached for 15 minutes (heaviest computation).
         """
+        # ── Cache-aside: check Redis/in-memory first ──
+        try:
+            from .redis_cache import cache
+            cached = cache.get_graph_position(account_id)
+            if cached is not None:
+                return cached
+        except Exception:
+            pass
+
         if account_id not in self.nodes:
             return {"graph_risk_boost": 0, "flags": [], "network_position": "UNKNOWN"}
 
@@ -399,7 +409,7 @@ class FraudGraphAnalyzer:
         elif "NETWORK_FAN_OUT" in flags:
             position = "DISTRIBUTION_POINT"
 
-        return {
+        result = {
             "graph_risk_boost": min(risk_boost, 40),
             "flags": flags,
             "network_position": position,
@@ -407,6 +417,15 @@ class FraudGraphAnalyzer:
             "out_degree": node.out_degree,
             "unique_counterparties": total_connections,
         }
+
+        # ── Cache the result ──
+        try:
+            from .redis_cache import cache
+            cache.cache_graph_position(account_id, result)
+        except Exception:
+            pass
+
+        return result
 
 
 # Singleton (in-memory graph — in production, use Neo4j or TigerGraph)

@@ -68,11 +68,23 @@ class MLScorer:
     ) -> dict:
         """
         Scores a transaction using the hybrid ML + Rules approach.
+        Results cached by sender+amount hash for 5 minutes.
         
         Returns:
             dict with score (0-100), risk_level, action, flags, confidence, and analysis
         """
         self._ensure_model_loaded()
+
+        # ── Cache-aside: check Redis/in-memory first ──
+        try:
+            from .redis_cache import cache
+            cache_key = cache.hash_key(f"{sender_id}:{receiver_id}:{amount}:{channel}")
+            cached = cache.get_risk_score(cache_key)
+            if cached is not None:
+                cached["cached"] = True
+                return cached
+        except Exception:
+            cache_key = None
 
         # 1. Extract features
         features_dict = self.extractor.extract_all_features(
@@ -129,7 +141,7 @@ class MLScorer:
             context_boost, risk_level, action
         )
 
-        return {
+        result = {
             "score": round(final_score, 2),
             "ml_probability": round(ml_probability, 4),
             "ml_raw_score": round(ml_score, 2),
@@ -140,7 +152,18 @@ class MLScorer:
             "confidence": round(min(ml_probability * 2, 1.0), 2) if ml_probability > 0.5 else round(1 - ml_probability, 2),
             "model_type": self.model.model_type or "unknown",
             "analysis": analysis,
+            "cached": False,
         }
+
+        # ── Cache the result (5 min TTL) ──
+        try:
+            if cache_key:
+                from .redis_cache import cache
+                cache.cache_risk_score(cache_key, result)
+        except Exception:
+            pass
+
+        return result
 
     def _extract_flags(self, features: Dict[str, float]) -> List[str]:
         """Extract human-readable flags from feature values."""

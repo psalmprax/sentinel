@@ -41,6 +41,21 @@ class KYCScreeningService:
     """
 
     def screen_account(self, account_id: str) -> WatchlistScreeningResult:
+        # ── Cache-aside: check Redis/in-memory first (24h TTL) ──
+        try:
+            from .redis_cache import cache
+            cached = cache.get_kyc_result(account_id)
+            if cached is not None:
+                result = WatchlistScreeningResult()
+                result.is_pep = cached.get("is_pep", False)
+                result.is_sanctioned = cached.get("is_sanctioned", False)
+                result.is_known_fraud = cached.get("is_known_fraud", False)
+                result.risk_boost = cached.get("risk_boost", 0)
+                result.flags = cached.get("flags", [])
+                return result
+        except Exception:
+            pass
+
         result = WatchlistScreeningResult()
 
         if account_id in PEP_WATCHLIST:
@@ -60,6 +75,17 @@ class KYCScreeningService:
             result.risk_boost += 30
             result.flags.append("KNOWN_FRAUD_ACCOUNT")
             logger.warning(f"[KYC] Known fraud account detected: {account_id}")
+
+        # ── Cache the result (24h TTL) ──
+        try:
+            from .redis_cache import cache
+            cache.cache_kyc_result(account_id, {
+                "is_pep": result.is_pep, "is_sanctioned": result.is_sanctioned,
+                "is_known_fraud": result.is_known_fraud, "risk_boost": result.risk_boost,
+                "flags": result.flags,
+            })
+        except Exception:
+            pass
 
         return result
 
