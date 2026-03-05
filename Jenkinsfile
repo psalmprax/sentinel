@@ -21,14 +21,14 @@ pipeline {
                     // Load secrets from Jenkins Credential Store
                     withCredentials([
                         string(credentialsId: 'SENTINEL_API_KEY', variable: 'SENTINEL_API_KEY'),
-                        string(credentialsId: 'GEMINI_API_KEY', variable: 'GEMINI_API_KEY'),
-                        string(credentialsId: 'DATABASE_URL', variable: 'DATABASE_URL'),
-                        string(credentialsId: 'JWT_SECRET', variable: 'JWT_SECRET'),
-                        string(credentialsId: 'NATS_URL', variable: 'NATS_URL'),
-                        string(credentialsId: 'KAFKA_BROKERS', variable: 'KAFKA_BROKERS'),
-                        string(credentialsId: 'BVN_API_URL', variable: 'BVN_API_URL'),
-                        string(credentialsId: 'THREEDS_MERCHANT_ID', variable: 'THREEDS_MERCHANT_ID'),
-                        string(credentialsId: 'THREEDS_SERVER_URL', variable: 'THREEDS_SERVER_URL'),
+                        string(credentialsId: 'SENTINEL_GEMINI_API_KEY', variable: 'GEMINI_API_KEY'),
+                        string(credentialsId: 'SENTINEL_DATABASE_URL', variable: 'DATABASE_URL'),
+                        string(credentialsId: 'SENTINEL_JWT_SECRET', variable: 'JWT_SECRET'),
+                        string(credentialsId: 'SENTINEL_NATS_URL', variable: 'NATS_URL'),
+                        string(credentialsId: 'SENTINEL_KAFKA_BROKERS', variable: 'KAFKA_BROKERS'),
+                        string(credentialsId: 'SENTINEL_BVN_API_URL', variable: 'BVN_API_URL'),
+                        string(credentialsId: 'SENTINEL_THREEDS_MERCHANT_ID', variable: 'THREEDS_MERCHANT_ID'),
+                        string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'THREEDS_SERVER_URL'),
                     ]) {
                         echo "Credentials loaded successfully"
                     }
@@ -102,14 +102,14 @@ pipeline {
                 echo "Deploying to staging..."
                 withCredentials([
                     string(credentialsId: 'SENTINEL_API_KEY', variable: 'SENTINEL_API_KEY'),
-                    string(credentialsId: 'GEMINI_API_KEY', variable: 'GEMINI_API_KEY'),
-                    string(credentialsId: 'DATABASE_URL', variable: 'DATABASE_URL'),
-                    string(credentialsId: 'JWT_SECRET', variable: 'JWT_SECRET'),
-                    string(credentialsId: 'NATS_URL', variable: 'NATS_URL'),
-                    string(credentialsId: 'KAFKA_BROKERS', variable: 'KAFKA_BROKERS'),
-                    string(credentialsId: 'BVN_API_URL', variable: 'BVN_API_URL'),
-                    string(credentialsId: 'THREEDS_MERCHANT_ID', variable: 'THREEDS_MERCHANT_ID'),
-                    string(credentialsId: 'THREEDS_SERVER_URL', variable: 'THREEDS_SERVER_URL'),
+                    string(credentialsId: 'SENTINEL_GEMINI_API_KEY', variable: 'GEMINI_API_KEY'),
+                    string(credentialsId: 'SENTINEL_DATABASE_URL', variable: 'DATABASE_URL'),
+                    string(credentialsId: 'SENTINEL_JWT_SECRET', variable: 'JWT_SECRET'),
+                    string(credentialsId: 'SENTINEL_NATS_URL', variable: 'NATS_URL'),
+                    string(credentialsId: 'SENTINEL_KAFKA_BROKERS', variable: 'KAFKA_BROKERS'),
+                    string(credentialsId: 'SENTINEL_BVN_API_URL', variable: 'BVN_API_URL'),
+                    string(credentialsId: 'SENTINEL_THREEDS_MERCHANT_ID', variable: 'THREEDS_MERCHANT_ID'),
+                    string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'THREEDS_SERVER_URL'),
                 ]) {
                     sh """
                         export SENTINEL_API_KEY=${SENTINEL_API_KEY}
