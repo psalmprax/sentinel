@@ -1,12 +1,24 @@
 version: '3.8'
 
 services:
+  gateway:
+    image: nginx:alpine
+    ports:
+      - "8010:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - frontend
+      - backend
+      - sentinel-go
+    networks:
+      - sentinel-mesh
+
   sentinel-go:
     build:
       context: ./sentinel-ng-go
       dockerfile: Dockerfile
-    ports:
-      - "8011:8081" # Host 8011 → Container 8081 (avoids Viral Forge & AfroAgric 8081)
+    # ports removed for security; accessible via gateway
     environment:
       - HOST=0.0.0.0
       - PORT=8081
@@ -24,8 +36,7 @@ services:
     build:
       context: ./sentinel-ng
       dockerfile: Dockerfile
-    ports:
-      - "8012:80" # Host 8012 → Container 80 (Nginx)
+    # ports removed; accessible via gateway
     depends_on:
       - backend
     networks:
@@ -35,8 +46,7 @@ services:
     build:
       context: ./sentinel-ng-core
       dockerfile: Dockerfile
-    ports:
-      - "8010:8000" # Host 8010 → Container 8000 (avoids Viral Forge & AfroAgric 8000)
+    # ports removed; accessible via gateway
     environment:
       - HOST=0.0.0.0
       - PORT=8000
