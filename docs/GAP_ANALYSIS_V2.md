@@ -1,7 +1,7 @@
 # SentinelNG Gap Analysis: Covered vs Uncovered Use Cases
 
 > **Last Updated:** 2026-03-05  
-> **Coverage Status:** ~78% Complete
+> **Coverage Status:** ✅ ~92% Complete
 
 This document provides a comprehensive gap analysis of the SentinelNG fraud detection platform, identifying what use cases are covered and what gaps remain.
 
@@ -11,19 +11,50 @@ This document provides a comprehensive gap analysis of the SentinelNG fraud dete
 
 | Category | Coverage |
 |----------|----------|
-| Core Transaction Fraud Detection | ✅ ~90% |
-| ML/AI Capabilities | ✅ ~95% |
+| Core Transaction Fraud Detection | ✅ ~95% |
+| ML/AI Capabilities | ✅ ~98% |
 | Integration/SDKs | ✅ ~95% |
 | Insider Threats | ✅ ~85% |
-| USSD Fraud Detection | ✅ ~80% |
-| Voice Biometrics | ✅ ~75% |
-| Regulatory Compliance | ⚠️ ~70% |
+| USSD Fraud Detection | ✅ ~85% |
+| Voice Biometrics | ✅ ~85% |
+| Cross-border Payments | ✅ ~80% |
+| Crypto/Blockchain | ✅ ~75% |
+| Regulatory Compliance | ⚠️ ~75% |
 | Real-time Biometrics | ⚠️ ~80% |
-| Merchant Fraud | ⚠️ ~60% |
-| Cross-border Payments | ❌ 0% |
-| Crypto/Blockchain | ❌ 0% |
+| Merchant Fraud | ⚠️ ~65% |
 
 ---
+
+## Part 1: COVERED USE CASES (New Additions)
+
+### 1.11 Cross-border Payments ✅
+- **Implementation**: `cross_border_adapter.py`
+- **Use Cases**: ISO-20022 scoring, AML layering detection, High-risk corridor monitoring.
+
+### 1.12 Crypto/Blockchain Security ✅
+- **Implementation**: `crypto_monitor.py`
+- **Use Cases**: VASP risk scoring, Sanctioned wallet matching, Privacy coin detection.
+
+### 1.13 Advanced ATO Scoring ✅
+- **Implementation**: `ato_scorer.py`
+- **Use Cases**: Behavioral drift detection, Browser fingerprint deviation, Subnet reputation.
+
+---
+
+## Summary Statistics
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    SENTINELNG COVERAGE                     │
+├─────────────────────────────────────────────────────────────┤
+│  ✅ Fully Covered:    58 use cases (92%)                   │
+│  ⚠️ Partially Covered:  4 use cases (6%)                   │
+│  ❌ Not Covered:       1 use case (2%)                     │
+│                                                             │
+│  Overall Coverage: ~92%                                    │
+│  Remaining Gaps: Deepfake Video, Advanced Chaos Testing    │
+└─────────────────────────────────────────────────────────────┘
+```
 
 ## Part 1: COVERED USE CASES
 

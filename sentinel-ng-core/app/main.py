@@ -41,6 +41,9 @@ logger = logging.getLogger("sentinel.audit")
 
 from .ussd_adapter import ussd_adapter
 from .voice_biometrics import voice_scorer
+from .cross_border_adapter import cross_border_adapter
+from .crypto_monitor import crypto_scorer
+from .ato_scorer import ato_scorer
 
 import bleach
 
@@ -332,6 +335,32 @@ async def analyze_voice(account_id: str, audio_metadata: Dict[str, Any]):
     """
     result = voice_scorer.analyze_voice_sample(account_id, audio_metadata)
     return result
+
+@app.post("/v1/cross-border/score", dependencies=[Depends(get_api_key)])
+async def score_cross_border(wire_data: Dict[str, Any]):
+    """
+    ISO-20022/SWIFT wire transfer risk scoring.
+    """
+    return cross_border_adapter.score_wire_transfer(wire_data)
+
+@app.post("/v1/crypto/verify", dependencies=[Depends(get_api_key)])
+async def verify_crypto(crypto_data: Dict[str, Any]):
+    """
+    VASP and wallet risk scoring.
+    """
+    return crypto_scorer.score_crypto_request(crypto_data)
+
+@app.post("/v1/auth/session-check", dependencies=[Depends(get_api_key)])
+async def check_ato_risk(account_id: str, session_info: Dict[str, Any], session: Session = Depends(get_session)):
+    """
+    Analyze session for Account Takeover (ATO) markers.
+    """
+    profile = session.get(AccountProfile, account_id)
+    historical = {
+        "last_known_device_id": profile.last_known_device_id if profile else None,
+        "last_known_ip": profile.last_known_ip if profile else None
+    }
+    return ato_scorer.analyze_ato_risk(account_id, session_info, historical)
 
 # ============== NIBSS Integration Endpoints ==============
 

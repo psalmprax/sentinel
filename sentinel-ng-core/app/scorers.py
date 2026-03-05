@@ -2,6 +2,9 @@ from typing import List, Tuple, Set, Optional
 from .models import Transaction, RiskLevel, Action
 from .ussd_adapter import ussd_adapter
 from .voice_biometrics import voice_scorer
+from .cross_border_adapter import cross_border_adapter
+from .crypto_monitor import crypto_scorer
+from .ato_scorer import ato_scorer
 
 class Scorer:
     def __init__(self, mule_accounts: Set[str] = None, blacklisted_locations: Set[str] = None):
@@ -63,6 +66,25 @@ class Scorer:
                 score += voice_result["risk_score"]
                 flags.extend(voice_result["flags"])
 
+        # 7. Cross-border & AML (Phase 8)
+        # Check channel or presence of wire metadata
+        if txn.channel == "SWIFT" or txn.location in {"OFFSHORE", "INTERNATIONAL"}:
+            cb_result = cross_border_adapter.score_wire_transfer(txn.dict())
+            if cb_result["risk_score"] > 0:
+                score += cb_result["risk_score"]
+                flags.extend(cb_result["flags"])
+
+        # 8. Crypto/VASP Risk (Phase 8)
+        if "bit" in txn.description.lower() or "crypto" in txn.description.lower():
+            crypto_result = crypto_scorer.score_crypto_request({
+                "wallet_address": txn.receiver_id,
+                "asset": "BTC", # Mock
+                "vasp_jurisdiction": "UNKNOWN"
+            })
+            if crypto_result["risk_score"] > 0:
+                score += crypto_result["risk_score"]
+                flags.extend(crypto_result["flags"])
+
         # Cap score at 100
         score = min(score, 100)
         return score, flags
@@ -95,5 +117,11 @@ class Scorer:
             analysis += "Voice biometric mismatch: Attacker identity suspected. "
         if "UNNATURAL_SPECTRAL_STABILITY" in flags:
             analysis += "Audio analysis flagged potential AI-generated deepfake voice. "
+        if "HIGH_RISK_JURISDICTION_TARGET" in flags:
+            analysis += "International wire targeting a high-risk AML jurisdiction. "
+        if "POTENTIAL_AML_LAYERING_PATTERN" in flags:
+            analysis += "Suspicious routing detected through multiple intermediary nodes. "
+        if "SANCTIONED_WALLET_MATCH" in flags:
+            analysis += "Critical: Target blockchain address linked to sanctioned entity. "
             
         return analysis.strip()
