@@ -111,48 +111,36 @@ pipeline {
             steps {
                 echo "Deploying to staging..."
                 withCredentials([
-                    string(credentialsId: 'SENTINEL_API_KEY', variable: 'SENTINEL_API_KEY'),
-                    string(credentialsId: 'SENTINEL_GEMINI_API_KEY', variable: 'GEMINI_API_KEY'),
-                    string(credentialsId: 'SENTINEL_DATABASE_URL', variable: 'DATABASE_URL'),
-                    string(credentialsId: 'SENTINEL_JWT_SECRET', variable: 'JWT_SECRET'),
-                    string(credentialsId: 'SENTINEL_NATS_URL', variable: 'NATS_URL'),
-                    string(credentialsId: 'SENTINEL_KAFKA_BROKERS', variable: 'KAFKA_BROKERS'),
-                    string(credentialsId: 'SENTINEL_BVN_API_URL', variable: 'BVN_API_URL'),
-                    string(credentialsId: 'SENTINEL_THREEDS_MERCHANT_ID', variable: 'THREEDS_MERCHANT_ID'),
-                    string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'THREEDS_SERVER_URL'),
+                    string(credentialsId: 'SENTINEL_API_KEY', variable: 'CRED_API_KEY'),
+                    string(credentialsId: 'SENTINEL_GEMINI_API_KEY', variable: 'CRED_GEMINI'),
+                    string(credentialsId: 'SENTINEL_DATABASE_URL', variable: 'CRED_DB'),
+                    string(credentialsId: 'SENTINEL_JWT_SECRET', variable: 'CRED_JWT'),
+                    string(credentialsId: 'SENTINEL_NATS_URL', variable: 'CRED_NATS'),
+                    string(credentialsId: 'SENTINEL_KAFKA_BROKERS', variable: 'CRED_KAFKA'),
+                    string(credentialsId: 'SENTINEL_BVN_API_URL', variable: 'CRED_BVN'),
+                    string(credentialsId: 'SENTINEL_THREEDS_MERCHANT_ID', variable: 'CRED_3DS_MID'),
+                    string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'CRED_3DS_URL'),
                 ]) {
-                    script {
-                        // Set fallbacks if credentials are empty
-                        def sentinelApiKey = env.SENTINEL_API_KEY ?: 'sentinel-dev-key'
-                        def geminiApiKey = env.GEMINI_API_KEY ?: 'demo-gemini-key-for-local-dev'
-                        def databaseUrl = env.DATABASE_URL ?: 'postgresql://sentinel:sentinel@postgres:5432/sentinel'
-                        def jwtSecret = env.JWT_SECRET ?: 'dev-jwt-secret-change-in-production'
-                        def natsUrl = env.NATS_URL ?: 'nats://nats:4222'
-                        def kafkaBrokers = env.KAFKA_BROKERS ?: 'localhost:9092'
-                        def bvnApiUrl = env.BVN_API_URL ?: 'https://api.bvn.gov.ng/dev'
-                        def threedsMerchantId = env.THREEDS_MERCHANT_ID ?: 'MERCHANT_DEV_001'
-                        def threedsServerUrl = env.THREEDS_SERVER_URL ?: 'https://3ds.test.bank'
-
-                        sh """
-                            export SENTINEL_API_KEY=${sentinelApiKey}
-                            export GEMINI_API_KEY=${geminiApiKey}
-                            export DATABASE_URL=${databaseUrl}
-                            export JWT_SECRET=${jwtSecret}
-                            export NATS_URL=${natsUrl}
-                            export KAFKA_BROKERS=${kafkaBrokers}
-                            export BVN_API_URL=${bvnApiUrl}
-                            export THREEDS_MERCHANT_ID=${threedsMerchantId}
-                            export THREEDS_SERVER_URL=${threedsServerUrl}
-                            export ENV=${ENV}
-                            export CORS_ALLOWED_ORIGINS=*
-                            export JWT_TTL_HOURS=24
-                            export MODEL_DIR=/opt/sentinel/models
-                            export THREEDS_ENABLED=true
-                            export BIOMETRIC_ENABLED=true
-                            export BIOMETRIC_PROVIDER=mock
-
-                            docker-compose up -d --force-recreate
-                        """
+                    // Use withEnv to safely pass vars — no Groovy interpolation in sh
+                    withEnv([
+                        "SENTINEL_API_KEY=${CRED_API_KEY}",
+                        "GEMINI_API_KEY=${CRED_GEMINI}",
+                        "DATABASE_URL=${CRED_DB}",
+                        "JWT_SECRET=${CRED_JWT}",
+                        "NATS_URL=${CRED_NATS}",
+                        "KAFKA_BROKERS=${CRED_KAFKA}",
+                        "BVN_API_URL=${CRED_BVN}",
+                        "THREEDS_MERCHANT_ID=${CRED_3DS_MID}",
+                        "THREEDS_SERVER_URL=${CRED_3DS_URL}",
+                        "ENV=production",
+                        "CORS_ALLOWED_ORIGINS=*",
+                        "JWT_TTL_HOURS=24",
+                        "MODEL_DIR=/opt/sentinel/models",
+                        "THREEDS_ENABLED=true",
+                        "BIOMETRIC_ENABLED=true",
+                        "BIOMETRIC_PROVIDER=mock",
+                    ]) {
+                        sh 'docker-compose up -d --force-recreate'
                     }
                 }
                 echo "SentinelNG v2.0.0 is live!"
