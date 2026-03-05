@@ -16,7 +16,7 @@ from app.models import (
 )
 from .scorers import Scorer
 from .investigator import SentinelInvestigator, SentinelFederation
-from .security import SentinelInsider, SentinelAuth
+from .security import SentinelInsider, SentinelAuth, verify_api_key
 from .database import init_db, get_session
 from .broker import SentinelBroker
 from .admin import router as admin_router
@@ -94,20 +94,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Authentication Configuration
-API_KEY_NAME = "X-Sentinel-Key"
-api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
-SENTINEL_API_KEY = os.getenv("SENTINEL_API_KEY")
-
-if not SENTINEL_API_KEY and os.getenv("ENV") == "production":
-    raise RuntimeError("SENTINEL_API_KEY must be set in production environment")
-# Fallback for development only
-SENTINEL_API_KEY = SENTINEL_API_KEY or "sentinel-dev-key"
-
-async def get_api_key(api_key: str = Security(api_key_header)):
-    if api_key == SENTINEL_API_KEY:
-        return api_key
-    raise HTTPException(status_code=403, detail="Could not validate API Key")
+async def get_api_key(api_key: str = Depends(verify_api_key)):
+    return api_key
 
 # Initialize components
 scorer = Scorer()

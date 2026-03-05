@@ -34,3 +34,22 @@ class SentinelAuth:
             "token_verification": "VALID_DEVICE_BOUND",
             "otp_used": False # Revolutionary differentiator
         }
+
+import os
+from fastapi import Security, HTTPException
+from fastapi.security import APIKeyHeader
+
+API_KEY_NAME = "X-Sentinel-Key"
+api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
+
+def get_sentinel_api_key():
+    key = os.getenv("SENTINEL_API_KEY")
+    if not key and os.getenv("ENV") == "production":
+        return None
+    return key or "sentinel-dev-key"
+
+async def verify_api_key(api_key: str = Security(api_key_header)):
+    expected = get_sentinel_api_key()
+    if expected and api_key == expected:
+        return api_key
+    raise HTTPException(status_code=403, detail="Could not validate API Key")
