@@ -15,7 +15,7 @@ class SentinelInsider:
             
         return {
             "staff_id": staff_id,
-            "insider_risk_score": risk_score,
+            "risk_score": risk_score,
             "alerts": ["UNUSUAL_DATABASE_DUMP"] if risk_score > 50 else [],
             "status": "FLAGGED" if risk_score > 50 else "CLEAN"
         }

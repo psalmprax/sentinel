@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException, Depends, Security, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -52,11 +53,14 @@ print("[BOOT] SentinelNG Core v2.0.1 starting...")
 async def global_exception_handler(request: Request, exc: Exception):
     error_id = time.time()
     logger.error(f"Error ID {error_id}: {str(exc)}", exc_info=True)
-    return json.dumps({
-        "error": "Internal Server Error",
-        "error_id": error_id,
-        "detail": "An unexpected error occurred. Please contact system admin."
-    }), 500
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": "Internal Server Error",
+            "error_id": error_id,
+            "detail": "An unexpected error occurred. Please contact system admin."
+        }
+    )
 
 # Audit Logging Middleware
 @app.middleware("http")
