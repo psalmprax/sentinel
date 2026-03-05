@@ -124,18 +124,18 @@ pipeline {
                     string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'CRED_3DS_URL'),
                     string(credentialsId: 'SENTINEL_REDIS_URL', variable: 'CRED_REDIS'),
                 ]) {
-                    // Use withEnv to safely pass vars — no Groovy interpolation in sh
+                    // Use withEnv to safely pass vars — avoid Groovy interpolation in sh
                     withEnv([
-                        "SENTINEL_API_KEY=${CRED_API_KEY}",
-                        "GEMINI_API_KEY=${CRED_GEMINI}",
-                        "DATABASE_URL=${CRED_DB}",
-                        "JWT_SECRET=${CRED_JWT}",
-                        "NATS_URL=${CRED_NATS}",
-                        "REDIS_URL=${CRED_REDIS ?: 'redis://redis:6379/0'}",
-                        "KAFKA_BROKERS=${CRED_KAFKA}",
-                        "BVN_API_URL=${CRED_BVN}",
-                        "THREEDS_MERCHANT_ID=${CRED_3DS_MID}",
-                        "THREEDS_SERVER_URL=${CRED_3DS_URL}",
+                        "SENTINEL_API_KEY=${env.CRED_API_KEY}",
+                        "GEMINI_API_KEY=${env.CRED_GEMINI}",
+                        "DATABASE_URL=${env.CRED_DB}",
+                        "JWT_SECRET=${env.CRED_JWT}",
+                        "NATS_URL=${env.CRED_NATS}",
+                        "REDIS_URL=${env.CRED_REDIS ?: 'redis://redis:6379/0'}",
+                        "KAFKA_BROKERS=${env.CRED_KAFKA}",
+                        "BVN_API_URL=${env.CRED_BVN}",
+                        "THREEDS_MERCHANT_ID=${env.CRED_3DS_MID}",
+                        "THREEDS_SERVER_URL=${env.CRED_3DS_URL}",
                         "ENV=production",
                         "CORS_ALLOWED_ORIGINS=*",
                         "JWT_TTL_HOURS=24",
@@ -144,7 +144,16 @@ pipeline {
                         "BIOMETRIC_ENABLED=true",
                         "BIOMETRIC_PROVIDER=mock",
                     ]) {
-                        sh 'docker-compose up -d --force-recreate'
+                        sh """
+                            # Fix for common Docker file-mount-as-directory bug
+                            if [ -d nginx.conf ]; then
+                                echo 'Found nginx.conf as directory, removing to fix mount conflict...'
+                                rm -rf nginx.conf
+                                git checkout nginx.conf
+                            fi
+                            ls -la nginx.conf
+                            docker-compose up -d --force-recreate
+                        """
                     }
                 }
                 echo "SentinelNG v2.0.0 is live!"
