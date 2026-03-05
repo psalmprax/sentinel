@@ -121,37 +121,39 @@ pipeline {
                     string(credentialsId: 'SENTINEL_THREEDS_MERCHANT_ID', variable: 'THREEDS_MERCHANT_ID'),
                     string(credentialsId: 'SENTINEL_THREEDS_SERVER_URL', variable: 'THREEDS_SERVER_URL'),
                 ]) {
-                    // Set fallbacks if credentials are empty
-                    def sentinelApiKey = env.SENTINEL_API_KEY ?: 'sentinel-dev-key'
-                    def geminiApiKey = env.GEMINI_API_KEY ?: 'demo-gemini-key-for-local-dev'
-                    def databaseUrl = env.DATABASE_URL ?: 'postgresql://sentinel:sentinel@postgres:5432/sentinel'
-                    def jwtSecret = env.JWT_SECRET ?: 'dev-jwt-secret-change-in-production'
-                    def natsUrl = env.NATS_URL ?: 'nats://nats:4222'
-                    def kafkaBrokers = env.KAFKA_BROKERS ?: 'localhost:9092'
-                    def bvnApiUrl = env.BVN_API_URL ?: 'https://api.bvn.gov.ng/dev'
-                    def threedsMerchantId = env.THREEDS_MERCHANT_ID ?: 'MERCHANT_DEV_001'
-                    def threedsServerUrl = env.THREEDS_SERVER_URL ?: 'https://3ds.test.bank'
+                    script {
+                        // Set fallbacks if credentials are empty
+                        def sentinelApiKey = env.SENTINEL_API_KEY ?: 'sentinel-dev-key'
+                        def geminiApiKey = env.GEMINI_API_KEY ?: 'demo-gemini-key-for-local-dev'
+                        def databaseUrl = env.DATABASE_URL ?: 'postgresql://sentinel:sentinel@postgres:5432/sentinel'
+                        def jwtSecret = env.JWT_SECRET ?: 'dev-jwt-secret-change-in-production'
+                        def natsUrl = env.NATS_URL ?: 'nats://nats:4222'
+                        def kafkaBrokers = env.KAFKA_BROKERS ?: 'localhost:9092'
+                        def bvnApiUrl = env.BVN_API_URL ?: 'https://api.bvn.gov.ng/dev'
+                        def threedsMerchantId = env.THREEDS_MERCHANT_ID ?: 'MERCHANT_DEV_001'
+                        def threedsServerUrl = env.THREEDS_SERVER_URL ?: 'https://3ds.test.bank'
 
-                    sh """
-                        export SENTINEL_API_KEY=${sentinelApiKey}
-                        export GEMINI_API_KEY=${geminiApiKey}
-                        export DATABASE_URL=${databaseUrl}
-                        export JWT_SECRET=${jwtSecret}
-                        export NATS_URL=${natsUrl}
-                        export KAFKA_BROKERS=${kafkaBrokers}
-                        export BVN_API_URL=${bvnApiUrl}
-                        export THREEDS_MERCHANT_ID=${threedsMerchantId}
-                        export THREEDS_SERVER_URL=${threedsServerUrl}
-                        export ENV=${ENV}
-                        export CORS_ALLOWED_ORIGINS=*
-                        export JWT_TTL_HOURS=24
-                        export MODEL_DIR=/opt/sentinel/models
-                        export THREEDS_ENABLED=true
-                        export BIOMETRIC_ENABLED=true
-                        export BIOMETRIC_PROVIDER=mock
+                        sh """
+                            export SENTINEL_API_KEY=${sentinelApiKey}
+                            export GEMINI_API_KEY=${geminiApiKey}
+                            export DATABASE_URL=${databaseUrl}
+                            export JWT_SECRET=${jwtSecret}
+                            export NATS_URL=${natsUrl}
+                            export KAFKA_BROKERS=${kafkaBrokers}
+                            export BVN_API_URL=${bvnApiUrl}
+                            export THREEDS_MERCHANT_ID=${threedsMerchantId}
+                            export THREEDS_SERVER_URL=${threedsServerUrl}
+                            export ENV=${ENV}
+                            export CORS_ALLOWED_ORIGINS=*
+                            export JWT_TTL_HOURS=24
+                            export MODEL_DIR=/opt/sentinel/models
+                            export THREEDS_ENABLED=true
+                            export BIOMETRIC_ENABLED=true
+                            export BIOMETRIC_PROVIDER=mock
 
-                        docker-compose up -d --force-recreate
-                    """
+                            docker-compose up -d --force-recreate
+                        """
+                    }
                 }
                 echo "SentinelNG v2.0.0 is live!"
                 echo "  Backend API:  http://staging:8010"
