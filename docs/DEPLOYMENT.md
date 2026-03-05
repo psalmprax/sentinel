@@ -12,6 +12,11 @@ This guide covers deploying SentinelNG to production using Docker Compose and Ku
 4. [Database Setup](#database-setup)
 5. [NATS Configuration](#nats-configuration)
 6. [Security Configuration](#security-configuration)
+7. [Remote Connectivity & Firewall](#remote-connectivity-firewall)
+8. [Monitoring](#monitoring)
+9. [Backup & Recovery](#backup-recovery)
+10. [Scaling](#scaling)
+11. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -247,6 +252,43 @@ spec:
 
 ---
 
+## Remote Connectivity & Firewall
+
+When deploying to a remote server (e.g., AWS, Azure, DigitalOcean), you **must** open the following ports to ensure the frontend can communicate with the backend services.
+
+### 🛡️ Required Public Ports
+
+| Port | Service | Description | Direction |
+| :--- | :--- | :--- | :--- |
+| **8012** | Frontend | Web Dashboard (Nginx) | Inbound |
+| **8010** | Backend API | Python FastAPI | Inbound (Required by Frontend) |
+| **8011** | Go Ingestion | Real-time Scoring | Inbound |
+
+### 🔒 Internal/Management Ports (Optional)
+Only expose these if you need remote access to the infrastructure itself.
+
+| Port | Service | Description | Range |
+| :--- | :--- | :--- | :--- |
+| **4223** | NATS | Message Broker | Internal Cluster |
+| **6380** | Redis | Caching Layer | Internal Cluster |
+| **5433** | PostgreSQL | Database | Internal Cluster |
+
+### 📋 Configuration Commands (UFW/Ubuntu)
+Run these on your remote server to allow traffic:
+```bash
+# Allow web traffic
+sudo ufw allow 8012/tcp
+sudo ufw allow 8010/tcp
+sudo ufw allow 8011/tcp
+
+# Reload firewall
+sudo ufw reload
+```
+
+---
+
+---
+
 ## Health Checks
 
 ### Liveness Probe
@@ -357,8 +399,11 @@ kubectl describe deployment sentinel-backend
 ### Common Issues
 
 | Issue | Solution |
-|-------|----------|
-| NATS connection failed | Check NATS_URL env var |
-| Database connection failed | Verify DATABASE_URL |
-| API key invalid | Regenerate key |
-| Rate limited | Check slowapi config |
+| :--- | :--- |
+| **"ERROR: Connectivity failed"** | Ensure port **8010** is open in the server firewall. The browser needs to talk to the backend directly. |
+| NATS connection failed | Check NATS_URL env var and ensure port 4223 is reachable internally. |
+| Database connection failed | Verify DATABASE_URL and ensure port 5433 is reachable. |
+| API key invalid | Regenerate key and update environment variables. |
+| Rate limited | Check `slowapi` configuration in `main.py`. |
+| "Connection Refused" (Go) | Ensure the Go service is running on port 8011 and health checks are passing. |
+
