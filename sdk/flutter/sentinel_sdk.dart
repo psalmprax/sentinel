@@ -1,0 +1,59 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+
+class SentinelClient {
+  final String apiKey;
+  final String baseUrl;
+
+  SentinelClient({required this.apiKey, this.baseUrl = "http://localhost:8000"});
+
+  Future<Map<String, dynamic>> scoreTransaction(Map<String, dynamic> txn) async {
+    final response = await http.post(
+      Uri.parse("$baseUrl/v1/score"),
+      headers: {
+        "X-Sentinel-Key": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: jsonEncode(txn),
+    );
+
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body);
+    } else {
+      throw Exception("Sentinel API Error: ${response.statusCode}");
+    }
+  }
+
+  Future<Map<String, dynamic>> onboardIdentity(Map<String, dynamic> regData) async {
+    final response = await http.post(
+      Uri.parse("$baseUrl/v1/identity/onboard"),
+      headers: {
+        "X-Sentinel-Key": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: jsonEncode(regData),
+    );
+
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body);
+    } else {
+      throw Exception("Sentinel API Error: ${response.statusCode}");
+    }
+  }
+
+  // Mobile-specific Liveness Challenge
+  Future<Map<String, dynamic>> getLivenessChallenge(String accountId) async {
+    final response = await http.post(
+      Uri.parse("$baseUrl/v1/identity/liveness/challenge?account_id=$accountId"),
+      headers: {
+        "X-Sentinel-Key": apiKey,
+      },
+    );
+
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body);
+    } else {
+      throw Exception("Liveness Error: ${response.statusCode}");
+    }
+  }
+}
