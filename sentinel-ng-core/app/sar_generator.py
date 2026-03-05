@@ -8,6 +8,7 @@ from datetime import datetime
 import xml.etree.ElementTree as ET
 from io import BytesIO
 
+from typing import Dict, Any
 logger = logging.getLogger("sentinel.sar_generator")
 
 class SARGenerator:
@@ -52,5 +53,4 @@ class SARGenerator:
             "tracking_number": f"SAR-NG-{datetime.now().strftime('%Y%m%d')}-{investigation_id[:4]}"
         }
 
-from typing import Dict
 sar_generator = SARGenerator()

@@ -6,7 +6,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from sqlmodel import Session, select
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 import time
 import os
 from dotenv import load_dotenv
@@ -202,8 +202,11 @@ async def unfreeze_account(account_id: str, session: Session = Depends(get_sessi
 
     return {"status": "success", "account_id": account_id, "state": "ACTIVE"}
 
+# Scoring Rate Limit
+SCORING_RATE_LIMIT = os.getenv("SCORING_RATE_LIMIT", "100/minute")
+
 @app.post("/v1/score", response_model=RiskAssessment, dependencies=[Depends(get_api_key)])
-@limiter.limit("5/minute")
+@limiter.limit(SCORING_RATE_LIMIT)
 async def score_transaction(request: Request, txn: Transaction, session: Session = Depends(get_session)):
     # Basic input sanitization
     txn.receiver_id = bleach.clean(txn.receiver_id)

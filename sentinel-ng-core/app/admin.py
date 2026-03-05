@@ -8,6 +8,10 @@ from .security import verify_api_key
 from .core_banking_adapter import core_adapter
 from .cbn_reporter import generate_cbn_f102_csv
 import io
+import uuid
+import time
+from .redis_cache import cache
+from .broker import SentinelBroker
 
 router = APIRouter(
     prefix="/v1/admin",
@@ -353,9 +357,39 @@ async def list_ab_experiments():
 
 @router.post("/ml/paysim/train")
 async def train_on_paysim_data(n_samples: int = 50000):
-    """Train all models on PaySim African mobile money data."""
-    from .paysim_loader import train_on_paysim
-    return train_on_paysim(n_samples=n_samples)
+    """
+    Trigger ML training on PaySim data in the background.
+    Returns a request_id for status tracking.
+    """
+    request_id = str(uuid.uuid4())
+    
+    # Initialize status in Redis
+    cache.set_json(f"ml_train:{request_id}", {
+        "status": "PENDING",
+        "n_samples": n_samples,
+        "started_at": time.time()
+    }, ttl=86400)
+
+    # Publish to NATS
+    broker = SentinelBroker()
+    await broker.publish_event("sentinel.ml.train", {
+        "request_id": request_id,
+        "n_samples": n_samples
+    })
+
+    return {
+        "status": "accepted",
+        "request_id": request_id,
+        "message": "Training started in background. Use the status endpoint to track progress."
+    }
+
+@router.get("/ml/train/status/{request_id}")
+async def get_training_status(request_id: str):
+    """Check the status of a background ML training request."""
+    status_data = cache.get_json(f"ml_train:{request_id}")
+    if not status_data:
+        raise HTTPException(status_code=404, detail="Training request not found or expired.")
+    return status_data
 
 # ──────────────────────── H2O AutoML ────────────────────────
 

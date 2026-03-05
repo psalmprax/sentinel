@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import logging
+import time
 from .broker import SentinelBroker
 from .investigator import SentinelInvestigator
 from .database import engine, get_session
@@ -9,6 +10,8 @@ from sqlmodel import Session
 from .models import InvestigationReport, Action
 from .websockets import notifier
 from .notifications import NotificationService
+from .redis_cache import cache
+from .paysim_loader import train_on_paysim
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("sentinel.worker")
@@ -69,6 +72,40 @@ async def process_risk_alert(msg):
             location=payload.get("location", "Unknown Location")
         )
 
+async def process_ml_train(msg):
+    data = json.loads(msg.data.decode())
+    payload = data.get("payload", {})
+    request_id = payload.get("request_id")
+    n_samples = payload.get("n_samples", 50000)
+    
+    logger.info(f"Received ML training request {request_id} for {n_samples} samples")
+    
+    # Set status to IN_PROGRESS
+    cache.set_json(f"ml_train:{request_id}", {"status": "IN_PROGRESS", "progress": 0}, ttl=86400)
+    
+    try:
+        # Heaviest task: actual training
+        # We run it in a thread if it's blocking, but for now we call it directly
+        # as the worker is dedicated to these tasks.
+        results = train_on_paysim(n_samples=n_samples)
+        
+        # Set status to COMPLETED
+        cache.set_json(f"ml_train:{request_id}", {
+            "status": "COMPLETED", 
+            "results": results,
+            "finished_at": time.time()
+        }, ttl=86400) # Keep results for 24h
+        
+        logger.info(f"ML training request {request_id} completed successfully")
+        
+    except Exception as e:
+        logger.error(f"ML training request {request_id} failed: {str(e)}")
+        cache.set_json(f"ml_train:{request_id}", {
+            "status": "FAILED", 
+            "error": str(e),
+            "failed_at": time.time()
+        }, ttl=86400)
+
 async def main():
     broker = SentinelBroker()
     await broker.connect()
@@ -78,6 +115,7 @@ async def main():
     # Subscribe to risk alerts
     if broker.nc:
         await broker.nc.subscribe("sentinel.risk.alert", cb=process_risk_alert)
+        await broker.nc.subscribe("sentinel.ml.train", cb=process_ml_train)
         
     # Keep the worker running
     while True:

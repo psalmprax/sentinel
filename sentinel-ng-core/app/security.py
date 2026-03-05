@@ -10,6 +10,7 @@ class SentinelInsider:
         Mock insider risk analytics for employees.
         """
         risk_score = random.randint(0, 15)
+        alerts = []
         if staff_id == "STAFF_001":
             risk_score = 75 # Suspicious staff
             

@@ -3,7 +3,7 @@ Fraud Claim Workflow
 Handles customer dispute lifecycle from submission through investigation to resolution.
 """
 import logging
-from typing import Optional, List
+from typing import Optional, List, Tuple
 from datetime import datetime
 from sqlmodel import SQLModel, Field
 from fastapi import APIRouter, Depends, HTTPException
