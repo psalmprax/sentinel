@@ -240,6 +240,7 @@ curl http://localhost:8000/v1/admin/graph/analyze \
 | `DATABASE_URL` | PostgreSQL connection string | `sqlite:///sentinel.db` |
 | `NATS_URL` | NATS broker URL | `nats://localhost:4223` |
 | `KAFKA_BROKERS` | Kafka broker addresses | `localhost:9092` |
+| `REDIS_URL` | Redis connection URL | `redis://localhost:6380/0` |
 | `JWT_SECRET` | JWT signing secret | auto-generated |
 | `JWT_TTL_HOURS` | JWT token expiry (hours) | `24` |
 | `CORS_ALLOWED_ORIGINS` | Allowed CORS origins | `*` |
