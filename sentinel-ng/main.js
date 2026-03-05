@@ -183,7 +183,7 @@ const terminal = document.getElementById('monitorTerminal');
 const simulateBtn = document.getElementById('simulateBtn');
 const clearBtn = document.getElementById('clearBtn');
 
-const API_BASE = `${window.location.protocol}//${window.location.hostname}:8000`;
+const API_BASE = `${window.location.protocol}//${window.location.hostname}:8010`;
 
 function addTerminalLine(text, type = 'system-msg') {
     const line = document.createElement('div');

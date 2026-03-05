@@ -20,6 +20,17 @@ services:
     networks:
       - sentinel-mesh
 
+  frontend:
+    build:
+      context: ./sentinel-ng
+      dockerfile: Dockerfile
+    ports:
+      - "8012:80" # Host 8012 → Container 80 (Nginx)
+    depends_on:
+      - backend
+    networks:
+      - sentinel-mesh
+
   backend:
     build:
       context: ./sentinel-ng-core

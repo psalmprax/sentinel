@@ -1,8 +1,6 @@
 // Fetch host dynamically from url or env
 const currentHost = window.location.hostname;
-const API_BASE = currentHost === 'localhost' || currentHost === '127.0.0.1'
-    ? 'http://localhost:8000'
-    : `https://${currentHost}/api`;
+const API_BASE = `${window.location.protocol}//${currentHost}:8010`;
 
 const API_KEY = "sentinel-dev-key";
 
