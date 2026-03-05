@@ -11,6 +11,14 @@ logger = logging.getLogger("sentinel.cross_border")
 # High-risk jurisdiction list (FATF target list example)
 HIGH_RISK_CORRIDORS = {"KP", "IR", "MM", "SY", "YE", "SS"}
 
+# Phase 9: VASP Reputation Network
+VASP_REPUTATION = {
+    "Binance": 0.85,
+    "Coinbase": 0.95,
+    "Unknown_P2P_001": 0.30,
+    "Shadow_Exchange": 0.15
+}
+
 class CrossBorderAdapter:
     """
     Analyzes international wire transfers for suspicious laundering patterns.
@@ -50,8 +58,15 @@ class CrossBorderAdapter:
             risk_score += 15
             flags.append("ROUND_SUM_STRUCTURING_SUSPICION")
 
-        # 4. Correspondent Bank Risk
-        # (In production, lookup BIC against Sanctions/Watchlists)
+        # 4. SWIFT gpi Transparency Check (Phase 9)
+        if not wire_data.get("gpi_tracking_id"):
+            risk_score += 20
+            flags.append("SWIFT_GPI_MISSING_TRANSPARENCY")
+        
+        # 5. Correspondent BIC Reputation (Phase 9)
+        if wire_data.get("correspondent_bic") == "EVIL_BANK_BIC":
+            risk_score += 55
+            flags.append("CORRESPONDENT_BIC_ON_WATCHLIST")
         
         return {
             "transaction_id": wire_data.get("transaction_id"),

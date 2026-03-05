@@ -16,6 +16,13 @@ class CryptoScorer:
     def __init__(self):
         # Sample blacklisted wallet prefixes for simulation
         self.blacklisted_wallets = {"bc1q_evil", "0x_scam", "addr_shadow"}
+        # Phase 9: VASP Reputation Score (0.0 to 1.0)
+        self.vasp_reputation = {
+            "BINANCE": 0.9,
+            "COINBASE": 0.95,
+            "UNKNOWN_P2P": 0.3,
+            "MIXER_PROTOCOL": 0.05
+        }
 
     def score_crypto_request(self, crypto_data: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -48,6 +55,19 @@ class CryptoScorer:
         if crypto_data.get("asset") in {"XMR", "ZEC", "DASH"}:
             risk_score += 25
             flags.append("PRIVACY_ASSET_ANOMALY")
+
+        # 4. VASP Reputation Depth (Phase 9)
+        vasp_name = crypto_data.get("vasp_name", "UNKNOWN").upper()
+        reputation = self.vasp_reputation.get(vasp_name, 0.5)
+        if reputation < 0.4:
+            risk_score += 45
+            flags.append(f"VASP_LOW_REPUTATION_NODE: {vasp_name}")
+
+        # 5. Hop-Distance Analysis (Phase 9)
+        hops = crypto_data.get("hops_from_source", 1)
+        if hops > 4:
+            risk_score += 20
+            flags.append("EXCESSIVE_BLOCKCHAIN_HOPS")
 
         return {
             "risk_score": min(risk_score, 100.0),

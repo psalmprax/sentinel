@@ -5,6 +5,9 @@ from .voice_biometrics import voice_scorer
 from .cross_border_adapter import cross_border_adapter
 from .crypto_monitor import crypto_scorer
 from .ato_scorer import ato_scorer
+from .merchant_risk_scorer import merchant_risk_scorer
+from .deepfake_video_detector import video_detector
+from .chaos_mesh_defender import chaos_defender
 
 class Scorer:
     def __init__(self, mule_accounts: Set[str] = None, blacklisted_locations: Set[str] = None):
@@ -84,6 +87,31 @@ class Scorer:
             if crypto_result["risk_score"] > 0:
                 score += crypto_result["risk_score"]
                 flags.extend(crypto_result["flags"])
+
+        # 9. Merchant Risk & Terminals (Phase 9)
+        if txn.terminal_id:
+            m_result = merchant_risk_scorer.calculate_merchant_score(txn.receiver_id, {
+                "tenure_days": 1, # Mock new terminal
+                "volume_hour": txn.amount,
+                "mcc": "5411"
+            })
+            if m_result["risk_score"] > 0:
+                score += m_result["risk_score"]
+                flags.extend(m_result["flags"])
+
+        # 10. Deepfake Video & Liveness (Phase 10)
+        if txn.channel == "MOBILE_ONBOARDING":
+            v_result = video_detector.analyze_video_stream(txn.sender_id, {
+                "facial_jitter_index": 0.4, # Mock
+                "blink_rate_bpm": 12
+            })
+            if v_result["risk_score"] > 0:
+                score += v_result["risk_score"]
+                flags.extend(v_result["flags"])
+
+        # 11. Chaos Mesh Resilience (Phase 10)
+        # Apply 'Safe-Fail' logic if the system is under stress
+        score = chaos_defender.get_resilient_score(score, {"txn_id": txn.transaction_id})
 
         # Cap score at 100
         score = min(score, 100)

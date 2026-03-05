@@ -13,10 +13,16 @@ class SentinelInsider:
         if staff_id == "STAFF_001":
             risk_score = 75 # Suspicious staff
             
+        # 1. Bulk Export Detection (Phase 9)
+        # In mock, simulate suspicious activity for specific ID
+        if staff_id == "STAFF_ADMIN_MALICIOUS":
+            risk_score = 90
+            alerts.append("POTENTIAL_DATA_EXFILTRATION_BULK_EXPORT")
+
         return {
             "staff_id": staff_id,
             "risk_score": risk_score,
-            "alerts": ["UNUSUAL_DATABASE_DUMP"] if risk_score > 50 else [],
+            "alerts": alerts if alerts else ["UNUSUAL_DATABASE_DUMP"] if risk_score > 50 else [],
             "status": "FLAGGED" if risk_score > 50 else "CLEAN"
         }
 

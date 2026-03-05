@@ -44,6 +44,10 @@ from .voice_biometrics import voice_scorer
 from .cross_border_adapter import cross_border_adapter
 from .crypto_monitor import crypto_scorer
 from .ato_scorer import ato_scorer
+from .merchant_risk_scorer import merchant_risk_scorer
+from .sar_generator import sar_generator
+from .deepfake_video_detector import video_detector
+from .chaos_mesh_defender import chaos_defender
 
 import bleach
 
@@ -361,6 +365,44 @@ async def check_ato_risk(account_id: str, session_info: Dict[str, Any], session:
         "last_known_ip": profile.last_known_ip if profile else None
     }
     return ato_scorer.analyze_ato_risk(account_id, session_info, historical)
+
+@app.post("/v1/admin/merchant/verify", dependencies=[Depends(get_api_key)])
+async def verify_merchant(merchant_id: str, terminal_data: Dict[str, Any]):
+    """
+    Advanced merchant risk and bust-out scoring.
+    """
+    return merchant_risk_scorer.calculate_merchant_score(merchant_id, terminal_data)
+
+@app.post("/v1/admin/investigation/{investigation_id}/sar", dependencies=[Depends(get_api_key)])
+async def generate_sar(investigation_id: str, case_data: Dict[str, Any]):
+    """
+    Generate regulatory SAR XML for filing.
+    """
+    xml_output = sar_generator.generate_sar_xml(investigation_id, case_data)
+    return {"status": "SUCCESS", "xml": xml_output}
+
+@app.post("/v1/identity/video/analyze", dependencies=[Depends(get_api_key)])
+async def analyze_video_onboarding(session_id: str, video_metadata: Dict[str, Any]):
+    """
+    Advanced Deepfake Video detection for onboarding.
+    """
+    return video_detector.analyze_video_stream(session_id, video_metadata)
+
+@app.post("/v1/admin/chaos/inject", dependencies=[Depends(get_api_key)])
+async def inject_chaos(failure_type: str):
+    """
+    Simulate infrastructure failure for resilience testing.
+    """
+    chaos_defender.simulate_failure(failure_type)
+    return {"status": "CHAOS_INJECTED", "failure": failure_type}
+
+@app.post("/v1/admin/chaos/clear", dependencies=[Depends(get_api_key)])
+async def clear_chaos():
+    """
+    Clear all simulated failures.
+    """
+    chaos_defender.clear_failures()
+    return {"status": "ALL_CLEAR"}
 
 # ============== NIBSS Integration Endpoints ==============
 
