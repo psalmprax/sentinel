@@ -43,6 +43,7 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}
       - NATS_URL=${NATS_URL:-nats://nats:4222}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - SENTINEL_API_KEY=${SENTINEL_API_KEY:-sentinel-dev-key}
       - ENV=production
     depends_on:
       - postgres
@@ -60,6 +61,7 @@ services:
       - DATABASE_URL=${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}
       - NATS_URL=${NATS_URL:-nats://nats:4222}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - SENTINEL_API_KEY=${SENTINEL_API_KEY:-sentinel-dev-key}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-demo-gemini-key-for-local-dev}
       - ENV=production
     depends_on:
