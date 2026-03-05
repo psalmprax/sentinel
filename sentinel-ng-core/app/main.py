@@ -40,10 +40,12 @@ import bleach
 limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(
     title="SentinelNG Core Engine",
-    version="1.3.1",
+    version="2.0.1",
     docs_url="/docs",
     redoc_url="/redoc"
 )
+
+print("[BOOT] SentinelNG Core v2.0.1 starting...")
 
 # Global Exception Handler
 @app.exception_handler(Exception)
