@@ -275,7 +275,7 @@ async def investigate_transaction(txn_id: str, score: float = 0, flags: str = ""
     session.refresh(report)
     
     # Publish investigation completion event
-    await broker.publish_event("sentinel.investigation.completed", report.dict())
+    await broker.publish_event("sentinel.investigation.completed", report.model_dump())
     
     return report
 
