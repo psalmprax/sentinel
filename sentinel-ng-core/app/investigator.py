@@ -1,5 +1,5 @@
 from typing import List, Dict, Optional
-import google.generativeai as genai
+from google import genai
 import os
 from .models import Action
 
@@ -7,16 +7,15 @@ class SentinelInvestigator:
     def __init__(self):
         api_key = os.getenv("GEMINI_API_KEY")
         if api_key:
-            genai.configure(api_key=api_key)
-            self.model = genai.GenerativeModel('gemini-1.5-flash')
+            self.client = genai.Client(api_key=api_key)
         else:
-            self.model = None
+            self.client = None
 
     async def generate_narrative(self, txn_id: str, risk_score: float, flags: List[str]) -> str:
         """
         LLM-driven narrative generation for investigations using Google Gemini.
         """
-        if not self.model:
+        if not self.client:
             return f"Case {txn_id}: No significant anomalies detected. Transaction fits historical baseline. (Mock - API Key missing)"
 
         if risk_score < 30:
@@ -39,7 +38,10 @@ class SentinelInvestigator:
         """
         
         try:
-            response = await self.model.generate_content_async(prompt)
+            response = await self.client.models.generate_content(
+                model='gemini-1.5-flash',
+                contents=prompt
+            )
             return f"### [SENTINEL-LLM] Investigation Report for {txn_id} ###\n{response.text}"
         except Exception as e:
             return f"### [SENTINEL-LLM] Investigation Error ###\nFailed to generate report: {str(e)}"
@@ -71,16 +73,15 @@ class SovereignInvestigator:
     def __init__(self):
         self.api_key = os.getenv("GEMINI_API_KEY")
         if self.api_key:
-            genai.configure(api_key=self.api_key)
-            self.model = genai.GenerativeModel('gemini-1.5-flash')
+            self.client = genai.Client(api_key=self.api_key)
         else:
-            self.model = None
+            self.client = None
 
     async def hunt(self, txn_id: str, risk_score: float, flags: List[str]) -> str:
         """
         Recursive reasoning loop that uses tools to investigate fraud.
         """
-        if not self.model:
+        if not self.client:
             return f"Agent Offline: Missing GEMINI_API_KEY. Manual review required for {txn_id}."
 
         # 1. Fetch transaction details to identify the suspect account
@@ -113,7 +114,10 @@ class SovereignInvestigator:
 
             prompt = self._build_react_prompt(history)
             try:
-                response = await self.model.generate_content_async(prompt)
+                response = await self.client.models.generate_content(
+                    model='gemini-1.5-flash',
+                    contents=prompt
+                )
                 llm_output = response.text
                 
                 if not AgentGuard.validate_action(llm_output):
