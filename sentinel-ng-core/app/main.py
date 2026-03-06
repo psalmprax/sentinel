@@ -59,6 +59,18 @@ async def lifespan(app: FastAPI):
     # Start NATS connector in background (non-blocking)
     import asyncio
     asyncio.create_task(broker.start_background_connector())
+    
+    # Log active provider from env directly to avoid heavy imports
+    provider = os.getenv("SENTINEL_LLM_PROVIDER", "google")
+    print(f"[BOOT] SentinelNG Multi-Agent Backend: Active Provider={provider}")
+    
+    # Optionally: Start MCP server foundation
+    if os.getenv("SENTINEL_START_MCP", "false").lower() == "true":
+        from .mcp_server import mcp
+        import threading
+        print("[BOOT] Starting SentinelNG MCP Server foundation for Goose Agent...")
+        threading.Thread(target=mcp.run, daemon=True).start()
+
     print("[BOOT] SentinelNG Core lifespan active")
     yield
     # Shutdown

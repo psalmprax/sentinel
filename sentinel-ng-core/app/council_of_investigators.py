@@ -2,8 +2,7 @@ import os
 import asyncio
 import json
 from typing import List, Dict, Any
-from crewai import Agent, Task, Crew, Process
-from langchain_google_genai import ChatGoogleGenerativeAI
+# Deferred imports: crewai, langchain_google_genai
 from .graph_network import fraud_graph
 from .regulatory_reporter import regulatory_reporter
 from .database import engine
@@ -16,38 +15,91 @@ from .mpc_federation import mpc_agent_tool, MPCFederationService
 from .red_team_agent import red_team_tool, RedTeamAgent
 
 # 1. LLM Configuration
-# Set both env vars to ensure various wrappers (langchain, litellm) pick it up.
-key = os.getenv("GEMINI_API_KEY", "")
-os.environ["GOOGLE_API_KEY"] = key
-os.environ["GEMINI_API_KEY"] = key
+# Internal cache for lazy-loaded LLM
+_llm_cache = None
 
-# Only initialize LLM if we have a valid API key (at least 20 chars)
-llm_instance = None
-if key and len(key) >= 20:
+def get_llm():
+    """
+    Generic LLM factory based on environment variables.
+    Supports google, openai, and anthropic.
+    Lazy loads and caches the instance.
+    """
+    global _llm_cache
+    if _llm_cache is not None:
+        return _llm_cache
+
+    provider = os.getenv("SENTINEL_LLM_PROVIDER", "google").lower()
+    model_name = os.getenv("SENTINEL_LLM_MODEL")
+    temperature = float(os.getenv("SENTINEL_LLM_TEMPERATURE", "0.1"))
+
     try:
-        llm_instance = ChatGoogleGenerativeAI(
-            model="gemini-1.5-flash",
-            google_api_key=key,
-            temperature=0.1
-        )
+        if provider == "google":
+            from langchain_google_genai import ChatGoogleGenerativeAI
+            key = os.getenv("GEMINI_API_KEY", "")
+            if not key or len(key) < 20:
+                raise ValueError("GEMINI_API_KEY not set or invalid")
+            _llm_cache = ChatGoogleGenerativeAI(
+                model=model_name or "gemini-1.5-flash",
+                google_api_key=key,
+                temperature=temperature
+            )
+        
+        elif provider == "openai":
+            from langchain_openai import ChatOpenAI
+            key = os.getenv("OPENAI_API_KEY", "")
+            if not key:
+                raise ValueError("OPENAI_API_KEY not set")
+            _llm_cache = ChatOpenAI(
+                model=model_name or "gpt-4o",
+                openai_api_key=key,
+                temperature=temperature
+            )
+            
+        elif provider == "anthropic":
+            from langchain_anthropic import ChatAnthropic
+            key = os.getenv("ANTHROPIC_API_KEY", "")
+            if not key:
+                raise ValueError("ANTHROPIC_API_KEY not set")
+            _llm_cache = ChatAnthropic(
+                model=model_name or "claude-3-5-sonnet-latest",
+                anthropic_api_key=key,
+                temperature=temperature
+            )
+            
+        else:
+            raise ValueError(f"Unsupported LLM provider: {provider}")
+            
     except Exception as e:
-        print(f"Warning: Failed to initialize Gemini LLM: {e}")
-        llm_instance = None
-else:
-    print(f"Warning: GEMINI_API_KEY not set or too short (got '{key[:5]}...' if exists) - using mock mode")
-
-# Define a mock LLM for testing without API key
-class MockLLM:
-    """Mock LLM for testing when no API key is available."""
-    def __init__(self):
-        pass
+        import logging
+        logging.getLogger("sentinel.council").warning(f"Failed to initialize {provider} LLM: {e}. Using mock mode.")
+        
+        # Mock LLM for fallback/testing
+        class MockLLM:
+            def __call__(self, prompt, **kwargs):
+                return f"Mock {provider} response - set valid API key for real responses"
+            def predict(self, text, **kwargs):
+                 return f"Mock {provider} response"
+            def invoke(self, input, **kwargs):
+                from langchain_core.messages import AIMessage
+                return AIMessage(content=f"Mock {provider} response")
+        
+        _llm_cache = MockLLM()
     
-    def __call__(self, prompt, **kwargs):
-        return "Mock LLM response - set valid GEMINI_API_KEY for real responses"
+    return _llm_cache
 
-# Use mock LLM if no valid key
-if llm_instance is None:
-    llm_instance = MockLLM()
+# Proxy class for lazy loading llm_instance
+class LazyLLM:
+    def __getattr__(self, name):
+        return getattr(get_llm(), name)
+    def __call__(self, *args, **kwargs):
+        return get_llm()(*args, **kwargs)
+    def invoke(self, *args, **kwargs):
+        return get_llm().invoke(*args, **kwargs)
+    def predict(self, *args, **kwargs):
+        return get_llm().predict(*args, **kwargs)
+
+# Global LLM instance initialized via factory (lazy)
+llm_instance = LazyLLM()
 
 from crewai.tools import BaseTool
 from pydantic import Field
@@ -96,70 +148,82 @@ tool_red_team = red_team_tool
 
 # 3a. Additional Agent Definitions
 
-federation_analyst = Agent(
-    role='Federation Intelligence Analyst',
-    goal='Query other banks securely to identify cross-institution fraud patterns without revealing account identities.',
-    backstory="""You are a specialist in secure multi-party computation and inter-bank intelligence sharing.
-    You use zero-knowledge proofs and cryptographic commitments to query other banks about suspicious accounts
-    while preserving privacy. Your queries can determine if an account is a known fraudster across Nigeria's
-    banking network without ever revealing which account you're investigating.""",
-    tools=[tool_mpc_federation, tool_get_history],
-    llm=llm_instance,
-    verbose=True,
-    allow_delegation=False
-)
+# Internal cache for agents
+_agents_cache = {}
 
-red_team_specialist = Agent(
-    role='Red Team Security Specialist',
-    goal='Proactively identify vulnerabilities in fraud detection rules before attackers exploit them.',
-    backstory="""You are an ethical hacker and red team specialist focused on financial fraud systems.
-    You constantly test the fraud detection rules by attempting various bypass techniques like amount splitting,
-    velocity gaming, device spoofing, and social engineering. Your findings help strengthen the detection
-    system before real attackers discover the gaps.""",
-    tools=[tool_red_team, tool_get_history],
-    llm=llm_instance,
-    verbose=True,
-    allow_delegation=False
-)
+def get_agent(name: str):
+    """Lazy-load and cache crewai agents."""
+    from crewai import Agent
+    global _agents_cache
+    if name in _agents_cache:
+        return _agents_cache[name]
 
-# 3. Agent Definitions (updated with enhanced tools)
-forensic_analyst = Agent(
-    role='Forensic Network Analyst',
-    goal='Identify money laundering chains and fraud rings in the network.',
-    backstory="""You are a world-class financial forensics expert. 
-    You excel at finding 'hubs' in transaction graphs and tracing 'smurfing' activities.
-    Use the real-time graph analysis tool to perform deep network traversal and identify
-    complex fraud patterns that simple rule-based systems miss.""",
-    tools=[tool_get_history, tool_check_network, tool_realtime_graph],
-    llm=llm_instance,
-    verbose=True,
-    allow_delegation=False
-)
-
-compliance_officer = Agent(
-    role='Regulatory Compliance Officer',
-    goal='Ensure all transactions adhere to CBN and NFIU reporting standards.',
-    backstory="""You are a strict compliance expert specialized in Nigerian banking regulations. 
-    You ensure that CTR (Currency Transaction Reports) and STR (Suspicious Transaction Reports) 
-    are accurately drafted when thresholds are crossed.""",
-    tools=[tool_evaluate_compliance],
-    llm=llm_instance,
-    verbose=True,
-    allow_delegation=False
-)
-
-lead_investigator = Agent(
-    role='Lead Security Investigator',
-    goal='Coordinate multiple investigations to reach a final verdict on fraud status.',
-    backstory="""You are the executive lead of the Sentinel Security Operations Center (SOC). 
-    You synthesize reports from forensics, compliance, federation intelligence, and red team findings
-    to make high-stakes decisions like account freezing or liability assignment. You have access to
-    real-time graph analysis, MPC federation queries, and red team vulnerability assessments.""",
-    tools=[tool_realtime_graph, tool_mpc_federation, tool_red_team],
-    llm=llm_instance,
-    verbose=True,
-    allow_delegation=True
-)
+    if name == "federation_analyst":
+        _agents_cache[name] = Agent(
+            role='Federation Intelligence Analyst',
+            goal='Query other banks securely to identify cross-institution fraud patterns without revealing account identities.',
+            backstory="""You are a specialist in secure multi-party computation and inter-bank intelligence sharing.
+            You use zero-knowledge proofs and cryptographic commitments to query other banks about suspicious accounts
+            while preserving privacy. Your queries can determine if an account is a known fraudster across Nigeria's
+            banking network without ever revealing which account you're investigating.""",
+            tools=[tool_mpc_federation, tool_get_history],
+            llm=llm_instance,
+            verbose=True,
+            allow_delegation=False
+        )
+    elif name == "red_team_specialist":
+        _agents_cache[name] = Agent(
+            role='Red Team Security Specialist',
+            goal='Proactively identify vulnerabilities in fraud detection rules before attackers exploit them.',
+            backstory="""You are an ethical hacker and red team specialist focused on financial fraud systems.
+            You constantly test the fraud detection rules by attempting various bypass techniques like amount splitting,
+            velocity gaming, device spoofing, and social engineering. Your findings help strengthen the detection
+            system before real attackers discover the gaps.""",
+            tools=[tool_red_team, tool_get_history],
+            llm=llm_instance,
+            verbose=True,
+            allow_delegation=False
+        )
+    elif name == "forensic_analyst":
+        _agents_cache[name] = Agent(
+            role='Forensic Network Analyst',
+            goal='Identify money laundering chains and fraud rings in the network.',
+            backstory="""You are a world-class financial forensics expert. 
+            You excel at finding 'hubs' in transaction graphs and tracing 'smurfing' activities.
+            Use the real-time graph analysis tool to perform deep network traversal and identify
+            complex fraud patterns that simple rule-based systems miss.""",
+            tools=[tool_get_history, tool_check_network, tool_realtime_graph],
+            llm=llm_instance,
+            verbose=True,
+            allow_delegation=False
+        )
+    elif name == "compliance_officer":
+        _agents_cache[name] = Agent(
+            role='Regulatory Compliance Officer',
+            goal='Ensure all transactions adhere to CBN and NFIU reporting standards.',
+            backstory="""You are a strict compliance expert specialized in Nigerian banking regulations. 
+            You ensure that CTR (Currency Transaction Reports) and STR (Suspicious Transaction Reports) 
+            are accurately drafted when thresholds are crossed.""",
+            tools=[tool_evaluate_compliance],
+            llm=llm_instance,
+            verbose=True,
+            allow_delegation=False
+        )
+    elif name == "lead_investigator":
+        _agents_cache[name] = Agent(
+            role='Lead Security Investigator',
+            goal='Coordinate multiple investigations to reach a final verdict on fraud status.',
+            backstory="""You are the executive lead of the Sentinel Security Operations Center (SOC). 
+            You synthesize reports from forensics, compliance, federation intelligence, and red team findings
+            to make high-stakes decisions like account freezing or liability assignment. You have access to
+            real-time graph analysis, MPC federation queries, and red team vulnerability assessments.""",
+            tools=[tool_realtime_graph, tool_mpc_federation, tool_red_team],
+            llm=llm_instance,
+            verbose=True,
+            allow_delegation=True
+        )
+    
+    return _agents_cache[name]
 
 class InvestigatorCouncil:
     """
@@ -167,6 +231,12 @@ class InvestigatorCouncil:
     """
     
     async def investigate(self, transaction_id: str, risk_score: float, flags: List[str]):
+        from crewai import Task, Crew, Process
+        
+        lead = get_agent("lead_investigator")
+        forensics = get_agent("forensic_analyst")
+        compliance = get_agent("compliance_officer")
+
         # Define the investigation task
         investigation_task = Task(
             description=f"""Investigate transaction {transaction_id} with initial risk score {risk_score}.
@@ -180,12 +250,12 @@ class InvestigatorCouncil:
             2. Regulatory Compliance Verdict
             3. Final Decision (FREEZE / MONITOR / DISMISS)
             4. Narrative for the Audit Log""",
-            agent=lead_investigator
+            agent=lead
         )
 
         # Assemble the Crew
         sentinel_crew = Crew(
-            agents=[lead_investigator, forensic_analyst, compliance_officer],
+            agents=[lead, forensics, compliance],
             tasks=[investigation_task],
             process=Process.sequential, # Lead delegating to others
             verbose=True
@@ -224,7 +294,7 @@ Automated investigation concluded a high probability of institutional money laun
         """
         try:
             # Use the real-time graph tool
-            result = tool_realtime_graph._run(
+            result = await tool_realtime_graph._arun(
                 operation="full_network",
                 account_id=account_id,
                 depth=depth
@@ -248,7 +318,7 @@ Automated investigation concluded a high probability of institutional money laun
         Uses MPC to preserve privacy while getting cross-bank intelligence.
         """
         try:
-            result = tool_mpc_federation._run(
+            result = await tool_mpc_federation._arun(
                 query_type=query_type,
                 account_id=account_id,
                 target_banks=""
@@ -272,7 +342,7 @@ Automated investigation concluded a high probability of institutional money laun
         This proactively identifies gaps before attackers exploit them.
         """
         try:
-            result = tool_red_team._run(iterations=iterations)
+            result = await tool_red_team._arun(iterations=iterations)
             return {
                 "status": "SUCCESS",
                 "assessment": json.loads(result) if isinstance(result, str) else result

@@ -35,3 +35,6 @@ pytest-asyncio==0.23.5
 crewai
 langchain
 langchain-google-genai
+langchain-openai
+langchain-anthropic
+mcp

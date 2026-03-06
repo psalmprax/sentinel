@@ -400,6 +400,18 @@ class MPCAgentTool(BaseTool):
     Returns: Aggregated responses from federation banks with threat assessment.
     """
 
+    async def _arun(self, query_type: str = "fraudster_check", account_id: str = "", 
+                    target_banks: str = "") -> str:
+        """Execute MPC federation query asynchronously."""
+        try:
+            mpc_service = MPCFederationService()
+            qt = QueryType(query_type) if query_type in [e.value for e in QueryType] else QueryType.FRAUDSTER_CHECK
+            result = await mpc_service.query_peer_banks(account_id, qt)
+            return json.dumps(result, indent=2)
+        except Exception as e:
+            logger.error(f"MPC async query failed: {str(e)}")
+            return json.dumps({"error": str(e), "status": "FAILED"})
+
     def _run(self, query_type: str = "fraudster_check", account_id: str = "", 
              target_banks: str = "") -> str:
         """Execute MPC federation query."""

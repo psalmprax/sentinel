@@ -557,6 +557,28 @@ class RedTeamTool(BaseTool):
     Returns: Assessment results with vulnerabilities and recommendations.
     """
 
+    async def _arun(self, iterations: int = 10, focus_vector: str = "") -> str:
+        """Execute red team assessment asynchronously."""
+        try:
+            agent = RedTeamAgent()
+            if focus_vector:
+                try:
+                    vector = AttackVector(focus_vector)
+                    results = agent.run_red_team_assessment(iterations=iterations)
+                    results["attack_vectors_tested"] = [
+                        v for v in results["attack_vectors_tested"] 
+                        if v["vector"] == vector.value
+                    ]
+                except ValueError:
+                    return json.dumps({"error": f"Unknown attack vector: {focus_vector}"})
+            else:
+                results = agent.run_red_team_assessment(iterations=iterations)
+            
+            return json.dumps(results, indent=2)
+        except Exception as e:
+            logger.error(f"Red team async assessment failed: {str(e)}")
+            return json.dumps({"error": str(e), "status": "FAILED"})
+
     def _run(self, iterations: int = 10, focus_vector: str = "") -> str:
         """Execute red team assessment."""
         try:

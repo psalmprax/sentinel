@@ -33,6 +33,19 @@ class GraphAgentTool(BaseTool):
     Input should be a JSON string with: operation, account_id, depth, and optional parameters.
     """
 
+    async def _arun(self, operation: str, account_id: str = "", depth: int = 3, **kwargs) -> str:
+        """Execute graph operations asynchronously."""
+        # Graph operations in this mock/simplified implementation are CPU-bound,
+        # but in production they might involve async DB calls.
+        # We'll use the same logic but wrapped in async.
+        try:
+            from .graph_network import fraud_graph
+            result = self._execute_operation(operation, account_id, depth, fraud_graph, **kwargs)
+            return self._format_result(result, operation, account_id)
+        except Exception as e:
+            logger.error(f"Graph tool async error: {str(e)}")
+            return f'{{"error": "{str(e)}", "status": "FAILED"}}'
+
     def _run(self, operation: str, account_id: str = "", depth: int = 3, **kwargs) -> str:
         """
         Execute graph operations for autonomous agent.
