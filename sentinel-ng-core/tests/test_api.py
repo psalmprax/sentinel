@@ -34,6 +34,7 @@ def test_score_authorized():
         "sender_id": "SENDER_001",
         "receiver_id": "RECEIVER_001",
         "location": "Lagos, Nigeria",
+        "channel": "WEB",
         "timestamp": "2024-03-20T10:00:00Z"
     }
     response = client.post("/v1/score", json=payload, headers=HEADERS)

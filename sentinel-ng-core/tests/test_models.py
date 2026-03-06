@@ -15,6 +15,7 @@ def test_transaction_persistence():
             sender_id="S_1",
             receiver_id="R_1",
             location="Test",
+            channel="WEB",
             timestamp="2024-03-20T10:00:00Z"
         )
         session.add(txn)
