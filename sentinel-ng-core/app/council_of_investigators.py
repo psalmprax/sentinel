@@ -18,6 +18,11 @@ from .red_team_agent import red_team_tool, RedTeamAgent
 # Internal cache for lazy-loaded LLM
 _llm_cache = None
 
+def clear_llm_cache():
+    """Reset the LLM cache (useful for tests)."""
+    global _llm_cache
+    _llm_cache = None
+
 def get_llm():
     """
     Generic LLM factory based on environment variables.
@@ -87,19 +92,9 @@ def get_llm():
     
     return _llm_cache
 
-# Proxy class for lazy loading llm_instance
-class LazyLLM:
-    def __getattr__(self, name):
-        return getattr(get_llm(), name)
-    def __call__(self, *args, **kwargs):
-        return get_llm()(*args, **kwargs)
-    def invoke(self, *args, **kwargs):
-        return get_llm().invoke(*args, **kwargs)
-    def predict(self, *args, **kwargs):
-        return get_llm().predict(*args, **kwargs)
-
-# Global LLM instance initialized via factory (lazy)
-llm_instance = LazyLLM()
+# Helper to get the active LLM (lazy)
+def get_active_llm():
+    return get_llm()
 
 from crewai.tools import BaseTool
 from pydantic import Field
@@ -167,7 +162,7 @@ def get_agent(name: str):
             while preserving privacy. Your queries can determine if an account is a known fraudster across Nigeria's
             banking network without ever revealing which account you're investigating.""",
             tools=[tool_mpc_federation, tool_get_history],
-            llm=llm_instance,
+            llm=get_llm(),
             verbose=True,
             allow_delegation=False
         )
@@ -180,7 +175,7 @@ def get_agent(name: str):
             velocity gaming, device spoofing, and social engineering. Your findings help strengthen the detection
             system before real attackers discover the gaps.""",
             tools=[tool_red_team, tool_get_history],
-            llm=llm_instance,
+            llm=get_llm(),
             verbose=True,
             allow_delegation=False
         )
@@ -193,7 +188,7 @@ def get_agent(name: str):
             Use the real-time graph analysis tool to perform deep network traversal and identify
             complex fraud patterns that simple rule-based systems miss.""",
             tools=[tool_get_history, tool_check_network, tool_realtime_graph],
-            llm=llm_instance,
+            llm=get_llm(),
             verbose=True,
             allow_delegation=False
         )
@@ -205,7 +200,7 @@ def get_agent(name: str):
             You ensure that CTR (Currency Transaction Reports) and STR (Suspicious Transaction Reports) 
             are accurately drafted when thresholds are crossed.""",
             tools=[tool_evaluate_compliance],
-            llm=llm_instance,
+            llm=get_llm(),
             verbose=True,
             allow_delegation=False
         )
@@ -218,7 +213,7 @@ def get_agent(name: str):
             to make high-stakes decisions like account freezing or liability assignment. You have access to
             real-time graph analysis, MPC federation queries, and red team vulnerability assessments.""",
             tools=[tool_realtime_graph, tool_mpc_federation, tool_red_team],
-            llm=llm_instance,
+            llm=get_llm(),
             verbose=True,
             allow_delegation=True
         )

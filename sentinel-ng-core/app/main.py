@@ -259,7 +259,7 @@ async def score_transaction(request: Request, txn: Transaction, session: Session
     
     # Publish risk event if score is high
     if score > 20:
-        await broker.publish_event("sentinel.risk.alert", assessment.dict())
+        await broker.publish_event("sentinel.risk.alert", assessment.model_dump())
     
     # 🚨 REGULATORY KILL-SWITCH: Auto-report to NIBSS if score is critical
     if score >= 90:
