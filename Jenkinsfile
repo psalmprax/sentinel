@@ -144,8 +144,12 @@ pipeline {
                         if [ -d nginx.conf ]; then
                             echo 'Found nginx.conf as directory, removing to fix mount conflict...'
                             rm -rf nginx.conf
-                            git checkout nginx.conf
                         fi
+                        
+                        # Generate dynamic nginx.conf from template
+                        echo "Generating dynamic nginx.conf..."
+                        envsubst '${SENTINEL_API_KEY}' < nginx.conf.template > nginx.conf
+                        
                         ls -la nginx.conf
                         docker-compose up -d --build --force-recreate
                     '''
