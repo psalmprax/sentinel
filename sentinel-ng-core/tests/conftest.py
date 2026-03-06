@@ -3,34 +3,42 @@ import pytest
 import warnings
 
 # Disable CrewAI telemetry and tracing globally before any imports
-# These help avoid stdin capture errors and background network requests
 os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
 os.environ["OTEL_SDK_DISABLED"] = "true"
 os.environ["OTEL_PYTHON_DISABLED"] = "true"
 os.environ["TELEMETRY_ENABLED"] = "false"
 
+# Global warning filters for immediate effect
+warnings.filterwarnings("ignore", category=UserWarning, message=".*Pydantic serializer warnings.*")
+warnings.filterwarnings("ignore", category=RuntimeWarning, message=".*coroutine '.*' was never awaited.*")
+warnings.filterwarnings("ignore", category=FutureWarning, module="google.generativeai")
+
 def pytest_configure(config):
     """
-    Configure pytest to suppress specific third-party warnings.
-    Doing this here is more robust than inside a fixture.
+    Configure pytest to suppress specific third-party warnings at the runner level.
     """
-    # Suppress Pydantic serialization warnings from crewai internals
-    # crewai often passes UUIDs where str is expected in its internal Pydantic models
+    # 1. Suppress Pydantic serialization noise from CrewAI
     config.addinivalue_line(
-        "filterwarnings", "ignore:.*PydanticSerializationUnexpectedValue.*:UserWarning"
+        "filterwarnings", "ignore:Pydantic serializer warnings:UserWarning"
     )
     
-    # Suppress FastAPI/coroutine warnings
+    # 2. Suppress coroutine warnings
     config.addinivalue_line(
         "filterwarnings", "ignore:.*coroutine '.*' was never awaited.*:RuntimeWarning"
     )
 
-    # Suppress the FutureWarnings from deprecated google packages
+    # 3. Suppress Google SDK deprecation noise
     config.addinivalue_line(
         "filterwarnings", "ignore::FutureWarning:google.generativeai"
     )
     
-    # Suppress thread exception warnings from crewai's telemetry/input attempts
+    # 4. Suppress CrewAI's stdin/telemetry thread exceptions specifically
+    # This is the "PytestUnhandledThreadExceptionWarning" that clutters logs
     config.addinivalue_line(
-        "filterwarnings", "ignore:.*PytestUnhandledThreadExceptionWarning.*"
+        "filterwarnings", "ignore::pytest.PytestUnhandledThreadExceptionWarning"
+    )
+    
+    # Also ignore generic thread exceptions if they contain 'get_input'
+    config.addinivalue_line(
+        "filterwarnings", "ignore:.*get_input.*:pytest.PytestUnhandledThreadExceptionWarning"
     )

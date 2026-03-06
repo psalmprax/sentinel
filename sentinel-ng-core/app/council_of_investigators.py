@@ -1,4 +1,6 @@
 import os
+# Force telemetry disable early
+os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
 import asyncio
 import json
 from typing import List, Dict, Any
@@ -227,6 +229,9 @@ class InvestigatorCouncil:
     
     async def investigate(self, transaction_id: str, risk_score: float, flags: List[str]):
         from crewai import Task, Crew, Process
+        
+        # Ensure transaction_id is a string to avoid Pydantic serialization warnings in CrewAI
+        transaction_id = str(transaction_id)
         
         lead = get_agent("lead_investigator")
         forensics = get_agent("forensic_analyst")
