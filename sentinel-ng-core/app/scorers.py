@@ -72,7 +72,7 @@ class Scorer:
         # 7. Cross-border & AML (Phase 8)
         # Check channel or presence of wire metadata
         if txn.channel == "SWIFT" or txn.location in {"OFFSHORE", "INTERNATIONAL"}:
-            cb_result = cross_border_adapter.score_wire_transfer(txn.dict())
+            cb_result = cross_border_adapter.score_wire_transfer(txn.model_dump())
             if cb_result["risk_score"] > 0:
                 score += cb_result["risk_score"]
                 flags.extend(cb_result["flags"])
