@@ -33,19 +33,21 @@ class ATOScorer:
             flags.append("NEW_DEVICE_LOGIN")
 
         # 2. Network Drift (IP Subnet)
-        curr_ip = session_info.get("ip_address", "")
-        last_ip = historical_profile.get("last_known_ip", "")
-        if curr_ip[:7] != last_ip[:7]: # Basic subnet mismatch
+        curr_ip = str(session_info.get("ip_address") or "")
+        last_ip = str(historical_profile.get("last_known_ip") or "")
+        if curr_ip and last_ip and curr_ip[:7] != last_ip[:7]: # Basic subnet mismatch
             risk_score += 15
             flags.append("NEW_NETWORK_REGION")
 
         # 3. Browser Fingerprint Deviation
-        if session_info.get("browser_fingerprint") != historical_profile.get("last_known_browser_fingerprint"):
+        curr_fp = session_info.get("browser_fingerprint")
+        last_fp = historical_profile.get("last_known_browser_fingerprint")
+        if curr_fp and last_fp and curr_fp != last_fp:
             risk_score += 30
             flags.append("BROWSER_SIGNATURE_MISMATCH")
 
         # 4. Credential Stuffing Marker (Velocity)
-        if session_info.get("login_velocity", 0) > 3:
+        if int(session_info.get("login_velocity", 0)) > 3:
             risk_score += 45
             flags.append("CREDENTIAL_STUFFING_VELOCITY")
 

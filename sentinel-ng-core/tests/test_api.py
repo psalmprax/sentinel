@@ -53,3 +53,37 @@ def test_metrics():
     response = client.get("/metrics")
     assert response.status_code == 200
     assert "http_requests_total" in response.text
+
+def test_get_staff_risk():
+    """Verify insider risk scoring with branch and time metadata."""
+    # Test malicious admin with restricted branch and off-hours
+    response = client.get(
+        "/v1/insider-score/STAFF_ADMIN_MALICIOUS?branch_id=B099&access_time=2",
+        headers=HEADERS
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["staff_id"] == "STAFF_ADMIN_MALICIOUS"
+    assert data["branch_id"] == "B099"
+    assert data["risk_score"] > 80
+    assert "OFF_HOURS_SYSTEM_ACCESS" in data["alerts"]
+    assert "RESTRICED_BRANCH_ACCESS_ATTEMPT" in data["alerts"]
+
+def test_ato_session_validation():
+    """Verify ATO session detection (token/device fraud)."""
+    session_payload = {
+        "device_id": "NEW_DEVICE_XYZ",
+        "ip_address": "1.2.3.4",
+        "browser_fingerprint": "SPOOFED_BROWSER",
+        "login_velocity": 5
+    }
+    response = client.post(
+        "/v1/auth/session-check?account_id=ACC001",
+        json=session_payload,
+        headers=HEADERS
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ato_risk_score"] > 50
+    assert "NEW_DEVICE_LOGIN" in data["flags"]
+    assert "CREDENTIAL_STUFFING_VELOCITY" in data["flags"]

@@ -1,7 +1,7 @@
 # SentinelNG - Enterprise Fraud Detection Platform
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-1.4.0-brightgreen" alt="Version">
+  <img src="https://img.shields.io/badge/Version-2.1.0-brightgreen" alt="Version">
   <img src="https://img.shields.io/badge/License-MIT-blue" alt="License">
   <img src="https://img.shields.io/badge/Stack-Python%20%2B%20Go-orange" alt="Stack">
 </p>
@@ -92,6 +92,7 @@ docker-compose up -d
 - **API Key Authentication** - Per-bank tenant isolation
 - **3D Secure 2.0** - Mastercard-compatible authentication
 - **Biometric Integration** - Fingerprint/Face authentication
+- **Insider Threat Detection** - Cross-branch & off-hours anomaly detection
 - **Rate Limiting** - Built-in DDoS protection
 
 ### Operations

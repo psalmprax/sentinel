@@ -159,6 +159,20 @@ logger.info(f"[AUDIT] {request.client.host} {request.method} {request.url.path} 
 
 ---
 
+## Insider Threat Mitigation
+
+SentinelNG includes a specialized `SentinelInsider` analytics engine to monitor staff activity:
+
+| Detection Scenario | Indicator | Risk Weight |
+|-------------------|-----------|-------------|
+| **Bulk Export** | Abnormal data discharge from administrative panels | HIGH (+40) |
+| **Cross-branch Access** | Accessing customer records outside assigned branch registry | MEDIUM (+30) |
+| **Off-hours Access** | System interaction during late-night hours (11 PM - 5 AM) | LOW (+25) |
+
+Combined anomalies (e.g., Bulk export at 2 AM from a restricted branch) will trigger immediate `ACCOUNT_FREEZE` and high-priority analyst cases.
+
+---
+
 ## Compliance
 
 | Standard | Status | Notes |

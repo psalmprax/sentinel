@@ -167,6 +167,7 @@ SentinelNG is a polyglot microservices architecture designed for high-throughput
 - `sentinel-ng-core/app/main.py` - FastAPI app
 - `sentinel-ng-core/app/scorers.py` - Risk rules
 - `sentinel-ng-core/app/investigator.py` - LLM integration
+- `sentinel-ng-core/app/security.py` - Insider threat & Auth (includes cross-branch & off-hours checks)
 - `sentinel-ng-core/app/admin.py` - Case management
 - `sentinel-ng-core/app/claims.py` - Claims workflow
 
@@ -199,8 +200,16 @@ Transaction
 ├── currency
 ├── channel
 ├── location
+├── branch_id
+├── branch_city
 ├── timestamp
 └── [device fingerprints]
+
+AccountProfile
+├── account_id (PK)
+├── status
+├── home_branch
+└── [activity stats]
 
 RiskAssessment
 ├── id (PK)

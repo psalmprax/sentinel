@@ -300,8 +300,8 @@ async def query_federated_mesh(receiver_id: str):
     return MeshQueryResponse(receiver_id=receiver_id, **res)
 
 @app.get("/v1/insider-score/{staff_id}", response_model=StaffRiskReport, dependencies=[Depends(get_api_key)])
-async def get_staff_risk(staff_id: str):
-    res = insider.score_staff(staff_id)
+async def get_staff_risk(staff_id: str, branch_id: str = "HQ", access_time: int = None):
+    res = insider.score_staff(staff_id, branch_id=branch_id, access_time=access_time)
     return StaffRiskReport(**res)
 
 @app.get("/v1/authorize/{user_id}", response_model=AuthResponse, dependencies=[Depends(get_api_key)])

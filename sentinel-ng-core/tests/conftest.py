@@ -42,3 +42,17 @@ def pytest_configure(config):
     config.addinivalue_line(
         "filterwarnings", "ignore:.*get_input.*:pytest.PytestUnhandledThreadExceptionWarning"
     )
+
+@pytest.fixture(autouse=True)
+def setup_database():
+    """
+    Ensure the database is clean and correctly schema-initialized before each test.
+    This prevents OperationalErrors when models change during development.
+    """
+    from app.database import engine, init_db
+    from sqlmodel import SQLModel
+    
+    # Force drop and recreate for clean slate in test env
+    SQLModel.metadata.drop_all(engine)
+    SQLModel.metadata.create_all(engine)
+    yield

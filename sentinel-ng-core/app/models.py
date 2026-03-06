@@ -28,6 +28,7 @@ class AccountProfile(SQLModel, table=True):
     last_known_ip: Optional[str] = None
     last_known_device_id: Optional[str] = None
     last_activity: Optional[str] = None
+    home_branch: Optional[str] = None
 
 class Transaction(SQLModel, table=True):
     transaction_id: str = Field(primary_key=True)
@@ -41,6 +42,8 @@ class Transaction(SQLModel, table=True):
     ip_address: Optional[str] = None
     device_fingerprint: Optional[str] = None
     location: Optional[str] = None
+    branch_id: Optional[str] = None
+    branch_city: Optional[str] = None
     description: Optional[str] = None
     # USSD & Voice Metadata
     ussd_imsi: Optional[str] = None
@@ -80,6 +83,7 @@ class MeshQueryResponse(SQLModel):
 
 class StaffRiskReport(SQLModel):
     staff_id: str
+    branch_id: str
     risk_score: int
     alerts: List[str]
     status: str

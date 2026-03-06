@@ -103,6 +103,8 @@ X-Sentinel-Key: sk_your_key
   "currency": "NGN",
   "channel": "ATM",
   "location": "Lagos, Nigeria",
+  "branch_id": "B102",
+  "branch_city": "Lagos",
   "timestamp": "2024-01-15T10:30:00Z"
 }
 ```
@@ -230,6 +232,15 @@ POST /v1/admin/ml/ensemble/train?n_samples=50000
 ```http
 POST /v1/admin/ml/ensemble/score?amount=500000
 ```
+
+#### Get Insider Risk Score
+```http
+GET /v1/insider-score/{staff_id}?branch_id=B102&access_time=2
+```
+
+**Parameters:**
+- `branch_id` (Optional): The branch being accessed (checks for cross-branch anomalies).
+- `access_time` (Optional): Hour of day (0-23) to check for off-hours access.
 
 #### LSTM Sequence Score
 ```http

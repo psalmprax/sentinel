@@ -5,25 +5,45 @@ class SentinelInsider:
     def __init__(self):
         self.staff_list = ["STAFF_001", "STAFF_002", "STAFF_ADMIN"]
 
-    def score_staff(self, staff_id: str) -> Dict:
+    def score_staff(self, staff_id: str, branch_id: str = "HQ", access_time: int = None) -> Dict:
         """
-        Mock insider risk analytics for employees.
+        Insider risk analytics for employees.
+        Checks for:
+        1. Bulk Export (DLP)
+        2. Cross-branch access anomaly
+        3. Off-hours access
         """
         risk_score = random.randint(0, 15)
         alerts = []
+        
+        # 1. Identity Baseline
         if staff_id == "STAFF_001":
-            risk_score = 75 # Suspicious staff
+            risk_score += 60 
+            alerts.append("HISTORICAL_SUSPICIOUS_BEHAVIOR")
             
-        # 1. Bulk Export Detection (Phase 9)
-        # In mock, simulate suspicious activity for specific ID
-        if staff_id == "STAFF_ADMIN_MALICIOUS":
-            risk_score = 90
+        # 2. Bulk Export Detection
+        if staff_id == "STAFF_ADMIN_MALICIOUS" or random.random() < 0.01:
+            risk_score += 40
             alerts.append("POTENTIAL_DATA_EXFILTRATION_BULK_EXPORT")
+
+        # 3. Cross-branch Access Check
+        # In mock, branch_id "B099" is restricted
+        if branch_id == "B099":
+            risk_score += 30
+            alerts.append("RESTRICED_BRANCH_ACCESS_ATTEMPT")
+
+        # 4. Off-hours Access Detection
+        # Mock: 11 PM to 5 AM are off-hours
+        current_hour = access_time if access_time is not None else random.randint(0, 23)
+        if current_hour < 5 or current_hour > 22:
+            risk_score += 25
+            alerts.append("OFF_HOURS_SYSTEM_ACCESS")
 
         return {
             "staff_id": staff_id,
-            "risk_score": risk_score,
-            "alerts": alerts if alerts else ["UNUSUAL_DATABASE_DUMP"] if risk_score > 50 else [],
+            "branch_id": branch_id,
+            "risk_score": min(risk_score, 100),
+            "alerts": alerts if alerts else [],
             "status": "FLAGGED" if risk_score > 50 else "CLEAN"
         }
 

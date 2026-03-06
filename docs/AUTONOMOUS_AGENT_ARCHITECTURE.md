@@ -1,8 +1,6 @@
-# SentinelNG Autonomous Agent Architecture
+## Executive Summary (v2.1.0)
 
-## Executive Summary
-
-This document describes the autonomous agent architecture for SentinelNG, enabling proactive fraud detection through intelligent agents that can hunt, query federations, and continuously test defenses.
+This document describes the autonomous agent architecture for SentinelNG, enabling proactive fraud detection through a multi-framework strategy (CrewAI, ReAct/Agent-Zero patterns, and MCP/Open Interpreter support).
 
 ---
 
@@ -262,6 +260,28 @@ Multi-agent CrewAI system with specialized roles.
 | Compliance Officer | Regulatory check | Compliance |
 | Federation Analyst | Cross-bank intel | MPC Federation |
 | Red Team Specialist | Vulnerability testing | Red Team |
+
+---
+
+## Agent Framework Integration
+
+SentinelNG is designed to be framework-agnostic, supporting the industry's leading agentic paradigms:
+
+### 1. CrewAI (Multi-Agent Orchestration)
+The **Council of Investigators** is implemented using the [CrewAI](https://github.com/joaomdmoura/crewai) framework. It leverages specialized agents with distinct roles (Forensics, Compliance, Federation) that collaborate sequentially or through delegation.
+- **Implementation**: `sentinel-ng-core/app/council_of_investigators.py`
+- **Use Case**: Deep-dive investigations where multiple perspectives are mandatory for a final institutional verdict.
+
+### 2. Agent Zero Pattern (Recursive ReAct Hunting)
+While SentinelNG does not bundle the `agent-zero` library to minimize overhead, it implements the **Agent Zero Pattern** via the `SovereignInvestigator`. This is a ReAct (Reason + Act) loop that allows an agent to recursively think and execute tools until a fraud ring is fully mapped.
+- **Implementation**: `sentinel-ng-core/app/investigator.py` (`SovereignInvestigator`)
+- **Use Case**: Autonomous hunting for unseen fraud patterns and "Mule Network" discovery.
+
+### 3. Open Interpreter & Model Context Protocol (MCP)
+SentinelNG provides full support for **Open Interpreter** and other external agents (like Claude Desktop) through the **Model Context Protocol (MCP)**. By exposing the core fraud tools as MCP tools, any external agent can connect to SentinelNG to perform audits or network analysis.
+- **MCP Server**: `sentinel-ng-core/app/mcp_server.py`
+- **Exposed Tools**: `get_account_history`, `analyze_network_graph`, `evaluate_compliance`, `query_mpc_federation`.
+- **Use Case**: External security audits and cross-platform forensics.
 
 ---
 
@@ -659,6 +679,6 @@ sentinel-ng-core/app/
 
 ---
 
-*Document Version: 1.0*
-*Last Updated: 2024-01-15*
-*Author: SentinelNG Architecture Team*
+*Document Version: 2.1.0*
+*Last Updated: 2026-03-06*
+*Author: SentinelNG Advanced Agentic Team*
