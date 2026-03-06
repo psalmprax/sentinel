@@ -56,6 +56,8 @@ import bleach
 async def lifespan(app: FastAPI):
     # Startup
     init_db()
+    from .migrations import run_migrations
+    run_migrations()
     # Start NATS connector in background (non-blocking)
     import asyncio
     asyncio.create_task(broker.start_background_connector())
