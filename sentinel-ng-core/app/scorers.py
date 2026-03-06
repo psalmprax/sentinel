@@ -78,7 +78,7 @@ class Scorer:
                 flags.extend(cb_result["flags"])
 
         # 8. Crypto/VASP Risk (Phase 8)
-        if "bit" in txn.description.lower() or "crypto" in txn.description.lower():
+        if txn.description and ("bit" in txn.description.lower() or "crypto" in txn.description.lower()):
             crypto_result = crypto_scorer.score_crypto_request({
                 "wallet_address": txn.receiver_id,
                 "asset": "BTC", # Mock
