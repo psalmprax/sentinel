@@ -161,6 +161,10 @@ async def readiness_check():
 async def root():
     return {"status": "online", "system": "SentinelNG Core", "version": "1.3.1"}
 
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
 @app.get("/v1/health")
 async def health_check():
     return {
