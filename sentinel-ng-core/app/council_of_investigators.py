@@ -21,11 +21,33 @@ key = os.getenv("GEMINI_API_KEY", "")
 os.environ["GOOGLE_API_KEY"] = key
 os.environ["GEMINI_API_KEY"] = key
 
-llm_instance = ChatGoogleGenerativeAI(
-    model="gemini-1.5-flash",
-    google_api_key=key,
-    temperature=0.1
-)
+# Only initialize LLM if we have a valid API key (at least 20 chars)
+llm_instance = None
+if key and len(key) >= 20:
+    try:
+        llm_instance = ChatGoogleGenerativeAI(
+            model="gemini-1.5-flash",
+            google_api_key=key,
+            temperature=0.1
+        )
+    except Exception as e:
+        print(f"Warning: Failed to initialize Gemini LLM: {e}")
+        llm_instance = None
+else:
+    print(f"Warning: GEMINI_API_KEY not set or too short (got '{key[:5]}...' if exists) - using mock mode")
+
+# Define a mock LLM for testing without API key
+class MockLLM:
+    """Mock LLM for testing when no API key is available."""
+    def __init__(self):
+        pass
+    
+    def __call__(self, prompt, **kwargs):
+        return "Mock LLM response - set valid GEMINI_API_KEY for real responses"
+
+# Use mock LLM if no valid key
+if llm_instance is None:
+    llm_instance = MockLLM()
 
 from crewai.tools import BaseTool
 from pydantic import Field
