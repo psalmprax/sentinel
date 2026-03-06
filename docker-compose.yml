@@ -31,7 +31,7 @@ services:
       postgres:
         condition: service_healthy
       nats:
-        condition: service_started
+        condition: service_healthy
     networks:
       - sentinel-mesh
 
@@ -63,7 +63,7 @@ services:
       postgres:
         condition: service_healthy
       nats:
-        condition: service_started
+        condition: service_healthy
       redis:
         condition: service_healthy
     networks:
@@ -86,7 +86,7 @@ services:
       postgres:
         condition: service_healthy
       nats:
-        condition: service_started
+        condition: service_healthy
       redis:
         condition: service_healthy
     networks:
@@ -115,6 +115,11 @@ services:
     ports:
       - "4223:4222"
       - "8223:8222"
+    healthcheck:
+      test: [ "CMD", "nats-server", "--version" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
     networks:
       - sentinel-mesh
 

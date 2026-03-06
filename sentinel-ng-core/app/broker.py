@@ -1,3 +1,4 @@
+import asyncio
 import nats
 import json
 import os
@@ -11,11 +12,30 @@ class SentinelBroker:
         self.logger = logging.getLogger("sentinel.broker")
 
     async def connect(self):
+        """Standard connection attempt (legacy support)."""
         try:
-            self.nc = await nats.connect(self.nats_url, connect_timeout=5)
-            self.logger.info(f"Connected to NATS at {self.nats_url}")
+            self.logger.info(f"Connecting to NATS at {self.nats_url}...")
+            self.nc = await nats.connect(self.nats_url, connect_timeout=5, max_reconnect_attempts=5)
+            self.logger.info(f"Successfully connected to NATS at {self.nats_url}")
         except Exception as e:
-            self.logger.error(f"Failed to connect to NATS: {str(e)}")
+            self.logger.error(f"Failed to connect to NATS at {self.nats_url}: {str(e)}")
+
+    async def start_background_connector(self):
+        """Starts a background task to maintain NATS connection."""
+        while True:
+            if not self.is_connected():
+                try:
+                    self.logger.info(f"Background: Attempting to connect to NATS at {self.nats_url}...")
+                    self.nc = await nats.connect(
+                        self.nats_url, 
+                        connect_timeout=2,
+                        reconnect_time_wait=2,
+                        max_reconnect_attempts=-1 # Infinite reconnects
+                    )
+                    self.logger.info(f"Background: Successfully connected to NATS at {self.nats_url}")
+                except Exception as e:
+                    self.logger.warning(f"Background: NATS connection failed, retrying in 5s: {str(e)}")
+            await asyncio.sleep(5)
 
     async def disconnect(self):
         if self.nc:

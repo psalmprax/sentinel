@@ -1,4 +1,5 @@
 from fastapi import FastAPI, HTTPException, Depends, Security, Request, WebSocket
+from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
@@ -51,13 +52,26 @@ from .chaos_mesh_defender import chaos_defender
 
 import bleach
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    init_db()
+    # Start NATS connector in background (non-blocking)
+    import asyncio
+    asyncio.create_task(broker.start_background_connector())
+    print("[BOOT] SentinelNG Core lifespan active")
+    yield
+    # Shutdown
+    await broker.disconnect()
+
 # Initialize FastAPI with Rate Limiting and Doc Security
 limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(
     title="SentinelNG Core Engine",
     version="2.0.1",
     docs_url="/docs",
-    redoc_url="/redoc"
+    redoc_url="/redoc",
+    lifespan=lifespan
 )
 
 print("[BOOT] SentinelNG Core v2.0.1 starting...")
@@ -123,14 +137,7 @@ insider = SentinelInsider()
 auth = SentinelAuth()
 broker = SentinelBroker()
 
-@app.on_event("startup")
-async def on_startup():
-    init_db()
-    await broker.connect()
-
-@app.on_event("shutdown")
-async def on_shutdown():
-    await broker.disconnect()
+# Lifespan managed instead of on_event
 
 @app.get("/v1/ready")
 async def readiness_check():
