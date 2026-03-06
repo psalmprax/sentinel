@@ -7,6 +7,8 @@ import time
 
 class SentinelBroker:
     def __init__(self):
+        self.logger = logging.getLogger("sentinel.broker")
+        
         raw_url = os.getenv("NATS_URL", "nats://nats:4222")
         # Validation: Ensure it's a valid NATS URL and not an accidental API key
         if not raw_url.startswith("nats://"):
@@ -16,7 +18,6 @@ class SentinelBroker:
             self.nats_url = raw_url
             
         self.nc = None
-        self.logger = logging.getLogger("sentinel.broker")
 
     async def connect(self):
         """Standard connection attempt (legacy support)."""
