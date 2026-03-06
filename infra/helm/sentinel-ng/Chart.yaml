@@ -1,0 +1,30 @@
+apiVersion: v2
+name: sentinel-ng
+description: SentinelNG - Enterprise Fraud Detection Platform for Financial Institutions
+type: application
+version: 2.0.0
+appVersion: "2.0.0"
+keywords:
+  - fraud-detection
+  - security
+  - fintech
+  - banking
+  - machine-learning
+maintainers:
+  - name: SentinelNG Team
+    email: team@sentinel.ng
+sources:
+  - https://github.com/psalmprax/sentinel
+dependencies:
+  - name: postgresql
+    version: 12.x.x
+    repository: "https://charts.bitnami.com/bitnami"
+    condition: postgresql.enabled
+  - name: redis
+    version: 17.x.x
+    repository: "https://charts.bitnami.com/bitnami"
+    condition: redis.enabled
+  - name: nats
+    version: 6.x.x
+    repository: "https://nats-io.github.io/k8s/helm/charts"
+    condition: nats.enabled

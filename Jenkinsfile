@@ -98,7 +98,7 @@ pipeline {
                     sh """
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
-n                            -e ENV=test \
+                            -e ENV=test \
                             ${DOCKER_REGISTRY}/backend:latest \
                             python -m pytest tests/test_scorers.py tests/test_models.py -v --tb=short
                     """

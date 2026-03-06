@@ -1,0 +1,190 @@
+# Default values for sentinel-ng chart
+# This file supports both development and production use cases
+
+replicaCount: 3
+
+image:
+  repository: sentinel-registry.local
+  pullPolicy: IfNotPresent
+  # Overrides the image tag whose default is the chart version
+  tag: "latest"
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  # Specifies whether a service account should be created
+  create: true
+  # The name of the service account to use.
+  # If not set and create is true, a name is generated using the fullname template
+  name: ""
+
+podAnnotations: {}
+
+podSecurityContext: {}
+  # fsGroup: 2000
+
+securityContext: {}
+  # capabilities:
+  #   drop:
+  #   - ALL
+  # readOnlyRootFilesystem: true
+  # runAsNonRoot: true
+  # runAsUser: 1000
+
+service:
+  type: ClusterIP
+  port: 8000
+  annotations: {}
+
+ingress:
+  enabled: true
+  className: "nginx"
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  hosts:
+    - host: sentinel.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+   - secretName: sentinel-tls
+     hosts:
+       - sentinel.example.com
+
+resources:
+  # We usually recommend not to specify default resources and to leave this as a conscious
+  # choice for the user. This also allows the user to override the resources.
+  limits:
+    cpu: 2000m
+    memory: 4Gi
+  requests:
+    cpu: 500m
+    memory: 1Gi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+# Node selector for pods
+nodeSelector: {}
+
+# Tolerations for pods
+tolerations: []
+
+# Affinity for pods
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+    - weight: 100
+      podAffinityTerm:
+        labelSelector:
+          matchExpressions:
+          - key: app
+            operator: In
+            values:
+            - sentinel-ng
+        topologyKey: kubernetes.io/hostname
+
+# Application configuration
+config:
+  database:
+    url: "postgresql://postgres:5432/sentinel"
+    pool_size: 20
+    max_overflow: 10
+  
+  redis:
+    url: "redis://redis:6379/0"
+    ttl: 300
+  
+  nats:
+    url: "nats://nats:4222"
+    max_reconnect: 60
+  
+  kafka:
+    brokers: "localhost:9092"
+    consumer_group: "sentinel-consumers"
+  
+  jwt:
+    secret: "changeme-in-production"
+    ttl_hours: 24
+  
+  rate_limiting:
+    free_tier: 100
+    standard_tier: 1000
+    premium_tier: 10000
+  
+  cors:
+    allowed_origins: "*"
+
+# Environment variables
+env:
+  - name: ENV
+    value: "production"
+  - name: LOG_LEVEL
+    value: "INFO"
+  - name: SENTRY_DSN
+    value: ""
+
+# Liveness probe
+livenessProbe:
+  httpGet:
+    path: /v1/health
+    port: 8000
+  initialDelaySeconds: 30
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+# Readiness probe
+readinessProbe:
+  httpGet:
+    path: /v1/ready
+    port: 8000
+  initialDelaySeconds: 10
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+# Persistence for database
+persistence:
+  enabled: true
+  storageClass: "gp3"
+  accessMode: ReadWriteOnce
+  size: 50Gi
+
+# Backup configuration
+backup:
+  enabled: true
+  schedule: "0 2 * * *"
+  retention_days: 30
+
+# Monitoring
+monitoring:
+  prometheus:
+    enabled: true
+    scrape_interval: 30s
+  grafana:
+    enabled: true
+
+# Network policies
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: production
+      ports:
+        - protocol: TCP
+          port: 8000
+
+# Service mesh
+serviceMesh:
+  enabled: false
+  provider: istio
