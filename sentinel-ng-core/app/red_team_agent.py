@@ -432,8 +432,8 @@ class RedTeamAgent:
             base_txn.amount = technique.get("amount_per_txn", 100_000)
             
         elif vector == AttackVector.DEVICE_SPOOFING:
-            base_txn.device_id = "SPOOFED_" + secrets.token_hex(8)
-            base_txn.user_agent = "Mozilla/5.0 (Test Device)"
+            base_txn.device_fingerprint = "SPOOFED_" + secrets.token_hex(8)
+            base_txn.hardware_imei = "IMEI_" + secrets.token_hex(8)
             
         elif vector == AttackVector.LOCATION_MANIPULATION:
             base_txn.ip_address = "10.0." + ".".join(str(random.randint(0, 255)) for _ in range(2))
