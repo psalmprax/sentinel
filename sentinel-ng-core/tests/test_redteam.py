@@ -261,7 +261,7 @@ class TestRedTeamAssessment:
                 print(f"  Attempts: {vector_results[0]['attempts']}")
                 print(f"  Detection Rate: {vector_results[0]['detection_rate']:.1f}%")
         
-        assert len(AttackVector) == 7, "Should have 7 attack vectors"
+        assert len(AttackVector) == 10, "Should have 10 attack vectors"
 
 
 class TestBypassTechniques:

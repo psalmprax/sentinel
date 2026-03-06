@@ -412,34 +412,38 @@ class RedTeamAgent:
         
         return results
     
-    def _craft_test_transaction(self, vector: AttackVector, technique: Dict) -> Dict:
+    def _craft_test_transaction(self, vector: AttackVector, technique: Dict):
         """Craft a test transaction that attempts a specific bypass."""
         
-        base_txn = {
-            "sender_id": "TEST_ACCOUNT",
-            "receiver_id": "TEST_RECEIVER",
-            "amount": 100_000,
-            "channel": "MOBILE",
-            "location": "LAGOS",
-            "description": "Test transaction"
-        }
+        from .models import Transaction
+        
+        base_txn = Transaction(
+            transaction_id=f"REDTEST_{secrets.token_hex(4)}",
+            sender_id="TEST_ACCOUNT",
+            receiver_id="TEST_RECEIVER",
+            amount=100_000,
+            currency="NGN",
+            channel="MOBILE",
+            location="LAGOS",
+            description="Test transaction"
+        )
         
         if vector == AttackVector.AMOUNT_SPLITTING:
-            base_txn["amount"] = technique.get("amount_per_txn", 100_000)
+            base_txn.amount = technique.get("amount_per_txn", 100_000)
             
         elif vector == AttackVector.DEVICE_SPOOFING:
-            base_txn["device_id"] = "SPOOFED_" + secrets.token_hex(8)
-            base_txn["user_agent"] = "Mozilla/5.0 (Test Device)"
+            base_txn.device_id = "SPOOFED_" + secrets.token_hex(8)
+            base_txn.user_agent = "Mozilla/5.0 (Test Device)"
             
         elif vector == AttackVector.LOCATION_MANIPULATION:
-            base_txn["ip_address"] = "10.0." + ".".join(str(random.randint(0, 255)) for _ in range(2))
-            base_txn["location"] = "OFFSHORE"
+            base_txn.ip_address = "10.0." + ".".join(str(random.randint(0, 255)) for _ in range(2))
+            base_txn.location = "OFFSHORE"
             
         elif vector == AttackVector.CHANNEL_SWITCHING:
-            base_txn["channel"] = technique.get("primary_channel", "USSD")
+            base_txn.channel = technique.get("primary_channel", "USSD")
             
         elif vector == AttackVector.SOCIAL_ENGINEERING:
-            base_txn["description"] = technique.get("descriptions", ["Test"])[0]
+            base_txn.description = technique.get("descriptions", ["Test"])[0]
         
         return base_txn
     
