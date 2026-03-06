@@ -216,9 +216,12 @@ SCORING_RATE_LIMIT = os.getenv("SCORING_RATE_LIMIT", "100/minute")
 @limiter.limit(SCORING_RATE_LIMIT)
 async def score_transaction(request: Request, txn: Transaction, session: Session = Depends(get_session)):
     # Basic input sanitization
-    txn.receiver_id = bleach.clean(txn.receiver_id)
-    txn.sender_id = bleach.clean(txn.sender_id)
-    txn.location = bleach.clean(txn.location)
+    if txn.receiver_id:
+        txn.receiver_id = bleach.clean(txn.receiver_id)
+    if txn.sender_id:
+        txn.sender_id = bleach.clean(txn.sender_id)
+    if txn.location:
+        txn.location = bleach.clean(txn.location)
     
     # Persist the transaction first
     session.add(txn)
