@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, List
 from enum import Enum
 
-logger = logging.logging("sentinel.regulatory")
+logger = logging.getLogger("sentinel.regulatory")
 
 class ReportType(Enum):
     CTR = "Currency Transaction Report"

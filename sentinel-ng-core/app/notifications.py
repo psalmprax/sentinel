@@ -29,20 +29,11 @@ class NotificationService:
         mock_phone = "+1555019999"
         mock_email = f"{account_id}@mail.sentinel.internal"
 
-        if action == Action.BLOCK:
-            msg = f"URGENT: Sentinel blocked a highly suspicious transaction of {amount} near {location}. If this was not you, please secure your account immediately."
+        if action == Action.FREEZE:
+            msg = f"URGENT: Sentinel froze a highly suspicious transaction of {amount} near {location}. Log into your Dashboard to review."
             await self.send_sms(mock_phone, msg)
-            await self.send_email(
-                mock_email, 
-                "Security Alert: Transaction Blocked", 
-                msg + "\n\nLog into your Sentinel Dashboard to review the details."
-            )
+            await self.send_email(mock_email, "Security Alert: Account Frozen", msg)
             
         elif action == Action.MFA or action == Action.REVIEW:
             msg = f"Sentinel Alert: We intercepted an unusual transaction of {amount}. Please open your app to authorize or decline."
             await self.send_sms(mock_phone, msg)
-            
-        elif action == Action.FREEZE:
-            msg = "CRITICAL: Your account has been temporarily FROZEN due to detected compromise. Please contact support."
-            await self.send_sms(mock_phone, msg)
-            await self.send_email(mock_email, "Account Frozen", msg)

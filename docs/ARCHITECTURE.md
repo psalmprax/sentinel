@@ -4,6 +4,38 @@ Detailed system architecture for the SentinelNG fraud detection platform.
 
 ---
 
+## Executive Summary for Investors & Board Members
+
+### What This System Does
+
+SentinelNG is the "security guard" that watches every bank transaction in real-time. Here's the simple version:
+
+```
+Customer makes payment → Our system analyzes it in <100ms → 
+If suspicious: Block or flag it → If clean: Let it through
+```
+
+### Technology Stack (Plain English)
+
+| Layer | Technology | What It Does |
+|-------|------------|--------------|
+| Frontend | Vite + Vanilla JS | Admin dashboard for analysts |
+| API Gateway | Python FastAPI | The "front door" that handles all requests |
+| High-Speed Processing | Go Language | Handles millions of transactions per second |
+| Message Queue | NATS + Kafka | Organizes transaction traffic |
+| Database | PostgreSQL | Stores transaction history securely |
+| Cache | Redis | Super-fast memory for instant checks |
+| Machine Learning | Python | Smart detection using AI models |
+
+### Why This Architecture Matters
+
+1. **Speed** - Uses Go (the same language Google uses) for ultra-fast transaction processing
+2. **Scalability** - Built on Kubernetes, can grow from 1 to 1000 banks seamlessly
+3. **Reliability** - Has backup systems (chaos engineering) that automatically recover from failures
+4. **Security** - Multi-layer encryption and authentication at every entry point
+
+---
+
 ## System Overview
 
 SentinelNG is a polyglot microservices architecture designed for high-throughput fraud detection with multi-bank federation capabilities.

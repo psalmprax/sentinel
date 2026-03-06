@@ -29,15 +29,25 @@ async def process_risk_alert(msg):
     logger.info(f"Received risk alert for transaction {txn_id} (Score: {score})")
     
     if score > 50:
-        logger.info(f"Triggering deep async investigation for {txn_id}...")
-        investigator = SentinelInvestigator()
-        narrative = await investigator.generate_narrative(txn_id, score, flags)
+        logger.info(f"Triggering multi-agent council investigation for {txn_id}...")
+        try:
+            from .council_of_investigators import council
+            narrative = await council.investigate(txn_id, score, flags)
+            assignment = "DETERMINED_BY_MULTI_AGENT_COUNCIL"
+            status = "COMPLETED_COUNCIL"
+        except Exception as e:
+            logger.warning(f"Multi-agent council failed, falling back to sovereign agent: {str(e)}")
+            from .investigator import SovereignInvestigator
+            investigator = SovereignInvestigator()
+            narrative = await investigator.hunt(txn_id, score, flags)
+            assignment = "DETERMINED_BY_SOVEREIGN_AGENT"
+            status = "COMPLETED_AGENTIC"
         
         report = InvestigationReport(
             transaction_id=txn_id,
             narrative=narrative,
-            liability_assignment="DETERMINED_BY_AI_WORKER",
-            status="COMPLETED_ASYNC"
+            liability_assignment=assignment,
+            status=status
         )
         
         with Session(engine) as session:
@@ -108,14 +118,27 @@ async def process_ml_train(msg):
 
 async def main():
     broker = SentinelBroker()
-    await broker.connect()
     
-    logger.info("Sentinel Worker started, listening for events...")
+    logger.info("Sentinel Worker started, attempting to connect and subscribe...")
     
-    # Subscribe to risk alerts
-    if broker.nc:
-        await broker.nc.subscribe("sentinel.risk.alert", cb=process_risk_alert)
-        await broker.nc.subscribe("sentinel.ml.train", cb=process_ml_train)
+    # Retry loop for initial connection and subscriptions
+    while True:
+        try:
+            if not broker.is_connected():
+                await broker.connect()
+            
+            if broker.is_connected():
+                # Use the broker's subscribe helper which handles raw nc internally
+                await broker.subscribe("sentinel.risk.alert", callback=process_risk_alert)
+                await broker.subscribe("sentinel.ml.train", callback=process_ml_train)
+                logger.info("Successfully subscribed to all subjects.")
+                break # Exit retry loop once subscribed
+            else:
+                logger.warning("NATS not connected, retrying subscriptions in 5s...")
+        except Exception as e:
+            logger.error(f"Subscription attempt failed: {str(e)}. Retrying in 5s...")
+        
+        await asyncio.sleep(5)
         
     # Keep the worker running
     while True:

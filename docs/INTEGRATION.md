@@ -4,6 +4,49 @@ This guide explains how to integrate SentinelNG with your bank's core banking sy
 
 ---
 
+## Integration at a Glance (For Business Teams)
+
+### What Does "Integration" Mean?
+
+Integration means connecting SentinelNG to your bank's existing computer systems. Think of it like adding a security checkpoint - every time a customer makes a transaction, it passes through SentinelNG first.
+
+### Why Integration Matters
+
+| Integration Type | What It Does | Business Benefit |
+|-----------------|--------------|------------------|
+| Core Banking | Checks every transaction | Stop fraud at source |
+| Channel (ATM/POS) | Monitors all channels | Consistent protection |
+| Case Management | Workflow for analysts | Faster resolution |
+| Federation | Share intel with other banks | Catch cross-bank fraud |
+
+### How Easy Is It?
+
+**Very easy.** We've created SDKs in 12 programming languages. Your IT team just needs to:
+
+1. Add our SDK to your code (like adding any library)
+2. Call our scoring API when a transaction happens
+3. Handle the response (approve/deny/review)
+
+**Average integration time:** 2-3 weeks for a major bank
+
+### SDKs Available
+
+We speak every language your developers might need:
+
+| Language | Use Case |
+|----------|----------|
+| Python | AI/ML systems, data science |
+| Go | High-performance microservices |
+| Java | Enterprise banking systems |
+| JavaScript | Web applications |
+| C++ | Legacy systems |
+| Rust | High-speed trading |
+| PHP | Web applications |
+| Dart/Flutter | Mobile apps |
+| .NET | Microsoft ecosystem |
+
+---
+
 ## Integration Overview
 
 SentinelNG provides REST APIs that can be integrated into your existing banking infrastructure.

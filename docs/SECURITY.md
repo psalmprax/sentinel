@@ -4,6 +4,48 @@ Security architecture, authentication, and compliance overview.
 
 ---
 
+## Security at a Glance (For Executives)
+
+### The Challenge
+
+Banks need to balance two opposing needs:
+- **Openness** - Customers want fast, easy transactions
+- **Security** - Banks need to prevent fraud and protect data
+
+### How We Solve It
+
+SentinelNG uses a "defense in depth" approach - multiple layers of security so that if one layer is breached, others still protect the system.
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    SECURITY LAYERS                          │
+├─────────────────────────────────────────────────────────────┤
+│  Layer 1: API Keys     - Who are you?                      │
+│  Layer 2: JWT Tokens   - Are you authorized?                │
+│  Layer 3: Rate Limits  - Are you trying to overwhelm us?   │
+│  Layer 4: Tenant Walls  - You can only see YOUR data        │
+│  Layer 5: Encryption   - Even if accessed, data is useless│
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Security Features Summary
+
+| Feature | Protection Against | Customer Benefit |
+|---------|-------------------|-----------------|
+| API Key Auth | Unauthorized access | Only approved systems can connect |
+| JWT Tokens | Token forgery | Federated banks verified securely |
+| Rate Limiting | DDoS attacks | System always available |
+| Tenant Isolation | Data leaks | Banks never see each other's data |
+| Encryption | Data theft | Stolen data is unreadable |
+
+### Compliance
+
+- **PCI DSS Level 1** - Highest payment card security standard
+- **CBN Compliant** - Meets all Central Bank of Nigeria requirements
+- **NDPR Compliant** - Nigeria Data Protection Regulation ready
+
+---
+
 ## Authentication Methods
 
 ### 1. API Key Authentication

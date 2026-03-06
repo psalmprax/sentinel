@@ -62,3 +62,112 @@ class SentinelFederation:
             "peer_nodes_queried": len(self.peer_nodes),
             "threat_level": "CRITICAL" if mule_hits > 2 else "LOW"
         }
+
+class SovereignInvestigator:
+    """
+    Autonomous ReAct-based investigator agent for SentinelNG.
+    Moves from passive narrative generation to active fraud hunting.
+    """
+    def __init__(self):
+        self.api_key = os.getenv("GEMINI_API_KEY")
+        if self.api_key:
+            genai.configure(api_key=self.api_key)
+            self.model = genai.GenerativeModel('gemini-1.5-flash')
+        else:
+            self.model = None
+
+    async def hunt(self, txn_id: str, risk_score: float, flags: List[str]) -> str:
+        """
+        Recursive reasoning loop that uses tools to investigate fraud.
+        """
+        if not self.model:
+            return f"Agent Offline: Missing GEMINI_API_KEY. Manual review required for {txn_id}."
+
+        # 1. Fetch transaction details to identify the suspect account
+        from .database import engine
+        from .models import Transaction
+        from sqlmodel import Session, select
+        
+        with Session(engine) as session:
+            txn = session.get(Transaction, txn_id)
+            if not txn:
+                return f"Error: Transaction {txn_id} not found."
+            suspect_account = txn.receiver_id
+
+        context = f"""
+        INVESTIGATION_START: {txn_id}
+        SUSPECT_ACCOUNT: {suspect_account}
+        INITIAL_RISK_SCORE: {risk_score}
+        ML_FLAGS: {', '.join(flags)}
+        """
+
+        # Simple ReAct loop implementation
+        from .agent_guard import AgentGuard
+        max_hops = 3
+        history = [context]
+        
+        for i in range(max_hops):
+            if not AgentGuard.check_loop_integrity(history):
+                history.append("GUARD: Terminating recursive loop due to repetition.")
+                break
+
+            prompt = self._build_react_prompt(history)
+            try:
+                response = await self.model.generate_content_async(prompt)
+                llm_output = response.text
+                
+                if not AgentGuard.validate_action(llm_output):
+                    history.append(f"GUARD: Blocked unauthorized action in output: {llm_output}")
+                    break
+                    
+                history.append(f"THOUGHT_{i+1}: {llm_output}")
+                
+                # Check for tool usage
+                if "ACTION: QUERY_GRAPH" in llm_output:
+                    observation = self._tool_query_graph(suspect_account)
+                    sanitized = AgentGuard.sanitize_output(observation)
+                    history.append(f"OBSERVATION: Graph Analysis - {sanitized}")
+                elif "ACTION: QUERY_FEDERATION" in llm_output:
+                    observation = self._tool_query_federation(suspect_account)
+                    sanitized = AgentGuard.sanitize_output(observation)
+                    history.append(f"OBSERVATION: Federated Mesh - {sanitized}")
+                elif "ACTION: FINAL_VERDICT" in llm_output:
+                    break
+                else:
+                    # Fallback if it just rambles
+                    history.append("OBSERVATION: No specific tool action requested. Proceeding to conclusion.")
+                    break
+            except Exception as e:
+                history.append(f"ERROR: LLM reasoning failed: {str(e)}")
+                break
+
+        return "\n".join(history)
+
+    def _build_react_prompt(self, history: List[str]) -> str:
+        return f"""
+        Act as the Sentinel Sovereign Investigator. You have autonomy to hunt fraud rings.
+        
+        TOOLS:
+        - ACTION: QUERY_GRAPH: Check for circular flows, fan-outs, and known mule clusters.
+        - ACTION: QUERY_FEDERATION: Cross-reference the account with other banks GTB, Zenith, Opay.
+        - ACTION: FINAL_VERDICT: Use this when you have sufficient evidence.
+        
+        CURRENT_FILE:
+        {chr(10).join(history)}
+        
+        Your output MUST start with either THOUGHT: followed by your reasoning and an ACTION, 
+        or THOUGHT: followed by your reasoning and FINAL_VERDICT.
+        
+        Example:
+        THOUGHT: The risk score is high. I need to see if this account is part of a larger ring.
+        ACTION: QUERY_GRAPH
+        """
+
+    def _tool_query_graph(self, account_id: str) -> str:
+        from .graph_network import fraud_graph
+        risk_data = fraud_graph.get_account_risk_from_graph(account_id)
+        return str(risk_data)
+
+    def _tool_query_federation(self, account_id: str) -> str:
+        fed = SentinelFederation()
+        return str(fed.query_mesh(account_id))
