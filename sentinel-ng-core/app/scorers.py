@@ -20,15 +20,15 @@ class Scorer:
         flags = []
 
         # 1. Amount Threshold Check (Anomaly)
-        if txn.amount > 1_000_000:
+        if txn.amount >= 1_000_000:
             score += 40
             flags.append("HIGH_VALUE_TRANSACTION")
         elif txn.amount > 500_000:
             score += 20
             flags.append("SUBSTANTIAL_AMOUNT")
 
-        # 2. Velocity / Pattern (Simplified Mock)
-        if txn.description and "Urgently" in txn.description: # Pattern matching
+        # 2. Velocity / Pattern (Simplified Mock) - Case insensitive
+        if txn.description and ("urgent" in txn.description.lower() or "immediately" in txn.description.lower()):
             score += 30
             flags.append("SOCIAL_ENGINEERING_MARKER")
 
