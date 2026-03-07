@@ -99,8 +99,9 @@ pipeline {
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
+                            -e REDIS_URL=redis://localhost:6379/0 \
                             ${DOCKER_REGISTRY}/backend:latest \
-                            python -m pytest tests/test_scorers.py tests/test_models.py -v --tb=short
+                            python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py -v --tb=short
                     """
                 }
                 echo "Unit Tests: PASSED"
@@ -180,6 +181,7 @@ pipeline {
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
+                            -e REDIS_URL=redis://localhost:6379/0 \
                             ${DOCKER_REGISTRY}/backend:latest \
                             python -m pytest tests/ -v --tb=short || true
                     """
