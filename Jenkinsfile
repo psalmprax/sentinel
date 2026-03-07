@@ -100,7 +100,7 @@ pipeline {
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
                             -e REDIS_URL=redis://localhost:6379/0 \
-                            -e SENTINEL_API_KEY=sentinel-dev-key \
+                            -e SENTINEL_API_KEY=2348000000101 \
                             ${DOCKER_REGISTRY}/backend:latest \
                             python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py -v --tb=short
                     """
@@ -118,7 +118,7 @@ pipeline {
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
                             -e GEMINI_API_KEY=demo-key \
-                            -e SENTINEL_API_KEY=sentinel-dev-key \
+                            -e SENTINEL_API_KEY=2348000000101 \
                             ${DOCKER_REGISTRY}/backend:latest \
                             python -m pytest tests/test_council.py -v --tb=short
                     """
@@ -135,7 +135,7 @@ pipeline {
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
-                            -e SENTINEL_API_KEY=sentinel-dev-key \
+                            -e SENTINEL_API_KEY=2348000000101 \
                             ${DOCKER_REGISTRY}/backend:latest \
                             python -m pytest tests/test_load.py -v --tb=short -s
                     """
@@ -152,7 +152,7 @@ pipeline {
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
-                            -e SENTINEL_API_KEY=sentinel-dev-key \
+                            -e SENTINEL_API_KEY=2348000000101 \
                             ${DOCKER_REGISTRY}/backend:latest \
                             python -m pytest tests/test_redteam.py -v --tb=short -s
                     """
@@ -169,7 +169,7 @@ pipeline {
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
-                            -e SENTINEL_API_KEY=sentinel-dev-key \
+                            -e SENTINEL_API_KEY=2348000000101 \
                             ${DOCKER_REGISTRY}/backend:latest \
                             python -m pytest tests/ --collect-only -q
                     """
@@ -187,7 +187,7 @@ pipeline {
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
                             -e REDIS_URL=redis://localhost:6379/0 \
-                            -e SENTINEL_API_KEY=sentinel-dev-key \
+                            -e SENTINEL_API_KEY=2348000000101 \
                             ${DOCKER_REGISTRY}/backend:latest \
                             python -m pytest tests/ -v --tb=short || true
                     """
