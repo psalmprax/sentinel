@@ -1,8 +1,13 @@
 from fastapi import APIRouter, Depends
 from typing import Optional, List
 from app.api_key_manager import api_key_manager
+from app.security import verify_api_key
 
 router = APIRouter(prefix="/v1/admin/api-keys", tags=["API Keys"])
+
+
+def get_api_key(api_key: str = Depends(verify_api_key)):
+    return api_key
 
 
 @router.post("/", dependencies=[Depends(get_api_key)])

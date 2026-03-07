@@ -1,9 +1,13 @@
 from fastapi import APIRouter, Depends
 from typing import Optional, List
 from app.case_management import case_service, CaseStatus, CasePriority
-from app.security import get_api_key
+from app.security import verify_api_key
 
 router = APIRouter(prefix="/v1/cases", tags=["Case Management"])
+
+
+def get_api_key(api_key: str = Depends(verify_api_key)):
+    return api_key
 
 
 @router.post("/", dependencies=[Depends(get_api_key)])
