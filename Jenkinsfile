@@ -96,14 +96,16 @@ pipeline {
                 echo "Running Unit Tests..."
                 dir('sentinel-ng-core') {
                     sh """
-                        export SENTINEL_API_KEY=2348000000101
+                        docker build \
+                            --build-arg ENV=test \
+                            -t ${DOCKER_REGISTRY}/backend:test \
+                            .
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
                             -e REDIS_URL=redis://localhost:6379/0 \
                             -e SENTINEL_API_KEY=2348000000101 \
-                            -e SENTINEL_API_KEY \
-                            ${DOCKER_REGISTRY}/backend:latest \
+                            ${DOCKER_REGISTRY}/backend:test \
                             python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py -v --tb=short
                     """
                 }
@@ -116,12 +118,16 @@ pipeline {
                 echo "Running Integration Tests..."
                 dir('sentinel-ng-core') {
                     sh """
+                        docker build \
+                            --build-arg ENV=test \
+                            -t ${DOCKER_REGISTRY}/backend:test \
+                            .
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
                             -e GEMINI_API_KEY=demo-key \
                             -e SENTINEL_API_KEY=2348000000101 \
-                            ${DOCKER_REGISTRY}/backend:latest \
+                            ${DOCKER_REGISTRY}/backend:test \
                             python -m pytest tests/test_council.py -v --tb=short
                     """
                 }
@@ -134,11 +140,15 @@ pipeline {
                 echo "Running Load Tests..."
                 dir('sentinel-ng-core') {
                     sh """
+                        docker build \
+                            --build-arg ENV=test \
+                            -t ${DOCKER_REGISTRY}/backend:test \
+                            .
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
                             -e SENTINEL_API_KEY=2348000000101 \
-                            ${DOCKER_REGISTRY}/backend:latest \
+                            ${DOCKER_REGISTRY}/backend:test \
                             python -m pytest tests/test_load.py -v --tb=short -s
                     """
                 }
@@ -155,7 +165,7 @@ pipeline {
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
                             -e SENTINEL_API_KEY=2348000000101 \
-                            ${DOCKER_REGISTRY}/backend:latest \
+                            ${DOCKER_REGISTRY}/backend:test \
                             python -m pytest tests/test_redteam.py -v --tb=short -s
                     """
                 }
@@ -172,7 +182,7 @@ pipeline {
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
                             -e SENTINEL_API_KEY=2348000000101 \
-                            ${DOCKER_REGISTRY}/backend:latest \
+                            ${DOCKER_REGISTRY}/backend:test \
                             python -m pytest tests/ --collect-only -q
                     """
                 }
@@ -190,7 +200,7 @@ pipeline {
                             -e ENV=test \
                             -e REDIS_URL=redis://localhost:6379/0 \
                             -e SENTINEL_API_KEY=2348000000101 \
-                            ${DOCKER_REGISTRY}/backend:latest \
+                            ${DOCKER_REGISTRY}/backend:test \
                             python -m pytest tests/ -v --tb=short || true
                     """
                 }
