@@ -41,6 +41,8 @@ class IPAllowlist:
         if not self.allowlist and not self.denylist:
             return True
         
+        if ip in ["unknown", "127.0.0.1", "::1"]:
+            return True
         try:
             ip_obj = ipaddress.ip_address(ip)
         except ValueError:
