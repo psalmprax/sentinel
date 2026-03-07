@@ -1,6 +1,12 @@
 import os
 from typing import Dict, List, Optional
-import strawberry
+try:
+    import strawberry
+    HAS_STRAWBERRY = True
+except ImportError:
+    HAS_STRAWBERRY = False
+
+if HAS_STRAWBERRY:
 from datetime import datetime
 
 
@@ -192,3 +198,8 @@ class Mutation:
 
 
 schema = strawberry.Schema(query=Query, mutation=Mutation)
+
+else:
+    schema = None
+    Query = None
+    Mutation = None

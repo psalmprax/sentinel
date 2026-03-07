@@ -3,6 +3,7 @@ import asyncio
 import aiohttp
 from typing import Dict, Any, List, Optional
 from datetime import datetime
+from enum import Enum
 from sqlmodel import SQLModel, Field
 
 
