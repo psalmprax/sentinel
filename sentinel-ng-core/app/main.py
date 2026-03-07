@@ -24,6 +24,10 @@ from .broker import SentinelBroker
 from .admin import router as admin_router
 from .claims import router as claims_router
 from .tenant_api import router as tenant_router
+from .api_key_routes import router as api_key_router
+from .metrics_routes import router as metrics_router
+from .case_routes import router as cases_router
+from .audit_routes import router as audit_router
 from .nibss_adapter import bvn_verifier, fraud_db, nip_adapter, BVNVerificationResult, FraudCheckResult
 from .identity_scorer import identity_scorer
 from .liveness_service import liveness_service, LivenessChallenge
@@ -87,6 +91,10 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan
 )
+
+# Add IP Allowlist Middleware (optional - enable via IP_ALLOWLIST env var)
+from app.ip_allowlist import ip_allowlist_middleware
+app.middleware("http")(ip_allowlist_middleware)
 
 print("[BOOT] SentinelNG Core v2.0.1 starting...")
 
@@ -178,6 +186,10 @@ async def health_check():
 app.include_router(admin_router)
 app.include_router(claims_router)
 app.include_router(tenant_router)
+app.include_router(api_key_router)
+app.include_router(metrics_router)
+app.include_router(cases_router)
+app.include_router(audit_router)
 
 @app.websocket("/ws/alerts/{account_id}")
 async def websocket_endpoint(websocket: WebSocket, account_id: str):
