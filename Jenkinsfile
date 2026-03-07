@@ -96,11 +96,13 @@ pipeline {
                 echo "Running Unit Tests..."
                 dir('sentinel-ng-core') {
                     sh """
+                        export SENTINEL_API_KEY=2348000000101
                         docker run --rm \
                             -e DATABASE_URL=sqlite:///test.db \
                             -e ENV=test \
                             -e REDIS_URL=redis://localhost:6379/0 \
                             -e SENTINEL_API_KEY=2348000000101 \
+                            -e SENTINEL_API_KEY \
                             ${DOCKER_REGISTRY}/backend:latest \
                             python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py -v --tb=short
                     """

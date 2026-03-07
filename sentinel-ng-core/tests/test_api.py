@@ -4,7 +4,7 @@ from app.main import app
 import os
 
 client = TestClient(app)
-API_KEY = os.getenv("SENTINEL_API_KEY", "sentinel-dev-key")
+API_KEY = os.getenv("SENTINEL_API_KEY", "2348000000101")
 HEADERS = {"X-Sentinel-Key": API_KEY}
 
 def test_root():

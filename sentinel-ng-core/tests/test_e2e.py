@@ -55,7 +55,7 @@ class TestTransactionFlow:
             response = await client.post(
                 "/v1/score",
                 json=sample_transaction,
-                headers={"X-Sentinel-Key": "sentinel-dev-key"}
+                headers={"X-Sentinel-Key": "2348000000101"}
             )
             assert response.status_code == 200
             
@@ -84,7 +84,7 @@ class TestTransactionFlow:
             response = await client.post(
                 "/v1/score",
                 json=high_risk_txn,
-                headers={"X-Sentinel-Key": "sentinel-dev-key"}
+                headers={"X-Sentinel-Key": "2348000000101"}
             )
             assert response.status_code == 200
             result = response.json()
@@ -102,7 +102,7 @@ class TestTransactionFlow:
             response1 = await client.post(
                 "/v1/score",
                 json=cached_txn,
-                headers={"X-Sentinel-Key": "sentinel-dev-key"}
+                headers={"X-Sentinel-Key": "2348000000101"}
             )
             
             # Use different ID for the second one to avoid IntegrityError, 
@@ -113,7 +113,7 @@ class TestTransactionFlow:
             response2 = await client.post(
                 "/v1/score",
                 json=cached_txn2,
-                headers={"X-Sentinel-Key": "sentinel-dev-key"}
+                headers={"X-Sentinel-Key": "2348000000101"}
             )
             assert response1.status_code == 200
             assert response2.status_code == 200
@@ -129,7 +129,7 @@ class TestAgentWorkflows:
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
             response = await client.get(
                 "/v1/investigate/txn_agent_001?score=0&flags=",
-                headers={"X-Sentinel-Key": "sentinel-dev-key"}
+                headers={"X-Sentinel-Key": "2348000000101"}
             )
             assert response.status_code == 200
             result = response.json()
@@ -166,7 +166,7 @@ class TestAPIGateway:
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
             responses = []
             for i in range(50): # Reduced for speed
-                response = await client.get("/v1/health", headers={"X-Sentinel-Key": "sentinel-dev-key"})
+                response = await client.get("/v1/health", headers={"X-Sentinel-Key": "2348000000101"})
                 responses.append(response.status_code)
             assert 200 in responses
     
@@ -176,13 +176,13 @@ class TestAPIGateway:
             response = await client.post("/v1/score")
             assert response.status_code in [401, 403, 422]
             
-            response = await client.get("/v1/score", headers={"X-Sentinel-Key": "sentinel-dev-key"})
+            response = await client.get("/v1/score", headers={"X-Sentinel-Key": "2348000000101"})
             assert response.status_code == 405
     
     @pytest.mark.asyncio
     async def test_gateway_metrics(self):
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.get("/v1/admin/gateway/metrics", headers={"X-Sentinel-Key": "sentinel-dev-key"})
+            response = await client.get("/v1/admin/gateway/metrics", headers={"X-Sentinel-Key": "2348000000101"})
             assert response.status_code == 200
             assert isinstance(response.json(), dict)
 
@@ -192,7 +192,7 @@ class TestGraphNetwork:
     @pytest.mark.asyncio
     async def test_graph_analysis(self):
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.get("/v1/admin/graph/analyze", headers={"X-Sentinel-Key": "sentinel-dev-key"})
+            response = await client.get("/v1/admin/graph/analyze", headers={"X-Sentinel-Key": "2348000000101"})
             assert response.status_code == 200
             result = response.json()
             assert "patterns" in result
@@ -201,7 +201,7 @@ class TestGraphNetwork:
     @pytest.mark.asyncio
     async def test_fraud_ring_detection(self):
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.get("/v1/admin/graph/analyze", headers={"X-Sentinel-Key": "sentinel-dev-key"})
+            response = await client.get("/v1/admin/graph/analyze", headers={"X-Sentinel-Key": "2348000000101"})
             assert response.status_code == 200
             result = response.json()
             assert "patterns" in result
@@ -214,14 +214,14 @@ class TestRegulatoryReporting:
     async def test_sar_generation(self):
         sar_request = {"case_id": "case_sar_001", "narrative": "Test SAR"}
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.post("/v1/admin/investigation/1/sar", json=sar_request, headers={"X-Sentinel-Key": "sentinel-dev-key"})
+            response = await client.post("/v1/admin/investigation/1/sar", json=sar_request, headers={"X-Sentinel-Key": "2348000000101"})
             assert response.status_code == 200
             assert "xml" in response.json()
     
     @pytest.mark.asyncio
     async def test_cbn_reporting(self):
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.get("/v1/admin/reports/cbn", headers={"X-Sentinel-Key": "sentinel-dev-key"})
+            response = await client.get("/v1/admin/reports/cbn", headers={"X-Sentinel-Key": "2348000000101"})
             assert response.status_code == 200
 
 class TestPerformance:
@@ -243,7 +243,7 @@ class TestPerformance:
             txn = base_txn.copy()
             txn["transaction_id"] = f"txn_perf_{i}"
             async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-                response = await client.post("/v1/score", json=txn, headers={"X-Sentinel-Key": "sentinel-dev-key"})
+                response = await client.post("/v1/score", json=txn, headers={"X-Sentinel-Key": "2348000000101"})
                 return response.status_code
         
         results = await asyncio.gather(*[send_txn(i) for i in range(5)])
@@ -264,7 +264,7 @@ class TestSecurity:
             "timestamp": "2026-03-06T12:00:00Z"
         }
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.post("/v1/score", json=malicious_payload, headers={"X-Sentinel-Key": "sentinel-dev-key"})
+            response = await client.post("/v1/score", json=malicious_payload, headers={"X-Sentinel-Key": "2348000000101"})
             assert response.status_code in [200, 400, 500]
     
     @pytest.mark.asyncio
@@ -279,7 +279,7 @@ class TestSecurity:
             "timestamp": "2026-03-06T12:00:00Z"
         }
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.post("/v1/score", json=xss_payload, headers={"X-Sentinel-Key": "sentinel-dev-key"})
+            response = await client.post("/v1/score", json=xss_payload, headers={"X-Sentinel-Key": "2348000000101"})
             if response.status_code == 200:
                 result = response.json()
                 assert "<script>" not in result.get("sender_id", "")
@@ -287,7 +287,7 @@ class TestSecurity:
     @pytest.mark.asyncio
     async def test_api_key_rotation(self):
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.get("/v1/admin/rules", headers={"X-Sentinel-Key": "sentinel-dev-key"})
+            response = await client.get("/v1/admin/rules", headers={"X-Sentinel-Key": "2348000000101"})
             assert response.status_code == 200
 
 if __name__ == "__main__":
