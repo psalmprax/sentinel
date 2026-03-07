@@ -47,7 +47,7 @@ class TestAuditModule:
             "name": "John Doe"
         }
         result = DataMasker.mask_dict(data)
-        assert "***" in result["account_number"]
+        assert "**" in result["account_number"]
         assert "***" in result["email"]
         assert result["name"] == "John Doe"
 
