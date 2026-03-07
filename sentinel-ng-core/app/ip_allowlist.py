@@ -86,10 +86,8 @@ async def ip_allowlist_middleware(request: Request, call_next: Callable):
         return await call_next(request)
     
     client_ip = ip_allowlist.get_client_ip(request)
-    allowed = ip_allowlist.is_allowed(client_ip)
     
-    if not allowed:
-        print(f"DEBUG_IP: ClientIP='{client_ip}', Allowed={allowed}")
+    if not ip_allowlist.is_allowed(client_ip):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"IP address {client_ip} is not allowed"

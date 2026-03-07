@@ -78,5 +78,4 @@ async def verify_api_key(api_key: str = Security(api_key_header)):
     expected = get_sentinel_api_key()
     if expected and api_key == expected:
         return api_key
-    print(f"DEBUG_AUTH: Expected='{expected}', Provided='{api_key}'")
     raise HTTPException(status_code=403, detail="Could not validate API Key")
