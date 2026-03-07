@@ -173,6 +173,51 @@ curl http://localhost:8000/v1/admin/graph/analyze \
   -H "X-Sentinel-Key: your_api_key"
 ```
 
+### Dashboard Metrics
+
+```bash
+# Get fraud summary
+curl http://localhost:8000/v1/metrics/summary?hours=24 \
+  -H "X-Sentinel-Key: your_api_key"
+
+# Get fraud trends
+curl http://localhost:8000/v1/metrics/fraud-trends?days=7 \
+  -H "X-Sentinel-Key: your_api_key"
+```
+
+### Case Management
+
+```bash
+# Create case
+curl -X POST http://localhost:8000/v1/cases \
+  -H "X-Sentinel-Key: your_api_key" \
+  -H "Content-Type: application/json" \
+  -d '{"title": "Suspected fraud", "priority": "high"}'
+
+# List cases
+curl http://localhost:8000/v1/cases?status=open \
+  -H "X-Sentinel-Key: your_api_key"
+```
+
+### API Key Management
+
+```bash
+# Create API key
+curl -X POST "http://localhost:8000/v1/admin/api-keys?name=MyApp&scopes=read,write" \
+  -H "X-Sentinel-Key: your_api_key"
+
+# List API keys
+curl http://localhost:8000/v1/admin/api-keys \
+  -H "X-Sentinel-Key: your_api_key"
+```
+
+### Audit Logs
+
+```bash
+curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
+  -H "X-Sentinel-Key: your_api_key"
+```
+
 ---
 
 ## Module Reference
@@ -215,6 +260,23 @@ curl http://localhost:8000/v1/admin/graph/analyze \
 | Mobile SDK | `mobile_sdk.py` | Bank app integration, push notifications |
 | Device Fingerprint v2 | `device_fingerprint_v2.py` | Canvas/audio/WebGL fingerprinting |
 | Core Banking | `core_banking_adapter.py` | Transaction reversal integration |
+| OAuth2 Provider | `oauth2.py` | OAuth2/OIDC for bank integrations |
+| Webhooks | `webhooks.py` | External notification system |
+| MPC Federation | `mpc_federation.py` | Multi-party computation federation |
+
+### Operations & Security (New)
+
+| Module | File | Description |
+|--------|------|-------------|
+| Audit Logging | `audit.py` | Structured audit trail with PII masking |
+| API Key Manager | `api_key_manager.py` | API key rotation and management |
+| Metrics Service | `metrics.py` | Dashboard fraud trends and stats |
+| Case Management | `case_management.py` | Investigation workflow system |
+| Alert Routing | `alert_routing.py` | Route alerts by severity/channel |
+| Tenant Rate Limiter | `tenant_rate_limiter.py` | Redis-based per-tenant rate limiting |
+| IP Allowlist | `ip_allowlist.py` | IP-based access control middleware |
+| Backup/Restore | `backup_restore.py` | Database backup automation |
+| GraphQL Schema | `graphql_schema.py` | GraphQL API support |
 
 ### Admin & Compliance
 
@@ -253,6 +315,12 @@ curl http://localhost:8000/v1/admin/graph/analyze \
 | `BIOMETRIC_ENABLED` | Enable biometric auth | `false` |
 | `BIOMETRIC_PROVIDER` | Biometric service provider | `mock` |
 | `BVN_API_URL` | NIBSS BVN verification API URL | — |
+| `IP_ALLOWLIST` | Comma-separated IP allowlist | — |
+| `IP_DENYLIST` | Comma-separated IP denylist | — |
+| `RATE_LIMIT_DEFAULT` | Default requests per window | `100` |
+| `RATE_LIMIT_WINDOW` | Rate limit window in seconds | `60` |
+| `BACKUP_DIR` | Backup storage directory | `/backups` |
+| `S3_BACKUP_BUCKET` | S3 bucket for backups | — |
 
 ---
 
@@ -277,25 +345,37 @@ sentinel/
 │       ├── federation_service.py
 │       ├── multi_tenant.py    # Multi-bank models
 │       ├── tenant_api.py      # Tenant-aware endpoints
-│       ├── api_gateway.py     # JWT + rate limiting
-│       ├── kafka_adapter.py   # Kafka streaming
-│       ├── threeds_adapter.py # 3D Secure 2.0
+│       ├── api_gateway.py      # JWT + rate limiting
+│       ├── kafka_adapter.py    # Kafka streaming
+│       ├── threeds_adapter.py  # 3D Secure 2.0
 │       ├── biometric_adapter.py
 │       ├── kyc_screening.py
 │       ├── merchant_analytics.py
 │       ├── cbn_reporter.py    # CBN-F-102 reports
-│       ├── notifications.py   # SMS/Email alerts
+│       ├── notifications.py    # SMS/Email alerts
 │       ├── websockets.py      # Real-time push
 │       ├── worker.py          # Async NATS worker
 │       ├── broker.py          # NATS client
-│       ├── database.py        # DB session management
-│       └── security.py        # Auth middleware
+│       ├── database.py         # DB session management
+│       ├── security.py        # Auth middleware
+│       ├── audit.py           # Audit logging & PII masking
+│       ├── api_key_manager.py # API key rotation
+│       ├── metrics.py         # Dashboard metrics
+│       ├── case_management.py # Investigation workflow
+│       ├── alert_routing.py   # Alert routing rules
+│       ├── tenant_rate_limiter.py
+│       ├── ip_allowlist.py    # IP access control
+│       ├── oauth2.py          # OAuth2/OIDC provider
+│       ├── webhooks.py        # External notifications
+│       ├── backup_restore.py  # Database backup
+│       ├── graphql_schema.py  # GraphQL API
+│       └── migrations.py       # Schema migrations
 ├── sentinel-ng-go/            # Go high-throughput ingestion
 │   ├── main.go
 │   ├── handlers.go            # Transaction scoring
 │   ├── models.go              # GORM models
 │   ├── database.go
-│   └── broker.go              # NATS publisher
+│   └── broker.go             # NATS publisher
 ├── sentinel-ng/               # Frontend dashboard
 │   ├── index.html             # Main dashboard
 │   ├── admin.html             # Analyst dashboard
