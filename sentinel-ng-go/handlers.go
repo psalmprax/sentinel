@@ -72,7 +72,19 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		DB.Create(&profile)
 	}
 
-	// 1. Persist Transaction
+	// 1. Persist Transaction — idempotent on transaction_id: replays return
+	// the original assessment instead of erroring or double-scoring.
+	var existingTxn Transaction
+	if err := DB.First(&existingTxn, "transaction_id = ?", txn.TransactionID).Error; err == nil {
+		var existingAssessment RiskAssessment
+		if err := DB.First(&existingAssessment, "transaction_id = ?", txn.TransactionID).Error; err == nil {
+			return c.JSON(existingAssessment)
+		}
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"error": "Transaction already exists without an assessment",
+		})
+	}
+
 	if result := DB.Create(&txn); result.Error != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "Failed to persist transaction",

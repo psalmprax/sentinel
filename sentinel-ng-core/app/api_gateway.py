@@ -49,8 +49,16 @@ class JWTManager:
 
     def __init__(self):
         self.secret = os.getenv("JWT_SECRET", "")
-        if os.getenv("ENV", "development").lower() == "production" and len(self.secret) < 32:
-            raise ValueError("JWT_SECRET must be configured with at least 32 characters")
+        # Previous-generation secret: accepted for verification during a
+        # rotation overlap window, never used for signing.
+        self.previous_secret = os.getenv("JWT_SECRET_PREVIOUS", "")
+        self.kid = "jwt-v2"
+        self.previous_kid = "jwt-v1"
+        if os.getenv("ENV", "development").lower() == "production":
+            if len(self.secret) < 32:
+                raise ValueError("JWT_SECRET must be configured with at least 32 characters")
+            if self.previous_secret and len(self.previous_secret) < 32:
+                raise ValueError("JWT_SECRET_PREVIOUS must contain at least 32 characters")
         self.token_ttl_hours = int(os.getenv("JWT_TTL_HOURS", "24"))
 
     def create_token(self, bank_id: int, bank_code: str, role: str = "analyst",
@@ -67,7 +75,7 @@ class JWTManager:
         }
 
         # Header
-        header = {"alg": "HS256", "typ": "JWT"}
+        header = {"alg": "HS256", "typ": "JWT", "kid": self.kid}
 
         # Encode
         import base64
@@ -93,12 +101,33 @@ class JWTManager:
 
             header_b64, payload_b64, signature_b64 = parts
 
-            # Verify signature
-            message = f"{header_b64}.{payload_b64}"
-            expected_sig = hmac.new(self.secret.encode(), message.encode(), hashlib.sha256).digest()
-            expected_b64 = base64.urlsafe_b64encode(expected_sig).rstrip(b"=").decode()
+            header = json.loads(base64.urlsafe_b64decode(header_b64 + "=" * (-len(header_b64) % 4)))
+            token_kid = header.get("kid")
 
-            if not hmac.compare_digest(signature_b64, expected_b64):
+            # Verify against the rotation key set: kid-selected first; tokens
+            # minted before kid headers existed try both secrets.
+            candidates = []
+            if token_kid == self.previous_kid:
+                if not self.previous_secret:
+                    logger.warning("[JWT] Token references retired key")
+                    return None
+                candidates.append(self.previous_secret)
+            else:
+                candidates.append(self.secret)
+                if token_kid in (None, "", self.kid) and self.previous_secret:
+                    candidates.append(self.previous_secret)
+
+            message = f"{header_b64}.{payload_b64}"
+            verified = any(
+                hmac.compare_digest(
+                    signature_b64,
+                    base64.urlsafe_b64encode(
+                        hmac.new(secret.encode(), message.encode(), hashlib.sha256).digest()
+                    ).rstrip(b"=").decode(),
+                )
+                for secret in candidates
+            )
+            if not verified:
                 logger.warning("[JWT] Invalid signature")
                 return None
 

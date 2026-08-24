@@ -152,6 +152,15 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
     except Exception as exc:
         raise ConfigurationError(f"KYC_WATCHLIST_PATH file cannot be loaded: {watchlist_path} ({exc})") from exc
 
+    # mTLS material must load at boot, not first request: a half-configured
+    # provider cert would otherwise surface as runtime 503s under load.
+    from .tls_client import TLSConfigurationError, validate_mtls_at_startup
+    for prefix in ("NIBSS", "CORE_BANKING"):
+        try:
+            validate_mtls_at_startup(prefix)
+        except TLSConfigurationError as exc:
+            raise ConfigurationError(str(exc)) from exc
+
 
 def assert_production_startup() -> RuntimeConfig:
     """Validate production configuration and return the immutable runtime config."""

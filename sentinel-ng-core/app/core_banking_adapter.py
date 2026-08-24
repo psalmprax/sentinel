@@ -21,7 +21,11 @@ class CoreBankingAdapter:
             return {"status": "NOT_CONFIGURED", "transaction_id": transaction_id}
 
         try:
-            async with httpx.AsyncClient(timeout=float(os.getenv("CORE_BANKING_TIMEOUT_SECONDS", "5"))) as client:
+            from .tls_client import mtls_client_kwargs
+            async with httpx.AsyncClient(
+                timeout=float(os.getenv("CORE_BANKING_TIMEOUT_SECONDS", "5")),
+                **mtls_client_kwargs("CORE_BANKING"),
+            ) as client:
                 response = await client.post(
                     f"{self.url}/v1/reversals",
                     json={"transaction_id": transaction_id, "reason": reason},

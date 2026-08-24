@@ -108,6 +108,19 @@ def get_sentinel_api_key() -> Optional[str]:
     return os.getenv("SENTINEL_API_KEY", "").strip() or None
 
 
+def _master_key_candidates() -> list[str]:
+    """
+    Current primary key first, then the previous-generation key during a
+    rotation overlap window. Callers minted tokens/keys against either.
+    """
+    candidates = []
+    for name in ("SENTINEL_API_KEY", "SENTINEL_API_KEY_PREVIOUS"):
+        value = os.getenv(name, "").strip()
+        if value:
+            candidates.append(value)
+    return candidates
+
+
 async def verify_api_key(request: Request = None, api_key: str = Security(api_key_header)):
     """
     Authenticate a caller via either:
@@ -121,10 +134,11 @@ async def verify_api_key(request: Request = None, api_key: str = Security(api_ke
     if not api_key:
         raise HTTPException(status_code=403, detail="Could not validate API Key")
 
-    # 1. Master key — constant-time compare
-    expected = get_sentinel_api_key()
-    if expected and secrets.compare_digest(api_key.encode(), expected.encode()):
-        return api_key
+    # 1. Master key(s) — constant-time compare against current and
+    # previous-generation keys so rotation windows don't strand callers.
+    for candidate in _master_key_candidates():
+        if secrets.compare_digest(api_key.encode(), candidate.encode()):
+            return api_key
 
     # 2. Managed per-client keys
     key_fingerprint = hashlib.sha256(api_key.encode()).hexdigest()

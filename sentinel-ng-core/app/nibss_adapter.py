@@ -84,7 +84,8 @@ class BVNVerifier:
         if not self.api_key or not self.api_url:
             return BVNVerificationResult(is_verified=False, error="NIBSS_BVN_PROVIDER_NOT_CONFIGURED")
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.post(
                     f"{self.api_url}/verify",
@@ -133,7 +134,8 @@ class BVNVerifier:
         if not self.api_key or not self.api_url:
             return None
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.get(
                     f"{self.api_url}/{bvn}",
@@ -187,7 +189,8 @@ class NIBSSFraudDB:
         if not self.api_key or not self.api_url:
             return FraudCheckResult(is_blacklisted=False, available=False, error="NIBSS_FRAUD_PROVIDER_NOT_CONFIGURED")
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.post(
                     f"{self.api_url}/lookup",
@@ -244,7 +247,8 @@ class NIBSSFraudDB:
         if not self.api_key or not self.api_url:
             return False
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.post(
                     f"{self.api_url}/report",
@@ -312,7 +316,8 @@ class NIBSSNIPAdapter:
         if not self.api_key or not self.api_url:
             return {"account_number": account_number, "valid": False, "status": "NOT_CONFIGURED"}
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.post(
                     f"{self.api_url}/name-inquiry",
@@ -339,7 +344,8 @@ class NIBSSNIPAdapter:
         if not self.api_key or not self.api_url:
             return {"rrn": rrn, "status": "UNAVAILABLE", "completed": False}
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.get(
                     f"{self.api_url}/transaction/{rrn}/status",
