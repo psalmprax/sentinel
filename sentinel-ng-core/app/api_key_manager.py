@@ -1,9 +1,10 @@
 import secrets
 import hashlib
-import os
 from datetime import datetime, timezone
 from typing import Optional, List
 from sqlmodel import SQLModel, Field
+
+from .database import engine
 
 
 class APIKey(SQLModel, table=True):
@@ -25,9 +26,6 @@ class APIKey(SQLModel, table=True):
 class APIKeyManager:
     """API Key Management with rotation support."""
     
-    def __init__(self):
-        self.db_url = os.getenv("DATABASE_URL", "sqlite:///sentinel.db")
-    
     @staticmethod
     def hash_key(key: str) -> str:
         return hashlib.sha256(key.encode()).hexdigest()
@@ -40,8 +38,7 @@ class APIKeyManager:
         rate_limit: int = 100,
         expires_days: Optional[int] = None
     ) -> dict:
-        from sqlmodel import create_engine, Session
-        engine = create_engine(self.db_url, echo=False)
+        from sqlmodel import Session
         
         key_id = f"sk_{secrets.token_hex(8)}"
         full_key = f"{key_id}_{secrets.token_hex(24)}"
@@ -75,8 +72,7 @@ class APIKeyManager:
         }
     
     def verify_key(self, key: str) -> Optional[dict]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
+        from sqlmodel import Session, select
         
         if not key.startswith("sk_"):
             return None
@@ -105,7 +101,7 @@ class APIKeyManager:
                 if datetime.fromisoformat(api_key.expires_at) < datetime.now(timezone.utc):
                     return None
             
-            if api_key.key_hash != full_key_hash:
+            if not secrets.compare_digest(api_key.key_hash, full_key_hash):
                 return None
             
             api_key.last_used_at = datetime.now(timezone.utc).isoformat()
@@ -120,8 +116,7 @@ class APIKeyManager:
             }
     
     def revoke_key(self, key_id: str) -> bool:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
+        from sqlmodel import Session, select
         
         with Session(engine) as session:
             api_key = session.exec(
@@ -137,8 +132,7 @@ class APIKeyManager:
         return False
     
     def list_keys(self, tenant_id: Optional[str] = None) -> List[dict]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
+        from sqlmodel import Session, select
         
         with Session(engine) as session:
             query = select(APIKey)
@@ -170,8 +164,7 @@ class APIKeyManager:
             pass
 
     def rotate_key(self, key_id: str) -> Optional[dict]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
+        from sqlmodel import Session, select
         
         with Session(engine) as session:
             api_key = session.exec(

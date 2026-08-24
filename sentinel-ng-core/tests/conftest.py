@@ -12,6 +12,9 @@ os.environ.setdefault("ENV", "test")
 os.environ.setdefault("SENTINEL_LLM_PROVIDER", "test")
 os.environ.setdefault("SENTINEL_API_KEY", "test-only-api-key")
 os.environ.setdefault("SUSPICIOUS_STAFF_IDS", "STAFF_ADMIN_MALICIOUS")
+# Keep test data out of the development sentinel.db in the repository root.
+# Must be set before app.database builds its engine (i.e., before app imports).
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test.db")
 
 # Global warning filters for immediate effect
 warnings.filterwarnings("ignore", category=UserWarning, message=".*Pydantic serializer warnings.*")

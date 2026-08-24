@@ -12,6 +12,10 @@ class ConfigurationError(RuntimeError):
     """Raised when the process is configured unsafely for its runtime environment."""
 
 
+# Single source of truth for the service version, surfaced by the API root,
+# OpenAPI document and boot logs.
+APP_VERSION = "2.1.0"
+
 MOCK_PROVIDER_NAMES = {"mock", "demo", "test", "fake", "stub", "simulated"}
 
 
@@ -120,6 +124,15 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
     if os.getenv("CORE_BANKING_ENABLED", "false").lower() == "true":
         _required("CORE_BANKING_URL")
         _required("CORE_BANKING_API_KEY")
+    # Voice/video deepfake heuristics over caller-asserted metadata are
+    # development-only: enabling those surfaces in production demands a real
+    # analysis engine, otherwise the endpoints fail closed at runtime.
+    if os.getenv("VOICE_INTELLIGENCE_ENABLED", "false").lower() == "true":
+        _required("VOICE_PROVIDER_URL")
+        _required("VOICE_PROVIDER_API_KEY")
+    if os.getenv("VIDEO_INTELLIGENCE_ENABLED", "false").lower() == "true":
+        _required("VIDEO_PROVIDER_URL")
+        _required("VIDEO_PROVIDER_API_KEY")
     llm_provider = os.getenv("SENTINEL_LLM_PROVIDER", "none").lower()
     if llm_provider == "google":
         _required("GEMINI_API_KEY")

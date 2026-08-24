@@ -99,6 +99,7 @@ class MeshQueryResponse(SQLModel):
     mule_cluster_hits: int
     threat_level: str
     peer_nodes_queried: int
+    status: str = "NO_FEDERATION_DATA"
 
 class StaffRiskReport(SQLModel):
     staff_id: str

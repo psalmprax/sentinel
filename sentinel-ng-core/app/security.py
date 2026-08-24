@@ -14,7 +14,7 @@ import time
 from typing import Dict, Optional
 
 from fastapi import Depends, HTTPException, Request, Security
-from fastapi.security import APIKeyHeader
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
 
 class SentinelInsider:
@@ -88,11 +88,15 @@ class SentinelAuth:
 
 API_KEY_NAME = "X-Sentinel-Key"
 api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
+bearer_scheme = HTTPBearer(auto_error=False)
 
 # Verified per-client keys are cached briefly so the hot path does not hit the
 # database (and update last_used_at) on every single request.
 _KEY_CACHE_TTL_SECONDS = 60
+_KEY_CACHE_MAX_ENTRIES = 10_000
+_OAUTH_CACHE_TTL_SECONDS = 30
 _verified_key_cache: Dict[str, tuple] = {}  # sha256(key) -> (expires_at, epoch, record)
+_oauth_token_cache: Dict[str, tuple] = {}  # token -> (expires_at_monotonic, epoch, record)
 _cache_lock = threading.Lock()
 _cache_epoch = 0  # bumped on revocation/rotation so cached verdicts expire instantly
 
@@ -102,6 +106,25 @@ def invalidate_key_cache():
     with _cache_lock:
         _cache_epoch += 1
         _verified_key_cache.clear()
+        _oauth_token_cache.clear()
+
+
+def _prune_and_insert(cache: Dict[str, tuple], key: str, value: tuple, max_entries: int):
+    """
+    Insert with a hard size bound: drop expired entries first, then evict the
+    soonest-to-expire survivors. Prevents unbounded memory growth when many
+    distinct keys/tokens are presented (including invalid ones).
+    """
+    now = time.monotonic()
+    if len(cache) >= max_entries:
+        expired = [k for k, (exp, _epoch, _rec) in cache.items() if exp <= now]
+        for k in expired:
+            del cache[k]
+    if len(cache) >= max_entries:
+        victims = sorted(cache.items(), key=lambda item: item[1][0])[: max(1, len(cache) // 10)]
+        for k, _ in victims:
+            del cache[k]
+    cache[key] = value
 
 
 def get_sentinel_api_key() -> Optional[str]:
@@ -121,16 +144,53 @@ def _master_key_candidates() -> list[str]:
     return candidates
 
 
-async def verify_api_key(request: Request = None, api_key: str = Security(api_key_header)):
+def _authenticate_bearer_token(token: str) -> Optional[Dict]:
     """
-    Authenticate a caller via either:
+    Validate an OAuth2 bearer access token (opaque, DB-backed) with a short
+    bounded cache. Returns the client record or None.
+    """
+    now = time.monotonic()
+    cached = _oauth_token_cache.get(token)
+    if cached and cached[0] > now and cached[1] == _cache_epoch:
+        return cached[2]
+
+    from .oauth2 import oauth2_service
+    record = oauth2_service.validate_token(token)
+
+    with _cache_lock:
+        if record:
+            _prune_and_insert(
+                _oauth_token_cache,
+                token,
+                (now + _OAUTH_CACHE_TTL_SECONDS, _cache_epoch, record),
+                max_entries=_KEY_CACHE_MAX_ENTRIES,
+            )
+    return record
+
+
+async def verify_api_key(
+    request: Request = None,
+    api_key: str = Security(api_key_header),
+    credentials: HTTPAuthorizationCredentials = Security(bearer_scheme),
+):
+    """
+    Authenticate a caller via any of:
     1. The master environment key (bootstrap/admin), or
     2. A managed per-client key: hashed at rest, tenant-attributed, scoped,
-       rate-limit-carrying and revocable (see api_key_manager.APIKeyManager).
+       rate-limit-carrying and revocable (see api_key_manager.APIKeyManager), or
+    3. An OAuth2 bearer access token issued by /v1/oauth/token.
 
-    The verified record (when a managed key) is attached to request.state for
-    downstream scope checks.
+    The verified record (managed key or OAuth client) is attached to
+    request.state for downstream scope checks.
     """
+    # 0. OAuth2 bearer tokens take precedence when presented.
+    if credentials is not None and credentials.scheme.lower() == "bearer":
+        record = _authenticate_bearer_token(credentials.credentials)
+        if record:
+            if request is not None:
+                request.state.api_key_record = record
+            return credentials.credentials
+
     if not api_key:
         raise HTTPException(status_code=403, detail="Could not validate API Key")
 
@@ -155,10 +215,11 @@ async def verify_api_key(request: Request = None, api_key: str = Security(api_ke
             else:
                 from .api_key_manager import api_key_manager
                 record = api_key_manager.verify_key(api_key)
-                _verified_key_cache[key_fingerprint] = (
-                    now + _KEY_CACHE_TTL_SECONDS,
-                    _cache_epoch,
-                    record,
+                _prune_and_insert(
+                    _verified_key_cache,
+                    key_fingerprint,
+                    (now + _KEY_CACHE_TTL_SECONDS, _cache_epoch, record),
+                    max_entries=_KEY_CACHE_MAX_ENTRIES,
                 )
 
     if record:

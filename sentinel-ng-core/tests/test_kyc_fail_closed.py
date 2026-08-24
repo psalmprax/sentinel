@@ -23,7 +23,7 @@ def kyc_module(monkeypatch, tmp_path):
     monkeypatch.setattr(kyc_screening, "_IS_PRODUCTION", True)
     # Reset module state so tests don't inherit each other's lists.
     monkeypatch.setattr(kyc_screening, "WATCHLISTS", {}, raising=False)
-    monkeypatch.setattr(kyc_screening, "_last_reload_attempt", 0.0, raising=False)
+    monkeypatch.setattr(kyc_screening, "_last_reload_attempt", None, raising=False)
     return kyc_screening, watchlist
 
 

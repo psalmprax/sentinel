@@ -1,18 +1,32 @@
 """
 Voice Biometrics & Vishing Defender
 Specialized module for detecting voice deepfakes and speaker inconsistencies.
+
+The spectral heuristics below operate on caller-asserted metadata and are
+suitable for development signal exploration only. Production verdicts from
+this module are fail-closed: without a real voice-intelligence provider
+(VOICE_PROVIDER_URL / VOICE_PROVIDER_API_KEY) analysis returns an explicit
+unavailable result instead of heuristic pass/block decisions.
 """
 import logging
+import os
 from typing import Dict, Any, Optional
 
 from sqlmodel import Session
 
 logger = logging.getLogger("sentinel.voice_biometrics")
 
+_IS_PRODUCTION = os.getenv("ENV", "development").lower() == "production"
+_VOICE_PROVIDER_CONFIGURED = bool(
+    os.getenv("VOICE_PROVIDER_URL", "").strip()
+    and os.getenv("VOICE_PROVIDER_API_KEY", "").strip()
+)
+
 class VoiceScorer:
     """
     Analyzes audio characteristics to detect vishing and deepfake attacks.
-    In production, this would integrate with a neural voice analysis engine.
+    Heuristic rules run in development only; production requires an
+    integrated neural voice-analysis engine and fails closed without one.
     """
 
     def analyze_voice_sample(self, account_id: str, audio_metadata: Dict[str, Any]) -> Dict[str, Any]:
@@ -26,6 +40,18 @@ class VoiceScorer:
         - jitter: short-term variations in pitch (often low in deepfakes)
         - shimmer: short-term variations in amplitude
         """
+        if _IS_PRODUCTION and not _VOICE_PROVIDER_CONFIGURED:
+            logger.warning("[VOICE] Heuristic voice analysis refused in production; configure VOICE_PROVIDER_URL/VOICE_PROVIDER_API_KEY")
+            return {
+                "account_id": account_id,
+                "available": False,
+                "is_deepfake": False,
+                "risk_score": 0.0,
+                "flags": ["VOICE_ANALYSIS_UNAVAILABLE"],
+                "recommendation": "MANUAL_REVIEW",
+                "method": "NOT_CONFIGURED",
+            }
+
         # Detection Heuristics
         is_deepfake = False
         risk_score = 0.0
@@ -68,10 +94,12 @@ class VoiceScorer:
 
         return {
             "account_id": account_id,
+            "available": True,
             "is_deepfake": is_deepfake,
             "risk_score": min(risk_score, 100.0),
             "flags": flags,
-            "recommendation": "BLOCK_VOICE_AUTH" if risk_score > 70 else "ALLOW"
+            "recommendation": "BLOCK_VOICE_AUTH" if risk_score > 70 else "ALLOW",
+            "method": "HEURISTIC_DEV_ONLY",
         }
 
     def _get_stored_voiceprint(self, account_id: str) -> Optional[str]:

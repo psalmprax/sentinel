@@ -87,7 +87,7 @@ def _load_watchlists() -> tuple[dict, str | None]:
 
 WATCHLISTS, WATCHLIST_ERROR = _load_watchlists()
 _reload_lock = threading.Lock()
-_last_reload_attempt = 0.0
+_last_reload_attempt: float | None = None
 
 
 def _ensure_watchlists() -> dict:
@@ -101,7 +101,11 @@ def _ensure_watchlists() -> dict:
 
     now = time.monotonic()
     with _reload_lock:
-        if not WATCHLISTS and now - _last_reload_attempt >= _RELOAD_INTERVAL_SECONDS:
+        first_attempt = _last_reload_attempt is None
+        if not WATCHLISTS and (
+            first_attempt
+            or now - _last_reload_attempt >= _RELOAD_INTERVAL_SECONDS
+        ):
             _last_reload_attempt = now
             lists, error = _load_watchlists()
             if lists:

@@ -236,8 +236,27 @@ class EnsembleScorer:
         self.metrics: dict = {}
 
     def train(self, X: List[List[float]], y: List[int]):
-        """Train all ensemble members."""
+        """Train all ensemble members on the training split; report metrics on a held-out split."""
         logger.info(f"[ENSEMBLE] Training ensemble on {len(X)} samples...")
+
+        # Deterministic shuffled holdout split so reported metrics reflect
+        # generalization, not memorization of the training rows.
+        rng = random.Random(42)
+        indices = list(range(len(X)))
+        rng.shuffle(indices)
+        if len(X) >= 10:
+            n_train = int(len(X) * 0.8)
+            train_idx, eval_idx = indices[:n_train], indices[n_train:]
+            evaluation_set = "holdout_20pct"
+        else:
+            # Too few samples for a meaningful holdout; fall back to in-sample
+            # evaluation and label it honestly.
+            train_idx, eval_idx = indices, indices
+            evaluation_set = "insufficient_data_training_set"
+        X_train = [X[i] for i in train_idx]
+        y_train = [y[i] for i in train_idx]
+        X_eval = [X[i] for i in eval_idx]
+        y_eval = [y[i] for i in eval_idx]
 
         # 1. Try XGBoost/sklearn as primary
         try:
@@ -248,34 +267,35 @@ class EnsembleScorer:
                     use_label_encoder=False, eval_metric="logloss",
                     random_state=42
                 )
-                self.primary_model.fit(X, y)
+                self.primary_model.fit(X_train, y_train)
                 logger.info("[ENSEMBLE] Primary model: XGBoost")
             except ImportError:
                 from sklearn.ensemble import GradientBoostingClassifier
                 self.primary_model = GradientBoostingClassifier(
                     n_estimators=200, max_depth=6, random_state=42
                 )
-                self.primary_model.fit(X, y)
+                self.primary_model.fit(X_train, y_train)
                 logger.info("[ENSEMBLE] Primary model: sklearn GBC")
         except ImportError:
             # Fallback: use another statistical classifier as primary
             self.primary_model = StatisticalClassifier("PrimaryStatistical")
-            self.primary_model.train(X, y, epochs=200)
+            self.primary_model.train(X_train, y_train, epochs=200)
             logger.info("[ENSEMBLE] Primary model: Statistical fallback")
 
         # 2. Train forest
-        self.forest.train(X, y)
+        self.forest.train(X_train, y_train)
 
         # 3. Train neural net
-        self.neural.train(X, y, epochs=50)
+        self.neural.train(X_train, y_train, epochs=50)
 
         # 4. Train logistic baseline
-        self.logistic.train(X, y, epochs=150)
+        self.logistic.train(X_train, y_train, epochs=150)
 
         self.is_trained = True
 
-        # Evaluate
-        self.metrics = self._evaluate(X, y)
+        # Evaluate strictly on the held-out split
+        self.metrics = self._evaluate(X_eval, y_eval)
+        self.metrics["evaluation_set"] = evaluation_set
         self._save()
 
         logger.info(f"[ENSEMBLE] Training complete. Metrics: {self.metrics}")
@@ -357,7 +377,7 @@ class EnsembleScorer:
             return "WEAK_FRAUD_SIGNAL"
 
     def _evaluate(self, X: List[List[float]], y: List[int]) -> dict:
-        """Evaluate ensemble performance."""
+        """Evaluate ensemble performance on the provided (held-out) samples."""
         predictions = [1 if self.predict_proba(x) > 0.5 else 0 for x in X[:1000]]  # Sample for speed
         labels = y[:1000]
 

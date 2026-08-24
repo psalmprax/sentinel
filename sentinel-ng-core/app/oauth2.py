@@ -5,8 +5,10 @@ import time
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
-from sqlmodel import SQLModel, Field
+from sqlmodel import SQLModel, Field, Session, select
 from enum import Enum
+
+from .database import engine
 
 
 class OAuthProvider(str, Enum):
@@ -62,10 +64,6 @@ class AuthorizationCode(SQLModel, table=True):
 class OAuth2Service:
     """OAuth2/OIDC provider for bank integrations."""
     
-    def __init__(self):
-        self.db_url = os.getenv("DATABASE_URL", "sqlite:///sentinel.db")
-        self.secret_key = os.getenv("JWT_SECRET", secrets.token_hex(32))
-    
     @staticmethod
     def hash_secret(secret: str) -> str:
         return hashlib.sha256(secret.encode()).hexdigest()
@@ -78,8 +76,6 @@ class OAuth2Service:
         grant_types: List[str] = None,
         tenant_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        from sqlmodel import create_engine, Session
-        engine = create_engine(self.db_url, echo=False)
         
         client_id = secrets.token_urlsafe(16)
         client_secret = secrets.token_urlsafe(32)
@@ -115,8 +111,6 @@ class OAuth2Service:
         user_id: str,
         tenant_id: Optional[str] = None
     ) -> Dict[str, Any]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
         
         with Session(engine) as session:
             client = session.exec(
@@ -163,8 +157,6 @@ class OAuth2Service:
         client_secret: Optional[str] = None,
         redirect_uri: Optional[str] = None
     ) -> Dict[str, Any]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
         
         if not client_id or not client_secret:
             return {"error": "invalid_client"}
@@ -177,7 +169,7 @@ class OAuth2Service:
             if not client or not client.is_active:
                 return {"error": "invalid_client"}
             
-            if self.hash_secret(client_secret) != client.client_secret_hash:
+            if not secrets.compare_digest(self.hash_secret(client_secret), client.client_secret_hash):
                 return {"error": "invalid_client"}
         
         if grant_type == "authorization_code":
@@ -279,8 +271,6 @@ class OAuth2Service:
         return {"error": "unsupported_grant_type"}
     
     def validate_token(self, access_token: str) -> Optional[Dict[str, Any]]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
         
         with Session(engine) as session:
             token = session.exec(
@@ -303,8 +293,6 @@ class OAuth2Service:
             }
     
     def revoke_token(self, token: str) -> bool:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
         
         with Session(engine) as session:
             token_entry = session.exec(

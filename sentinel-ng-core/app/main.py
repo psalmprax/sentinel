@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
+from fastapi import Form
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -23,8 +24,10 @@ from app.models import (
 from .scorers import Scorer
 from .investigator import SentinelInvestigator, SentinelFederation
 from .security import SentinelInsider, SentinelAuth, verify_api_key, get_sentinel_api_key
+from .config import assert_production_startup, ConfigurationError, APP_VERSION
+# Importing oauth2 registers its SQLModel tables so init_db creates them.
+from .oauth2 import oauth2_service
 from .database import init_db, get_session, engine
-from .config import assert_production_startup, ConfigurationError
 from .websockets import notifier
 from .broker import SentinelBroker
 from .admin import router as admin_router
@@ -102,7 +105,7 @@ logger.info(
 )
 app = FastAPI(
     title="SentinelNG Core Engine",
-    version="2.0.1",
+    version=APP_VERSION,
     docs_url=None if os.getenv("ENV", "development").lower() == "production" else "/docs",
     redoc_url=None if os.getenv("ENV", "development").lower() == "production" else "/redoc",
     lifespan=lifespan
@@ -112,7 +115,7 @@ app = FastAPI(
 from app.ip_allowlist import ip_allowlist_middleware
 app.middleware("http")(ip_allowlist_middleware)
 
-print("[BOOT] SentinelNG Core v2.0.1 starting...")
+print(f"[BOOT] SentinelNG Core v{APP_VERSION} starting...")
 
 # Global Exception Handler
 @app.exception_handler(Exception)
@@ -202,7 +205,7 @@ async def readiness_check():
 
 @app.get("/")
 async def root():
-    return {"status": "online", "system": "SentinelNG Core", "version": "2.1.0"}
+    return {"status": "online", "system": "SentinelNG Core", "version": APP_VERSION}
 
 @app.get("/health")
 async def health():
@@ -364,8 +367,42 @@ async def score_transaction(request: Request, txn: Transaction, session: Session
 
 @app.get("/v1/investigate/{txn_id}", response_model=InvestigationReport, dependencies=[Depends(get_api_key)])
 async def investigate_transaction(txn_id: str, score: float = 0, flags: str = "", session: Session = Depends(get_session)):
-    flag_list = flags.split(",") if flags else []
-    narrative = await investigator.generate_narrative(txn_id, score, flag_list)
+    """
+    Generate an investigation narrative for a transaction.
+
+    When the transaction has a stored risk assessment, that assessment is the
+    single source of truth — caller-supplied score/flags parameters are
+    ignored. Only transactions with no stored record at all fall back to the
+    request parameters, and such ad-hoc narratives are returned without being
+    persisted so unverified context never enters the case queue.
+    """
+    assessment = session.exec(
+        select(RiskAssessment).where(RiskAssessment.transaction_id == txn_id)
+    ).first()
+
+    if assessment is not None:
+        # Authoritative path: server-derived values only.
+        effective_score = assessment.risk_score
+        flag_list = [f for f in assessment.flags.split(",") if f]
+    else:
+        if session.get(Transaction, txn_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="TRANSACTION_NOT_SCORED: run POST /v1/score before investigating",
+            )
+        # Ad-hoc narrative for an unknown transaction: respond, but do not
+        # persist caller-supplied context as an investigation record.
+        effective_score = score
+        flag_list = flags.split(",") if flags else []
+        narrative = await investigator.generate_narrative(txn_id, effective_score, flag_list)
+        return InvestigationReport(
+            transaction_id=txn_id,
+            narrative=narrative,
+            liability_assignment="DETERMINED_BY_AI",
+            status="COMPLETED"
+        )
+
+    narrative = await investigator.generate_narrative(txn_id, effective_score, flag_list)
     
     report = InvestigationReport(
         transaction_id=txn_id,
@@ -538,6 +575,53 @@ async def clear_chaos():
     """
     chaos_defender.clear_failures()
     return {"status": "ALL_CLEAR"}
+
+# ============== OAuth2 Client-Credential Surface ==============
+# Issues the bearer tokens accepted by verify_api_key alongside X-Sentinel-Key.
+
+@app.post("/v1/oauth/clients", dependencies=[Depends(get_api_key)], tags=["Auth"])
+async def register_oauth_client(
+    name: str,
+    redirect_uris: List[str] = None,
+    scopes: List[str] = None,
+    grant_types: List[str] = None,
+    tenant_id: str = None,
+):
+    """Register an OAuth2 client for bank integrations (requires an authenticated caller)."""
+    return oauth2_service.create_client(
+        name=name,
+        redirect_uris=redirect_uris or [],
+        scopes=scopes,
+        grant_types=grant_types,
+        tenant_id=tenant_id,
+    )
+
+@app.post("/v1/oauth/token", tags=["Auth"])
+async def issue_oauth_token(
+    grant_type: str = Form(...),
+    client_id: str = Form(...),
+    client_secret: str = Form(...),
+    code: str = Form(None),
+    refresh_token: str = Form(None),
+    redirect_uri: str = Form(None),
+):
+    """
+    OAuth2 token endpoint (application/x-www-form-urlencoded).
+    Supports client_credentials, authorization_code and refresh_token grants.
+    The resulting bearer token authenticates API calls via the
+    Authorization header without any client-supplied trust.
+    """
+    result = oauth2_service.token(
+        grant_type=grant_type,
+        code=code,
+        refresh_token=refresh_token,
+        client_id=client_id,
+        client_secret=client_secret,
+        redirect_uri=redirect_uri,
+    )
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
 
 # ============== NIBSS Integration Endpoints ==============
 

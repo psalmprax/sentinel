@@ -50,10 +50,19 @@ async def get_investigation_cases(session: Session = Depends(get_session)):
     """
     statement = select(InvestigationReport).order_by(InvestigationReport.id.desc()).limit(50)
     reports = session.exec(statement).all()
-    
+
+    # Single batched fetch instead of one session.get per report (N+1).
+    txn_ids = {rep.transaction_id for rep in reports if rep.transaction_id}
+    txns_by_id = {}
+    if txn_ids:
+        txns = session.exec(
+            select(Transaction).where(Transaction.transaction_id.in_(txn_ids))
+        ).all()
+        txns_by_id = {txn.transaction_id: txn for txn in txns}
+
     cases = []
     for rep in reports:
-        txn = session.get(Transaction, rep.transaction_id)
+        txn = txns_by_id.get(rep.transaction_id)
         cases.append({
             "investigation_id": rep.id,
             "transaction_id": rep.transaction_id,

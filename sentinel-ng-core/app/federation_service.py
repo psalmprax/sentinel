@@ -6,6 +6,7 @@ import json
 import logging
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
+from sqlalchemy import or_
 from sqlmodel import Session, select
 from .multi_tenant import Bank, InterBankAlert, FederationNode
 from .broker import SentinelBroker
@@ -261,26 +262,27 @@ class FederationService:
         """
         # Get alerts where:
         # 1. Target is ALL banks
-        # 2. Target includes this bank's code
-        # 3. Or the alert originated from this bank
-        statement = select(InterBankAlert).where(
-            InterBankAlert.status == status
-        ).order_by(InterBankAlert.id.desc()).limit(limit)
-        
-        all_alerts = session.exec(statement).all()
-        
-        # Filter for this bank
-        filtered = []
-        for alert in all_alerts:
-            if alert.originating_bank_id == bank_id:
-                continue  # Skip own alerts
-            
-            if alert.target_banks == "ALL":
-                filtered.append(alert)
-            elif alert.target_banks and bank_code in alert.target_banks:
-                filtered.append(alert)
-        
-        return filtered
+        # 2. Target includes this bank's code (exact JSON-token match)
+        # 3. And the alert did not originate from this bank
+        #
+        # Filtering happens in the database so the limit applies to the rows
+        # this bank can actually see, not to a pre-filter candidate set.
+        statement = (
+            select(InterBankAlert)
+            .where(InterBankAlert.status == status)
+            .where(InterBankAlert.originating_bank_id != bank_id)
+            .where(
+                or_(
+                    InterBankAlert.target_banks == "ALL",
+                    InterBankAlert.target_banks == bank_code,
+                    InterBankAlert.target_banks.contains(f'"{bank_code}"'),
+                )
+            )
+            .order_by(InterBankAlert.id.desc())
+            .limit(limit)
+        )
+
+        return list(session.exec(statement).all())
 
 
 # Singleton instance
