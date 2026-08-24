@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -14,22 +16,32 @@ var nc *nats.Conn
 func InitBroker() {
 	natsURL := os.Getenv("NATS_URL")
 	if natsURL == "" {
+		if isProduction() {
+			log.Fatal("NATS_URL must be set in production")
+		}
 		natsURL = nats.DefaultURL
 	}
 
 	var err error
-	nc, err = nats.Connect(natsURL)
+	options := []nats.Option{}
+	if strings.HasPrefix(natsURL, "tls://") {
+		natsURL = "nats://" + strings.TrimPrefix(natsURL, "tls://")
+		options = append(options, nats.Secure())
+	}
+	nc, err = nats.Connect(natsURL, options...)
 	if err != nil {
+		if isProduction() {
+			log.Fatalf("Failed to connect to NATS in production at %s: %v", natsURL, err)
+		}
 		log.Printf("Warning: Failed to connect to NATS at %s: %v", natsURL, err)
 		return
 	}
 	log.Printf("Connected to NATS at %s", natsURL)
 }
 
-func PublishEvent(subject string, payload interface{}) {
+func PublishEvent(subject string, payload interface{}) error {
 	if nc == nil || !nc.IsConnected() {
-		log.Println("Cannot publish event: NATS is not connected")
-		return
+		return fmt.Errorf("NATS is not connected")
 	}
 
 	// Enrich data with production metadata matching Python
@@ -44,16 +56,15 @@ func PublishEvent(subject string, payload interface{}) {
 
 	data, err := json.Marshal(enrichedData)
 	if err != nil {
-		log.Printf("Failed to marshal event data: %v", err)
-		return
+		return fmt.Errorf("failed to marshal event data: %w", err)
 	}
 
 	err = nc.Publish(subject, data)
 	if err != nil {
-		log.Printf("Failed to publish event to %s: %v", subject, err)
-	} else {
-		log.Printf("Published event to %s", subject)
+		return fmt.Errorf("failed to publish event to %s: %w", subject, err)
 	}
+	log.Printf("Published event to %s", subject)
+	return nil
 }
 
 func CloseBroker() {

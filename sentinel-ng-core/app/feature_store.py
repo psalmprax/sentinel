@@ -12,7 +12,7 @@ Core Capabilities:
 import time
 import logging
 from typing import Dict, List, Optional, Any, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 
 logger = logging.getLogger("sentinel.ml.featurestore")
@@ -31,7 +31,7 @@ class FeatureDefinition:
         self.entity_type = entity_type
         self.description = description
         self.version = version
-        self.created_at = datetime.utcnow().isoformat()
+        self.created_at = datetime.now(timezone.utc).isoformat()
         self.ttl_seconds = ttl_seconds
         self.source = source
 

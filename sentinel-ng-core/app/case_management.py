@@ -1,6 +1,6 @@
 import os
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlmodel import SQLModel, Field
 from enum import Enum
 
@@ -43,8 +43,8 @@ class FraudCase(SQLModel, table=True):
     resolved_by: Optional[str] = None
     resolved_at: Optional[str] = None
     
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
-    updated_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class CaseComment(SQLModel, table=True):
@@ -54,7 +54,7 @@ class CaseComment(SQLModel, table=True):
     case_id: str
     author: str
     content: str
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class CaseAttachment(SQLModel, table=True):
@@ -65,7 +65,7 @@ class CaseAttachment(SQLModel, table=True):
     filename: str
     file_url: str
     uploaded_by: str
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class CaseManagementService:
@@ -196,7 +196,7 @@ class CaseManagementService:
         resolved_by: Optional[str] = None
     ) -> bool:
         from sqlmodel import create_engine, Session, select
-        from datetime import datetime
+        from datetime import datetime, timezone
         engine = create_engine(self.db_url, echo=False)
         
         with Session(engine) as session:
@@ -216,10 +216,10 @@ class CaseManagementService:
             if resolution:
                 case.resolution = resolution
                 case.resolved_by = resolved_by
-                case.resolved_at = datetime.utcnow().isoformat()
+                case.resolved_at = datetime.now(timezone.utc).isoformat()
                 case.status = CaseStatus.RESOLVED.value
             
-            case.updated_at = datetime.utcnow().isoformat()
+            case.updated_at = datetime.now(timezone.utc).isoformat()
             session.commit()
         
         return True

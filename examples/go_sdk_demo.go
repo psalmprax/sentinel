@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/psalmprax/sentinel-ng-go/sentinel"
@@ -11,7 +12,15 @@ import (
 
 func main() {
 	// Initialize the Sentinel Client
-	client := sentinel.NewClient("sentinel-dev-key", "http://localhost:8010")
+	apiKey := os.Getenv("SENTINEL_API_KEY")
+	if apiKey == "" {
+		log.Fatal("SENTINEL_API_KEY must be set")
+	}
+	baseURL := os.Getenv("SENTINEL_BASE_URL")
+	if baseURL == "" {
+		baseURL = "http://localhost:7400"
+	}
+	client := sentinel.NewClient(apiKey, baseURL)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

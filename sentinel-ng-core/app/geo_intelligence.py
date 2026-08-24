@@ -6,7 +6,7 @@ regional fraud heatmaps, and cross-border transaction analysis.
 import logging
 import math
 from typing import Optional, List, Dict, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from sqlmodel import SQLModel, Field, Session, select
 
 logger = logging.getLogger("sentinel.geo_intelligence")
@@ -68,7 +68,7 @@ class GeoTransaction(SQLModel, table=True):
     state: Optional[str] = None
     country: str = "NG"
 
-    timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 # ════════════════════════════════════════════════════════════════
@@ -155,7 +155,8 @@ class GeoIntelligenceService:
     def resolve_location_to_coords(self, location: str) -> Optional[Tuple[float, float]]:
         """
         Resolves a location string to coordinates.
-        In production: use MaxMind GeoIP2 or Google Maps Geocoding API.
+        Uses the reference table of Nigerian cities; unknown locations
+        resolve to None rather than a fabricated point.
         """
         if not location:
             return None
@@ -164,19 +165,55 @@ class GeoIntelligenceService:
 
     def resolve_ip_to_coords(self, ip_address: str) -> Optional[Tuple[float, float]]:
         """
-        Resolves an IP address to geographic coordinates.
-        Mock implementation - in production: use MaxMind GeoIP2 database.
+        Resolves an IP address to geographic coordinates using the configured
+        MaxMind GeoLite2 database (GEOIP_DB_PATH). Returns None when the
+        database is not configured or the IP is not resolvable — never a
+        guessed location.
         """
         if not ip_address:
             return None
 
-        # Mock: hash IP to deterministically assign a Nigerian city
-        ip_hash = sum(int(octet) for octet in ip_address.split('.') if octet.isdigit())
-        cities = list(NIGERIAN_CITY_COORDS.keys())
-        # Only pick Nigerian cities (first 20)
-        ng_cities = cities[:20]
-        assigned_city = ng_cities[ip_hash % len(ng_cities)]
-        return NIGERIAN_CITY_COORDS[assigned_city]
+        reader = self._get_geoip_reader()
+        if reader is None:
+            logger.warning("[GEO] No GeoIP database configured; cannot resolve IP %s", ip_address)
+            return None
+
+        try:
+            city_record = reader.get(ip_address)
+        except Exception as exc:
+            logger.error("[GEO] GeoIP lookup failed for %s: %s", ip_address, exc)
+            return None
+
+        if not city_record:
+            return None
+        location = city_record.get("location") or {}
+        lat = location.get("latitude")
+        lon = location.get("longitude")
+        if lat is None or lon is None:
+            return None
+        return (float(lat), float(lon))
+
+    def _get_geoip_reader(self):
+        """Lazily load and cache the MaxMind GeoLite2 reader."""
+        import os
+        db_path = os.getenv("GEOIP_DB_PATH", "").strip()
+        if not db_path:
+            return None
+        reader = getattr(self, "_geoip_reader", None)
+        if reader is not None:
+            return reader
+        try:
+            import maxminddb
+            reader = maxminddb.open_database(db_path)
+            self._geoip_reader = reader
+            logger.info("[GEO] Loaded GeoIP database from %s", db_path)
+        except ImportError:
+            logger.error("[GEO] maxminddb package required for GeoIP lookups (pip install maxminddb)")
+            return None
+        except Exception as exc:
+            logger.error("[GEO] Failed to open GeoIP database %s: %s", db_path, exc)
+            return None
+        return reader
 
     # ──────────────────── Impossible Travel Detection ────────────────────
 
@@ -268,7 +305,7 @@ class GeoIntelligenceService:
         profile.last_known_latitude = latitude
         profile.last_known_longitude = longitude
         profile.last_known_city = city
-        profile.last_transaction_time = datetime.utcnow().isoformat()
+        profile.last_transaction_time = datetime.now(timezone.utc).isoformat()
 
         # Detect cross-border
         if country != "NG":
@@ -378,7 +415,7 @@ class GeoIntelligenceService:
 
         current_lat, current_lon = coords
         city = location.lower().strip() if location else "unknown"
-        current_time = datetime.fromisoformat(timestamp) if timestamp else datetime.utcnow()
+        current_time = datetime.fromisoformat(timestamp) if timestamp else datetime.now()
 
         # 2. Store geo transaction
         geo_txn = GeoTransaction(

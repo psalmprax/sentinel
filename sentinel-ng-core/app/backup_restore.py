@@ -1,7 +1,7 @@
 import os
 import subprocess
 import shutil
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Optional
 
 
@@ -19,7 +19,7 @@ class BackupService:
         return ""
     
     def create_backup(self, tenant_id: Optional[str] = None) -> Dict:
-        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         backup_id = f"backup_{timestamp}"
         
         db_path = self._get_db_path()

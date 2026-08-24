@@ -21,6 +21,9 @@ func NewBotShield(r *redis.Client) *BotShield {
 
 // TrackCredentialStuffing monitors global login failure surges across the entire institution.
 func (bs *BotShield) TrackCredentialStuffing(ip string) (bool, error) {
+	if bs == nil || bs.Redis == nil {
+		return false, fmt.Errorf("Redis is unavailable")
+	}
 	// Parse IP to get /24 subnet (institutional block)
 	parsedIP := net.ParseIP(ip)
 	if parsedIP == nil {
@@ -52,6 +55,9 @@ func (bs *BotShield) TrackCredentialStuffing(ip string) (bool, error) {
 
 // IsBlocked checks if a subnet is currently blacklisted.
 func (bs *BotShield) IsBlocked(ip string) bool {
+	if bs == nil || bs.Redis == nil {
+		return false
+	}
 	parsedIP := net.ParseIP(ip)
 	if parsedIP == nil {
 		return false

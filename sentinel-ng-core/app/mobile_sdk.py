@@ -11,12 +11,19 @@ Provides:
 """
 import hashlib
 import hmac
+import os
 import time
 import logging
 from typing import Optional, Dict, List
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+
+import httpx
 
 logger = logging.getLogger("sentinel.mobile")
+
+PUSH_PROVIDER_URL = os.getenv("PUSH_PROVIDER_URL", "").strip().rstrip("/")
+PUSH_PROVIDER_API_KEY = os.getenv("PUSH_PROVIDER_API_KEY", "")
+PUSH_PROVIDER_TIMEOUT = float(os.getenv("PUSH_PROVIDER_TIMEOUT_SECONDS", "3"))
 
 
 class MobileSession:
@@ -121,7 +128,7 @@ class MobileSDKService:
             "app_version": app_version,
             "os_type": os_type,
             "os_version": os_version,
-            "registered_at": datetime.utcnow().isoformat(),
+            "registered_at": datetime.now(timezone.utc).isoformat(),
         }
 
         if push_token:
@@ -160,7 +167,7 @@ class MobileSDKService:
 
         return {
             "session_id": session_id,
-            "expires_at": datetime.utcnow() + timedelta(hours=self.SESSION_TTL_HOURS),
+            "expires_at": datetime.now(timezone.utc) + timedelta(hours=self.SESSION_TTL_HOURS),
             "biometric_verified": biometric_verified,
         }
 
@@ -211,16 +218,20 @@ class MobileSDKService:
     def send_push_alert(self, account_id: str, alert_type: str,
                          message: str, transaction_id: str = "") -> dict:
         """
-        Queue a push notification for a mobile device.
-        In production: integrate with FCM (Android) / APNS (iOS).
+        Deliver a push notification for a mobile device via the configured
+        FCM/APNS-compatible provider. Fails closed: without a registered push
+        token or a configured provider the result reports sent=False with an
+        explicit reason — never a fabricated delivery confirmation.
         """
         push_token = self.push_tokens.get(account_id)
 
         if not push_token:
-            return {"sent": False, "reason": "No push token registered"}
+            return {"sent": False, "reason": "NO_PUSH_TOKEN_REGISTERED"}
 
-        # In production this would call FCM/APNS
-        notification = {
+        if not PUSH_PROVIDER_URL or not PUSH_PROVIDER_API_KEY:
+            return {"sent": False, "reason": "PUSH_PROVIDER_NOT_CONFIGURED"}
+
+        payload = {
             "to": push_token,
             "notification": {
                 "title": f"SentinelNG: {alert_type}",
@@ -229,14 +240,32 @@ class MobileSDKService:
             "data": {
                 "alert_type": alert_type,
                 "transaction_id": transaction_id,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
             },
         }
+
+        try:
+            with httpx.Client(timeout=PUSH_PROVIDER_TIMEOUT) as client:
+                response = client.post(
+                    f"{PUSH_PROVIDER_URL}/send",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {PUSH_PROVIDER_API_KEY}"},
+                )
+        except Exception as exc:
+            logger.error("[MOBILE] Push provider unreachable for %s: %s", account_id, exc)
+            return {"sent": False, "reason": "PUSH_PROVIDER_UNREACHABLE"}
+
+        if response.status_code not in (200, 201):
+            logger.warning(
+                "[MOBILE] Push provider rejected notification for %s: HTTP %s",
+                account_id, response.status_code,
+            )
+            return {"sent": False, "reason": f"PUSH_PROVIDER_ERROR_{response.status_code}"}
 
         self.stats["push_sent"] += 1
         logger.info(f"[MOBILE] Push sent to {account_id}: {alert_type}")
 
-        return {"sent": True, "notification": notification}
+        return {"sent": True, "provider_message_id": response.json().get("message_id")}
 
     def get_stats(self) -> dict:
         active_sessions = sum(1 for s in self.sessions.values() if s.is_active)

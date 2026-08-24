@@ -193,7 +193,7 @@ function addTerminalLine(text, type = 'system-msg') {
     terminal.scrollTop = terminal.scrollHeight;
 }
 
-const API_KEY = 'sentinel-dev-key'; // Default development key, should be injected in production
+const API_KEY = window.SENTINEL_API_KEY || '';
 
 async function simulateTransaction() {
     simulateBtn.disabled = true;

@@ -25,9 +25,16 @@ def test_llm_factory_anthropic():
             assert llm is not None
             mock_anthropic.assert_called()
 
-def test_llm_factory_mock_fallback():
+def test_llm_factory_rejects_invalid_provider_outside_test_mode():
     clear_llm_cache()
-    with patch.dict(os.environ, {"SENTINEL_LLM_PROVIDER": "invalid"}):
+    with patch.dict(os.environ, {"ENV": "production", "SENTINEL_LLM_PROVIDER": "invalid"}):
+        with pytest.raises((ValueError, RuntimeError), match="provider"):
+            get_llm()
+
+
+def test_llm_factory_explicit_test_provider():
+    clear_llm_cache()
+    with patch.dict(os.environ, {"ENV": "test", "SENTINEL_LLM_PROVIDER": "test"}):
         llm = get_llm()
         assert "Mock" in str(type(llm))
         assert "Mock" in llm.invoke("hello").content

@@ -3,23 +3,23 @@ kind: Ingress
 metadata:
   name: sentinel-ingress
   annotations:
-    nginx.ingress.kubernetes.io/rewrite-target: /
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
 spec:
+  ingressClassName: nginx
+  tls:
+  - hosts:
+    - sentinel.example.com
+    secretName: sentinel-tls
   rules:
-  - host: sentinel.local
+  - host: sentinel.example.com
     http:
       paths:
-      - path: /api
-        pathType: Prefix
-        backend:
-          service:
-            name: backend-service
-            port:
-              number: 8000
       - path: /
         pathType: Prefix
         backend:
           service:
-            name: frontend-service
+            name: gateway-service
             port:
               number: 80

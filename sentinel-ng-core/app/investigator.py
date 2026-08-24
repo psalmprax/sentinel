@@ -16,7 +16,9 @@ class SentinelInvestigator:
         LLM-driven narrative generation for investigations using Google Gemini.
         """
         if not self.client:
-            return f"Case {txn_id}: No significant anomalies detected. Transaction fits historical baseline. (Mock - API Key missing)"
+            if os.getenv("ENV", "development").lower() == "production":
+                return f"Case {txn_id}: Investigation unavailable because the LLM provider is not configured. Manual review required."
+            return f"Case {txn_id}: Development narrative unavailable because GEMINI_API_KEY is not configured."
 
         if risk_score < 30:
             return f"Case {txn_id}: No significant anomalies detected. Transaction fits historical baseline."
@@ -51,18 +53,20 @@ class SentinelFederation:
         self.peer_nodes = ["ZENITH_NODE", "GTB_NODE", "KUDI_NODE", "OPAY_NODE"]
 
     def query_mesh(self, receiver_id: str) -> Dict:
-        """
-        Mock federated query to cross-institution data mesh.
-        """
-        # Simulated responses from other banks
-        mule_hits = 0
-        if receiver_id == "ACC999":
-            mule_hits = 4 # High hit rate across banks
-            
+        """Query configured federation intelligence without inventing peer responses."""
+        if os.getenv("ENV", "development").lower() == "production":
+            return {
+                "mule_cluster_hits": 0,
+                "peer_nodes_queried": 0,
+                "threat_level": "UNKNOWN",
+                "status": "FEDERATION_NOT_CONFIGURED",
+            }
+        mule_hits = 4 if receiver_id == "ACC999" else 0
         return {
             "mule_cluster_hits": mule_hits,
             "peer_nodes_queried": len(self.peer_nodes),
-            "threat_level": "CRITICAL" if mule_hits > 2 else "LOW"
+            "threat_level": "CRITICAL" if mule_hits > 2 else "LOW",
+            "status": "DEVELOPMENT_FIXTURE",
         }
 
 class SovereignInvestigator:

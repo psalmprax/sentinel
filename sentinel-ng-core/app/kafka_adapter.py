@@ -53,11 +53,15 @@ class KafkaStreamingAdapter:
             await self.producer.start()
             self.is_connected = True
             logger.info(f"[KAFKA] Producer connected to {self.bootstrap_servers}")
-        except ImportError:
-            logger.warning("[KAFKA] aiokafka not installed. Kafka streaming disabled.")
+        except ImportError as exc:
+            logger.error("[KAFKA] aiokafka is not installed")
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError("Kafka provider is not configured") from exc
             self._setup_mock_producer()
         except Exception as e:
             logger.error(f"[KAFKA] Producer connection failed: {e}")
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError("Kafka producer connection failed") from e
             self._setup_mock_producer()
 
     async def connect_consumer(self, topics: list, group_id: str = "sentinel-workers"):
@@ -89,45 +93,41 @@ class KafkaStreamingAdapter:
                 pass
 
         self.producer = MockProducer()
-        self.is_connected = True  # Mark as "connected" so code doesn't break
-        logger.info("[KAFKA] Using mock producer (development mode)")
+        self.is_connected = False
+        logger.info("[KAFKA] Using development-only mock producer")
 
     async def publish_transaction(self, transaction_id: str, data: dict):
         """Publish raw transaction to the durable stream for ML training."""
-        if self.producer:
-            data["_kafka_timestamp"] = time.time()
-            await self.producer.send(
-                self.TOPIC_TRANSACTIONS,
-                value=data,
-                key=transaction_id
-            )
+        if not self.producer or not self.is_connected:
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError("Kafka producer is unavailable")
+            return
+        data["_kafka_timestamp"] = time.time()
+        await self.producer.send(self.TOPIC_TRANSACTIONS, value=data, key=transaction_id)
 
     async def publish_risk_alert(self, transaction_id: str, risk_data: dict):
         """Publish scored risk alert for downstream processing."""
-        if self.producer:
-            await self.producer.send(
-                self.TOPIC_RISK_ALERTS,
-                value=risk_data,
-                key=transaction_id
-            )
+        if not self.producer or not self.is_connected:
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError("Kafka producer is unavailable")
+            return
+        await self.producer.send(self.TOPIC_RISK_ALERTS, value=risk_data, key=transaction_id)
 
     async def publish_investigation(self, investigation_id: str, report: dict):
         """Publish completed investigation for audit trail."""
-        if self.producer:
-            await self.producer.send(
-                self.TOPIC_INVESTIGATIONS,
-                value=report,
-                key=investigation_id
-            )
+        if not self.producer or not self.is_connected:
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError("Kafka producer is unavailable")
+            return
+        await self.producer.send(self.TOPIC_INVESTIGATIONS, value=report, key=investigation_id)
 
     async def publish_federation_event(self, bank_code: str, event: dict):
         """Publish inter-bank federation event."""
-        if self.producer:
-            await self.producer.send(
-                self.TOPIC_FEDERATION,
-                value=event,
-                key=bank_code
-            )
+        if not self.producer or not self.is_connected:
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError("Kafka producer is unavailable")
+            return
+        await self.producer.send(self.TOPIC_FEDERATION, value=event, key=bank_code)
 
     async def consume_stream(self, callback: Callable):
         """Process events from Kafka in a continuous loop."""

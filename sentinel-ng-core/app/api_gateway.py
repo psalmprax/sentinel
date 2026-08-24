@@ -1,7 +1,9 @@
 """
-SentinelNG API Gateway
-Unified request routing with JWT authentication, rate limiting,
-request/response transformation, and sub-20ms edge caching.
+SentinelNG API Gateway Policy Module
+JWT authentication, per-bank sliding-window rate limiting, and request
+tracing. Traffic routing itself is handled by the nginx edge gateway
+(gateway/nginx.conf.template); this module never fabricates backend
+responses.
 """
 import os
 import time
@@ -9,8 +11,9 @@ import hashlib
 import hmac
 import json
 import logging
-from typing import Optional, Dict
-from datetime import datetime, timedelta
+import secrets
+from typing import Optional, Dict, List, Tuple
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from enum import Enum
 
@@ -45,13 +48,15 @@ class JWTManager:
     """
 
     def __init__(self):
-        self.secret = os.getenv("JWT_SECRET", "sentinel-ng-jwt-secret-change-in-production")
+        self.secret = os.getenv("JWT_SECRET", "")
+        if os.getenv("ENV", "development").lower() == "production" and len(self.secret) < 32:
+            raise ValueError("JWT_SECRET must be configured with at least 32 characters")
         self.token_ttl_hours = int(os.getenv("JWT_TTL_HOURS", "24"))
 
     def create_token(self, bank_id: int, bank_code: str, role: str = "analyst",
                      tier: str = "STANDARD") -> str:
         """Creates a JWT token for API access."""
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         payload = {
             "sub": str(bank_id),
             "bank_code": bank_code,
@@ -103,7 +108,7 @@ class JWTManager:
             payload = json.loads(base64.urlsafe_b64decode(payload_b64))
 
             # Check expiration
-            if payload.get("exp", 0) < int(datetime.utcnow().timestamp()):
+            if payload.get("exp", 0) < int(datetime.now(timezone.utc).timestamp()):
                 logger.warning("[JWT] Token expired")
                 return None
 
@@ -173,42 +178,72 @@ class EdgeCache:
 class SlidingWindowRateLimiter:
     """
     Sliding window rate limiter per bank/API key.
-    More accurate than fixed windows.
+
+    Uses the shared cache (Redis in production, in-memory fallback in dev) so
+    limits hold across pods; falls back to per-process windows only when the
+    shared cache is unavailable.
     """
 
+    WINDOW_SECONDS = 60
+
     def __init__(self):
-        self.windows: Dict[str, List[float]] = {}  # key → [timestamps]
+        self._local_windows: Dict[str, List[float]] = {}
+        self.uses_shared_store = False
+
+    def _shared_get(self, client_id: str) -> Optional[List[float]]:
+        try:
+            from .redis_cache import cache
+            if not cache.use_redis:
+                return None
+            data = cache.get_json(f"ratelimit:{client_id}")
+            self.uses_shared_store = True
+            return data if isinstance(data, list) else []
+        except Exception:
+            return None
+
+    def _shared_set(self, client_id: str, timestamps: List[float]):
+        try:
+            from .redis_cache import cache
+            if cache.use_redis:
+                cache.set_json(
+                    f"ratelimit:{client_id}", timestamps,
+                    ttl=self.WINDOW_SECONDS * 2,
+                )
+        except Exception:
+            pass
 
     def is_allowed(self, client_id: str, tier: RateLimitTier = RateLimitTier.STANDARD) -> bool:
         """Check if the request is within rate limits."""
         limit = RATE_LIMITS[tier]
         now = time.time()
-        window_start = now - 60  # 1-minute window
+        window_start = now - self.WINDOW_SECONDS
 
-        if client_id not in self.windows:
-            self.windows[client_id] = []
+        timestamps = self._shared_get(client_id)
+        if timestamps is None:
+            timestamps = self._local_windows.setdefault(client_id, [])
 
-        # Remove old timestamps
-        self.windows[client_id] = [
-            ts for ts in self.windows[client_id] if ts > window_start
-        ]
-
-        if len(self.windows[client_id]) >= limit:
+        recent = [ts for ts in timestamps if ts > window_start]
+        if len(recent) >= limit:
+            self._shared_set(client_id, recent)
             return False
 
-        self.windows[client_id].append(now)
+        recent.append(now)
+        self._shared_set(client_id, recent)
+        if client_id in self._local_windows:
+            self._local_windows[client_id] = recent
         return True
 
     def get_remaining(self, client_id: str, tier: RateLimitTier = RateLimitTier.STANDARD) -> int:
         """Get remaining requests in the current window."""
         limit = RATE_LIMITS[tier]
         now = time.time()
-        window_start = now - 60
+        window_start = now - self.WINDOW_SECONDS
 
-        if client_id not in self.windows:
-            return limit
+        timestamps = self._shared_get(client_id)
+        if timestamps is None:
+            timestamps = self._local_windows.get(client_id, [])
 
-        current = len([ts for ts in self.windows[client_id] if ts > window_start])
+        current = len([ts for ts in timestamps if ts > window_start])
         return max(limit - current, 0)
 
 
@@ -251,8 +286,8 @@ class APIGateway:
                     "tier": payload.get("tier", "STANDARD"),
                 }
 
-        if api_key:
-            # Validate against API key store
+        expected_api_key = os.getenv("SENTINEL_API_KEY", "")
+        if api_key and expected_api_key and secrets.compare_digest(api_key, expected_api_key):
             key_hash = hashlib.sha256(api_key.encode()).hexdigest()
             return {
                 "authenticated": True,
@@ -280,7 +315,11 @@ class APIGateway:
     def process_request(self, path: str, method: str, api_key: Optional[str] = None,
                         jwt_token: Optional[str] = None, body: Optional[dict] = None) -> dict:
         """
-        Full gateway request processing pipeline.
+        Gateway policy pipeline: authentication and per-bank rate limiting.
+
+        This module does NOT proxy traffic. Actual routing is performed by the
+        nginx edge gateway (gateway/nginx.conf.template); the result returned
+        here is a policy decision only and never a backend response.
         """
         start_time = time.time()
         self.request_count += 1
@@ -306,27 +345,12 @@ class APIGateway:
                 "correlation_id": correlation_id,
             }
 
-        # 3. Check cache (for GET requests)
-        if method == "GET":
-            cache_key = f"{client_id}:{path}"
-            cached = self.cache.get(cache_key)
-            if cached:
-                latency = (time.time() - start_time) * 1000
-                return {
-                    "status": 200,
-                    "data": cached,
-                    "cached": True,
-                    "latency_ms": round(latency, 2),
-                    "correlation_id": correlation_id,
-                }
-
-        # 4. Route to backend (in production: use nginx/envoy for actual routing)
         latency = (time.time() - start_time) * 1000
         self.total_latency_ms += latency
 
         return {
             "status": 200,
-            "routed_to": path,
+            "policy_decision": "ACCEPTED",
             "method": method,
             "auth_method": auth.get("method"),
             "rate_limit_remaining": rate_check["remaining"],
@@ -343,7 +367,7 @@ class APIGateway:
             "error_rate": round(self.error_count / max(self.request_count, 1), 4),
             "avg_latency_ms": round(avg_latency, 2),
             "cache_stats": self.cache.get_stats(),
-            "uptime_since": datetime.utcnow().isoformat(),
+            "uptime_since": datetime.now(timezone.utc).isoformat(),
         }
 
 

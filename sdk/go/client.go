@@ -29,6 +29,15 @@ type Transaction struct {
 	USSDIMSI          string  `json:"ussd_imsi,omitempty"`
 	USSDLAC           string  `json:"ussd_lac,omitempty"`
 	VoiceSampleHash   string  `json:"voice_sample_hash,omitempty"`
+	CryptoAsset       string  `json:"crypto_asset,omitempty"`
+	VASPName          string  `json:"vasp_name,omitempty"`
+	VASPJurisdiction  string  `json:"vasp_jurisdiction,omitempty"`
+	MCC               string  `json:"mcc,omitempty"`
+	TerminalTenureDays *int   `json:"terminal_tenure_days,omitempty"`
+	VideoFacialJitter  *float64 `json:"video_facial_jitter,omitempty"`
+	VideoTextureEntropy *float64 `json:"video_texture_entropy,omitempty"`
+	VideoBlinkRateBPM   *float64 `json:"video_blink_rate_bpm,omitempty"`
+	VideoAudioSyncDiffMs *float64 `json:"video_audio_sync_diff_ms,omitempty"`
 }
 
 // RiskAssessment represents the scoring response from SentinelNG.

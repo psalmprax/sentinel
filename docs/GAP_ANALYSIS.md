@@ -4,8 +4,8 @@ This document provides a revised evaluation of the SentinelNG ecosystem followin
 
 ---
 
-## 1. Executive Summary
-SentinelNG now covers **92%** of critical fraud scenarios. The recent integration of NIBSS adapters and the Identity Scoring engine has effectively neutralized the "Onboarding Gap" and "Regulatory Reporting Lag".
+## 1. Executive SummarySentinelNG has a broad staging implementation, but coverage claims are provider- and data-dependent and must not be treated as production certification.
+ The recent integration of NIBSS adapters and the Identity Scoring engine has effectively neutralized the "Onboarding Gap" and "Regulatory Reporting Lag".
 
 The remaining **8%** represents highly sophisticated, emerging fraud vectors that require hardware-level partnerships or years of historical data.
 
@@ -15,13 +15,13 @@ The remaining **8%** represents highly sophisticated, emerging fraud vectors tha
 
 | Use Case | Status | Implementation Mechanism |
 | :--- | :---: | :--- |
-| **Identity / Onboarding Fraud** | ✅ | **[NEW]** `identity_scorer.py` + NIBSS BVN Watchlist vetting. |
-| **Merchant / Acquirer Risk** | ✅ | **[NEW]** Go-layer `MerchantProfile` velocity & spike detection. |
-| **Regulatory "Kill-Switch"** | ✅ | **[NEW]** Automated NIBSS reporting for critical-risk transactions. |
-| **Mule Identification** | ✅ | Federated inter-bank query fabric (Mesh). |
-| **Insider Threat (Staff)**| ✅ | Behavioral scoring for internal DB/App access. |
-| **Device Compromise** | ✅ | Hardware IMEI/Fingerprint binding at the Go-Edge. |
-| **Social Engineering** | ✅ | NLP narrative analysis (GenAI) + Scorer metadata review. |
+| **Identity / Onboarding Fraud** | ⚠️ Provider-dependent | `identity_scorer.py`; NIBSS verification requires configured live credentials. |
+| **Merchant / Acquirer Risk** | ⚠️ Staging | Go-layer `MerchantProfile` velocity and spike detection requires partner validation. |
+| **Regulatory "Kill-Switch"** | ⚠️ Provider-dependent | Reporting fails closed until a live NIBSS endpoint is configured and accepted. |
+| **Mule Identification** | ⚠️ Staging | Federation query fabric is present; partner connectivity and acceptance evidence are required. |
+| **Insider Threat (Staff)**| ⚠️ Staging | Deterministic rules require configured staff baseline and observed access data. |
+| **Device Compromise** | ⚠️ Staging | Hardware binding rules require device-provider and partner acceptance tests. |
+| **Social Engineering** | ⚠️ Provider-dependent | Narrative analysis requires a configured, tested LLM provider. |
 
 ---
 

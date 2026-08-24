@@ -3,9 +3,9 @@ Voice Biometrics & Vishing Defender
 Specialized module for detecting voice deepfakes and speaker inconsistencies.
 """
 import logging
-import hashlib
-import random
 from typing import Dict, Any, Optional
+
+from sqlmodel import Session
 
 logger = logging.getLogger("sentinel.voice_biometrics")
 
@@ -47,15 +47,18 @@ class VoiceScorer:
             risk_score += 20
             flags.append("SYNTHETIC_SILENCE_DETECTED")
 
-        # 3. Speaker Verification (Mock)
-        # Compare against hash of stored voiceprint
+        # 3. Speaker Verification (requires prior enrollment)
+        # Compare against the enrolled voiceprint hash; when the account has
+        # no active enrollment the check cannot run and is reported as such.
         stored_voiceprint_hash = self._get_stored_voiceprint(account_id)
         current_voiceprint = audio_metadata.get("voiceprint_hash")
-        
+
         if current_voiceprint and stored_voiceprint_hash:
             if current_voiceprint != stored_voiceprint_hash:
                 risk_score += 60
                 flags.append("SPEAKER_IDENTITY_MISMATCH")
+        elif current_voiceprint and stored_voiceprint_hash is None:
+            flags.append("VOICE_SPEAKER_CHECK_UNAVAILABLE")
         
         # 4. Stress Analysis (Vishing/Coercion)
         pitch_variance = audio_metadata.get("pitch_variance", 1.0)
@@ -72,7 +75,56 @@ class VoiceScorer:
         }
 
     def _get_stored_voiceprint(self, account_id: str) -> Optional[str]:
-        # Mock retrieval of the 16-char voiceprint hash
-        return hashlib.md5(f"voice:{account_id}".encode()).hexdigest()[:16]
+        """
+        Fetch the active enrolled voiceprint hash for this account from the
+        database. Returns None when the account has never enrolled — callers
+        treat that as "check cannot run", never as a match or a mismatch.
+        """
+        if not account_id:
+            return None
+        try:
+            from sqlmodel import select
+            from .database import engine
+            from .models import VoiceEnrollment
+            with Session(engine) as session:
+                statement = (
+                    select(VoiceEnrollment)
+                    .where(VoiceEnrollment.account_id == account_id)
+                    .where(VoiceEnrollment.active == True)  # noqa: E712
+                    .order_by(VoiceEnrollment.id.desc())
+                )
+                enrollment = session.exec(statement).first()
+                return enrollment.voiceprint_hash if enrollment else None
+        except Exception as exc:
+            logger.error("[VOICE] Enrollment lookup failed for %s: %s", account_id, exc)
+            return None
+
+    def enroll_voiceprint(self, account_id: str, voiceprint_hash: str) -> bool:
+        """Store (or replace) the active voiceprint hash for an account."""
+        try:
+            from datetime import datetime, timezone
+            from sqlmodel import select
+            from .database import engine
+            from .models import VoiceEnrollment
+            with Session(engine) as session:
+                # Deactivate prior enrollments so exactly one is active.
+                existing = session.exec(
+                    select(VoiceEnrollment).where(VoiceEnrollment.account_id == account_id)
+                ).all()
+                for record in existing:
+                    record.active = False
+                    session.add(record)
+                session.add(VoiceEnrollment(
+                    account_id=account_id,
+                    voiceprint_hash=voiceprint_hash,
+                    enrolled_at=datetime.now(timezone.utc).isoformat(),
+                    active=True,
+                ))
+                session.commit()
+            logger.info("[VOICE] Voiceprint enrolled for account %s", account_id)
+            return True
+        except Exception as exc:
+            logger.error("[VOICE] Enrollment failed for %s: %s", account_id, exc)
+            return False
 
 voice_scorer = VoiceScorer()

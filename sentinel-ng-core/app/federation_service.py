@@ -5,7 +5,7 @@ Handles communication between banks in the SentinelNG federation.
 import json
 import logging
 from typing import List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from sqlmodel import Session, select
 from .multi_tenant import Bank, InterBankAlert, FederationNode
 from .broker import SentinelBroker
@@ -108,35 +108,86 @@ class FederationService:
         except Exception:
             pass
 
-        # Find all active federation nodes
-        statement = select(FederationNode).where(
-            FederationNode.is_active == True,
-            FederationNode.bank_id != bank_id
+        # Find all active federation nodes with their bank codes.
+        # FederationNode carries only bank_id; the routing code lives on Bank,
+        # so join — a node without a resolvable bank_code cannot be queried.
+        from .multi_tenant import FederationNode as _FederationNode, Bank as _Bank
+        statement = (
+            select(_FederationNode, _Bank)
+            .join(_Bank, _FederationNode.bank_id == _Bank.id)
+            .where(
+                _FederationNode.is_active == True,  # noqa: E712
+                _FederationNode.bank_id != bank_id,
+                _Bank.bank_code != None,  # noqa: E711
+            )
         )
-        nodes = session.exec(statement).all()
-        
-        # Publish query to federation
-        if self.broker and self.broker.is_connected():
-            query_payload = {
-                "query_type": "ACCOUNT_LOOKUP",
-                "account_id": account_id,
-                "requesting_bank": requesting_bank_code,
-                "timestamp": datetime.utcnow().isoformat()
-            }
-            await self.broker.publish_event(self.QUERY_SUBJECT, query_payload)
-        
-        # For now, return mock results (in production, wait for responses)
-        result = {
+        rows = session.exec(statement).all()
+        nodes = [(node, bank.bank_code) for node, bank in rows if getattr(bank, "bank_code", None)]
+
+        base_result = {
             "account_id": account_id,
             "queried_by": requesting_bank_code,
             "banks_queried": len(nodes),
-            "mule_cluster_hits": 0,  # Would come from real responses
-            "known_alerts": [],  # Would aggregate from other banks
-            "status": "QUERY_PUBLISHED",
-            "cached": False
+            "banks_responded": 0,
+            "mule_cluster_hits": 0,
+            "known_alerts": [],
+            "cached": False,
         }
 
-        # ── Cache the result (5 min TTL) ──
+        # Request-reply against each federation node. No broker, or no peer
+        # answering within the timeout, is surfaced as an explicit
+        # unavailable/no-response state instead of fabricated empty results.
+        if not (self.broker and self.broker.is_connected()):
+            return {
+                **base_result,
+                "status": "FEDERATION_UNAVAILABLE",
+                "error": "Federation message broker is not connected",
+            }
+
+        query_payload = {
+            "query_type": "ACCOUNT_LOOKUP",
+            "account_id": account_id,
+            "requesting_bank": requesting_bank_code,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+        timeout_seconds = float(__import__("os").getenv("FEDERATION_QUERY_TIMEOUT_SECONDS", "3"))
+        mule_cluster_hits = 0
+        known_alerts = []
+        responded = 0
+
+        for _node, node_bank_code in nodes:
+            try:
+                reply = await self.broker.request(
+                    f"{self.QUERY_SUBJECT}.{node_bank_code}",
+                    query_payload,
+                    timeout_seconds=timeout_seconds,
+                )
+            except TimeoutError:
+                logger.warning("[FEDERATION] Node %s did not answer account lookup", node_bank_code)
+                continue
+            if not isinstance(reply, dict):
+                continue
+            responded += 1
+            mule_cluster_hits += int(reply.get("mule_cluster_hits", 0) or 0)
+            known_alerts.extend(reply.get("known_alerts", []) or [])
+
+        if responded == 0:
+            return {
+                **base_result,
+                "status": "NO_FEDERATION_RESPONSES",
+                "error": f"No federation node answered within {timeout_seconds}s",
+            }
+
+        result = {
+            **base_result,
+            "banks_responded": responded,
+            "mule_cluster_hits": mule_cluster_hits,
+            "known_alerts": known_alerts,
+            "status": "COMPLETED",
+        }
+
+        # ── Cache only verified aggregate results (5 min TTL) ──
         try:
             from .redis_cache import cache
             cache.cache_federation_query(account_id, result)
@@ -163,7 +214,7 @@ class FederationService:
         ref_bank = session.get(Bank, referring_bank_id)
         recv_bank = session.get(Bank, receiving_bank_id)
         
-        case_ref = f"REF-{datetime.utcnow().strftime('%Y%m%d')}-{ref_bank.bank_code.upper()}-{recv_bank.bank_code.upper()}"
+        case_ref = f"REF-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{ref_bank.bank_code.upper()}-{recv_bank.bank_code.upper()}"
         
         case = InterBankCaseReferral(
             case_reference=case_ref,

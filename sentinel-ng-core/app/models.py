@@ -49,7 +49,26 @@ class Transaction(SQLModel, table=True):
     ussd_imsi: Optional[str] = None
     ussd_lac: Optional[str] = None
     voice_sample_hash: Optional[str] = None
+    # Channel signal payloads (populated by clients that can supply them;
+    # scorers skip the corresponding checks when absent instead of guessing)
+    crypto_asset: Optional[str] = None          # BTC, ETH, XMR ...
+    vasp_name: Optional[str] = None             # exchange/wallet provider
+    vasp_jurisdiction: Optional[str] = None     # ISO country of VASP HQ
+    mcc: Optional[str] = None                   # merchant category code (POS)
+    terminal_tenure_days: Optional[int] = None  # days since terminal registration
+    video_facial_jitter: Optional[float] = None     # MOBILE_ONBOARDING signals
+    video_texture_entropy: Optional[float] = None
+    video_blink_rate_bpm: Optional[float] = None
+    video_audio_sync_diff_ms: Optional[float] = None
     timestamp: str
+
+class VoiceEnrollment(SQLModel, table=True):
+    """Enrolled voiceprint hash per account — prerequisite for speaker verification."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: str = Field(index=True)
+    voiceprint_hash: str
+    enrolled_at: str
+    active: bool = True
 
 class RiskAssessment(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)

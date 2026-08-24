@@ -6,12 +6,12 @@ from fastapi.testclient import TestClient
 
 os.environ["DATABASE_URL"] = "sqlite:///test.db"
 os.environ["REDIS_URL"] = "redis://localhost:6379/0"
-os.environ["SENTINEL_API_KEY"] = "2348000000101"
+os.environ["SENTINEL_API_KEY"] = "test-only-api-key"
 
 from app.main import app
 
 client = TestClient(app)
-API_KEY = "2348000000101"
+API_KEY = "test-only-api-key"
 HEADERS = {"X-Sentinel-Key": API_KEY}
 
 

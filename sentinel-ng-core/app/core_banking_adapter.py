@@ -1,26 +1,39 @@
-import logging
+"""Core-ledger adapter; no local success simulation is allowed in production."""
 
-logger = logging.getLogger("sentinel.core_banking")
+from __future__ import annotations
+
+import os
+
+import httpx
+
 
 class CoreBankingAdapter:
     def __init__(self):
-        # Mocking connection to Finacle, Temenos, Flexcube, etc.
-        self.connected = True
+        self.enabled = os.getenv("CORE_BANKING_ENABLED", "false").lower() == "true"
+        self.url = os.getenv("CORE_BANKING_URL", "").strip().rstrip("/")
+        self.api_key = os.getenv("CORE_BANKING_API_KEY", "").strip()
 
     async def reverse_transaction(self, transaction_id: str, reason: str) -> dict:
-        """
-        Simulates a call to the actual banking ledger to reverse a settled transaction.
-        """
-        logger.info(f"[CORE BANKING] Reversing Transaction {transaction_id}... Reason: {reason}")
-        
-        # In production:
-        # payload = {"txn_id": transaction_id, "action": "REVERSE", "memo": reason}
-        # response = await self.http_client.post("https://internal.core-ledger.bank/v1/clawback", json=payload)
-        
-        return {
-            "status": "success",
-            "core_reference_id": f"REV-{transaction_id[-6:]}",
-            "message": "Funds successfully reversed and credited back to victim account."
-        }
+        production = os.getenv("ENV", "development").lower() == "production"
+        if not self.enabled or not self.url or not self.api_key:
+            if production:
+                raise RuntimeError("Core banking reversal provider is not configured")
+            return {"status": "NOT_CONFIGURED", "transaction_id": transaction_id}
+
+        try:
+            async with httpx.AsyncClient(timeout=float(os.getenv("CORE_BANKING_TIMEOUT_SECONDS", "5"))) as client:
+                response = await client.post(
+                    f"{self.url}/v1/reversals",
+                    json={"transaction_id": transaction_id, "reason": reason},
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                )
+                response.raise_for_status()
+                data = response.json()
+            if data.get("status") not in {"success", "accepted", "pending"}:
+                raise RuntimeError("Core banking provider returned an unknown status")
+            return data
+        except Exception as exc:
+            raise RuntimeError("Core banking reversal failed") from exc
+
 
 core_adapter = CoreBankingAdapter()

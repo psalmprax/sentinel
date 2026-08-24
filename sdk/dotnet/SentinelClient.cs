@@ -13,6 +13,15 @@ public class Transaction
     [JsonPropertyName("channel")] public string Channel { get; set; } = "";
     [JsonPropertyName("currency")] public string Currency { get; set; } = "NGN";
     [JsonPropertyName("ip_address")] public string? IpAddress { get; set; }
+    [JsonPropertyName("crypto_asset")] public string? CryptoAsset { get; set; }
+    [JsonPropertyName("vasp_name")] public string? VaspName { get; set; }
+    [JsonPropertyName("vasp_jurisdiction")] public string? VaspJurisdiction { get; set; }
+    [JsonPropertyName("mcc")] public string? Mcc { get; set; }
+    [JsonPropertyName("terminal_tenure_days")] public int? TerminalTenureDays { get; set; }
+    [JsonPropertyName("video_facial_jitter")] public double? VideoFacialJitter { get; set; }
+    [JsonPropertyName("video_texture_entropy")] public double? VideoTextureEntropy { get; set; }
+    [JsonPropertyName("video_blink_rate_bpm")] public double? VideoBlinkRateBpm { get; set; }
+    [JsonPropertyName("video_audio_sync_diff_ms")] public double? VideoAudioSyncDiffMs { get; set; }
 }
 
 public class RiskAssessment

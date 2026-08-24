@@ -14,3 +14,7 @@ dist/
 # IDE
 .vscode/
 .idea/
+
+# SQLite WAL sidecars
+sentinel.db-wal
+sentinel.db-shm

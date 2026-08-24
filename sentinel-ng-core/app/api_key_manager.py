@@ -1,7 +1,7 @@
 import secrets
 import hashlib
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List
 from sqlmodel import SQLModel, Field
 
@@ -19,7 +19,7 @@ class APIKey(SQLModel, table=True):
     is_active: bool = Field(default=True)
     expires_at: Optional[str] = None
     last_used_at: Optional[str] = None
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class APIKeyManager:
@@ -49,7 +49,7 @@ class APIKeyManager:
         expires_at = None
         if expires_days:
             from datetime import timedelta
-            expires_at = (datetime.utcnow() + timedelta(days=expires_days)).isoformat()
+            expires_at = (datetime.now(timezone.utc) + timedelta(days=expires_days)).isoformat()
         
         api_key = APIKey(
             key_id=key_id,
@@ -81,12 +81,14 @@ class APIKeyManager:
         if not key.startswith("sk_"):
             return None
         
-        parts = key.split("_", 1)
-        if len(parts) != 2:
+        # Full key shape: sk_{id_hex}_{secret_hex}. Split into exactly three
+        # segments; splitting on the first underscore alone would never
+        # recover key_id (it contains the leading "sk_" separator too).
+        if key.count("_") < 2:
             return None
-        
-        key_id, key_part = parts
-        full_key_hash = self.hash_key(f"{key_id}_{key_part}")
+        prefix, key_id_body, key_secret = key.split("_", 2)
+        key_id = f"{prefix}_{key_id_body}"
+        full_key_hash = self.hash_key(f"{key_id}_{key_secret}")
         
         with Session(engine) as session:
             api_key = session.exec(
@@ -100,13 +102,13 @@ class APIKeyManager:
                 return None
             
             if api_key.expires_at:
-                if datetime.fromisoformat(api_key.expires_at) < datetime.utcnow():
+                if datetime.fromisoformat(api_key.expires_at) < datetime.now(timezone.utc):
                     return None
             
             if api_key.key_hash != full_key_hash:
                 return None
             
-            api_key.last_used_at = datetime.utcnow().isoformat()
+            api_key.last_used_at = datetime.now(timezone.utc).isoformat()
             session.commit()
             
             return {
@@ -129,6 +131,7 @@ class APIKeyManager:
             if api_key:
                 api_key.is_active = False
                 session.commit()
+                self._invalidate_auth_cache()
                 return True
         
         return False
@@ -157,6 +160,15 @@ class APIKeyManager:
                 for k in keys
             ]
     
+    @staticmethod
+    def _invalidate_auth_cache():
+        """Revocation/rotation must take effect immediately, cache TTL notwithstanding."""
+        try:
+            from .security import invalidate_key_cache
+            invalidate_key_cache()
+        except Exception:
+            pass
+
     def rotate_key(self, key_id: str) -> Optional[dict]:
         from sqlmodel import create_engine, Session, select
         engine = create_engine(self.db_url, echo=False)
@@ -169,6 +181,7 @@ class APIKeyManager:
             if not api_key:
                 return None
         
+        self._invalidate_auth_cache()
         return self.create_key(
             name=api_key.name,
             tenant_id=api_key.tenant_id,

@@ -1,5 +1,10 @@
 import asyncio
-import nats
+try:
+    import nats
+    NATS_AVAILABLE = True
+except ImportError:  # Optional for source-only checks; production startup rejects it.
+    nats = None
+    NATS_AVAILABLE = False
 import json
 import os
 import logging
@@ -11,9 +16,10 @@ class SentinelBroker:
         
         raw_url = os.getenv("NATS_URL", "nats://nats:4222")
         # Validation: Ensure it's a valid NATS URL and not an accidental API key
-        if not raw_url.startswith("nats://"):
-            self.logger.warning(f"Invalid NATS_URL detected: '{raw_url}'. Falling back to default.")
-            self.nats_url = "nats://nats:4222"
+        allowed_scheme = "tls://" if os.getenv("ENV", "development").lower() == "production" else "nats://"
+        if not raw_url.startswith(("nats://", "tls://")) or (os.getenv("ENV", "development").lower() == "production" and not raw_url.startswith("tls://")):
+            self.logger.warning(f"Invalid NATS_URL detected for {os.getenv('ENV', 'development')}: '{raw_url}'.")
+            self.nats_url = ""
         else:
             self.nats_url = raw_url
             
@@ -21,7 +27,12 @@ class SentinelBroker:
 
     async def connect(self):
         """Standard connection attempt (legacy support)."""
+        if not NATS_AVAILABLE:
+            self.logger.error("nats-py is not installed")
+            return
         try:
+            if not self.nats_url:
+                raise RuntimeError("NATS_URL is not valid for the active environment")
             self.logger.info(f"Connecting to NATS at {self.nats_url}...")
             self.nc = await nats.connect(self.nats_url, connect_timeout=5, max_reconnect_attempts=5)
             self.logger.info(f"Successfully connected to NATS at {self.nats_url}")
@@ -31,6 +42,9 @@ class SentinelBroker:
     async def start_background_connector(self):
         """Starts a background task to maintain NATS connection."""
         while True:
+            if not NATS_AVAILABLE:
+                await asyncio.sleep(5)
+                continue
             if not self.is_connected():
                 try:
                     self.logger.info(f"Background: Attempting to connect to NATS at {self.nats_url}...")
@@ -65,9 +79,15 @@ class SentinelBroker:
         """
         if not self.nc:
             await self.connect()
-        
-        if self.nc:
-            try:
+
+        if not self.nc:
+            message = f"NATS is unavailable; event {subject} was not published"
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError(message)
+            self.logger.warning(message)
+            return
+
+        try:
                 # Enrich data with production metadata
                 enriched_data = {
                     "payload": data,
@@ -80,8 +100,43 @@ class SentinelBroker:
                 }
                 await self.nc.publish(subject, json.dumps(enriched_data).encode())
                 self.logger.debug(f"Published event to {subject}")
-            except Exception as e:
+        except Exception as e:
                 self.logger.error(f"Failed to publish event: {str(e)}")
+                if os.getenv("ENV", "development").lower() == "production":
+                    raise
+
+    async def request(self, subject: str, data: dict, timeout_seconds: float = 3.0):
+        """
+        Send a NATS request and await a single reply (request-reply semantics).
+
+        Returns the decoded JSON reply, or None when NATS is unavailable.
+        Raises TimeoutError when no peer answers within the timeout, which
+        callers must treat as an explicit failure rather than a silent pass.
+        """
+        if not self.nc:
+            await self.connect()
+
+        if not self.nc:
+            message = f"NATS is unavailable; request {subject} was not sent"
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError(message)
+            self.logger.warning(message)
+            return None
+
+        try:
+            reply = await self.nc.request(
+                subject,
+                json.dumps(data).encode(),
+                timeout=timeout_seconds,
+            )
+            return json.loads(reply.data.decode())
+        except asyncio.TimeoutError:
+            raise TimeoutError(f"No federation response on {subject} within {timeout_seconds}s")
+        except Exception as e:
+            self.logger.error(f"Request to {subject} failed: {str(e)}")
+            if os.getenv("ENV", "development").lower() == "production":
+                raise
+            return None
 
     async def subscribe(self, subject: str, callback):
         """

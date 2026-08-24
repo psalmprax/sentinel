@@ -9,7 +9,7 @@ Builds sender↔receiver transaction graphs to detect:
 import logging
 from typing import Dict, List, Set, Tuple, Optional
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger("sentinel.graph")
 
@@ -345,7 +345,7 @@ class FraudGraphAnalyzer:
                 "smurfing": smurfing,
                 "rapid_layering": rapid_layering,
             },
-            "analyzed_at": datetime.utcnow().isoformat(),
+            "analyzed_at": datetime.now(timezone.utc).isoformat(),
         }
 
         logger.info(

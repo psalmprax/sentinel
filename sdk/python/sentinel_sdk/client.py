@@ -35,6 +35,16 @@ class Transaction(BaseModel):
     ussd_imsi: Optional[str] = None
     ussd_lac: Optional[str] = None
     voice_sample_hash: Optional[str] = None
+    # Channel signal payloads — scorers skip the corresponding checks when absent
+    crypto_asset: Optional[str] = None
+    vasp_name: Optional[str] = None
+    vasp_jurisdiction: Optional[str] = None
+    mcc: Optional[str] = None
+    terminal_tenure_days: Optional[int] = None
+    video_facial_jitter: Optional[float] = None
+    video_texture_entropy: Optional[float] = None
+    video_blink_rate_bpm: Optional[float] = None
+    video_audio_sync_diff_ms: Optional[float] = None
 
 class SentinelClient:
     """

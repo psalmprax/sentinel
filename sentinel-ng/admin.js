@@ -1,8 +1,8 @@
 // Fetch host dynamically from url or env
 const currentHost = window.location.hostname;
-const API_BASE = `${window.location.protocol}//${currentHost}:8010`;
+const API_BASE = window.location.origin;
 
-const API_KEY = "sentinel-dev-key";
+const API_KEY = window.SENTINEL_API_KEY || '';
 
 // DOM Elements
 const casesTableBody = document.getElementById('casesTableBody');

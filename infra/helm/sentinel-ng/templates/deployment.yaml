@@ -1,4 +1,3 @@
-{{- template "common.capabilities.deployment.apiVersion" . -}}
 apiVersion: {{ include "common.capabilities.deployment.apiVersion" . }}
 kind: Deployment
 metadata:
@@ -48,11 +47,27 @@ spec:
               value: {{ .value | quote }}
             {{- end }}
             - name: DATABASE_URL
-              value: {{ .Values.config.database.url | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ng.fullname" . }}-secrets
+                  key: database-url
             - name: REDIS_URL
-              value: {{ .Values.config.redis.url | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ng.fullname" . }}-secrets
+                  key: redis-url
             - name: NATS_URL
               value: {{ .Values.config.nats.url | quote }}
+            - name: SENTINEL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ng.fullname" . }}-secrets
+                  key: sentinel-api-key
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ng.fullname" . }}-secrets
+                  key: jwt-secret
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

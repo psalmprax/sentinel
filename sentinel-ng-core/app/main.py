@@ -10,7 +10,11 @@ from sqlmodel import Session, select
 from typing import List, Optional, Dict, Any
 import time
 import os
+import secrets
 from dotenv import load_dotenv
+
+# Load configuration before importing modules that read environment variables.
+load_dotenv()
 
 from app.models import (
     Transaction, RiskAssessment, InvestigationReport,
@@ -18,8 +22,10 @@ from app.models import (
 )
 from .scorers import Scorer
 from .investigator import SentinelInvestigator, SentinelFederation
-from .security import SentinelInsider, SentinelAuth, verify_api_key
-from .database import init_db, get_session
+from .security import SentinelInsider, SentinelAuth, verify_api_key, get_sentinel_api_key
+from .database import init_db, get_session, engine
+from .config import assert_production_startup, ConfigurationError
+from .websockets import notifier
 from .broker import SentinelBroker
 from .admin import router as admin_router
 from .claims import router as claims_router
@@ -32,9 +38,6 @@ from .nibss_adapter import bvn_verifier, fraud_db, nip_adapter, BVNVerificationR
 from .identity_scorer import identity_scorer
 from .liveness_service import liveness_service, LivenessChallenge
 from .models import RegistrationRequest, OnboardingResponse
-
-# Load environment variables
-load_dotenv()
 
 from prometheus_fastapi_instrumentator import Instrumentator
 import logging
@@ -58,7 +61,13 @@ import bleach
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
+    # Startup: fail before serving traffic when production configuration is unsafe.
+    try:
+        assert_production_startup()
+    except ConfigurationError as exc:
+        logger.critical("Production configuration rejected: %s", exc)
+        raise
+
     init_db()
     from .migrations import run_migrations
     run_migrations()
@@ -67,7 +76,7 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(broker.start_background_connector())
     
     # Log active provider from env directly to avoid heavy imports
-    provider = os.getenv("SENTINEL_LLM_PROVIDER", "google")
+    provider = os.getenv("SENTINEL_LLM_PROVIDER", "none")
     print(f"[BOOT] SentinelNG Multi-Agent Backend: Active Provider={provider}")
     
     # Optionally: Start MCP server foundation
@@ -83,12 +92,19 @@ async def lifespan(app: FastAPI):
     await broker.disconnect()
 
 # Initialize FastAPI with Rate Limiting and Doc Security
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(
+    key_func=get_remote_address,
+    storage_uri=os.getenv("RATE_LIMIT_STORAGE_URL", "memory://"),
+)
+logger.info(
+    "Rate limiting storage: %s",
+    "shared Redis" if os.getenv("RATE_LIMIT_STORAGE_URL", "").startswith(("redis", "rediss")) else "per-process memory",
+)
 app = FastAPI(
     title="SentinelNG Core Engine",
     version="2.0.1",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url=None if os.getenv("ENV", "development").lower() == "production" else "/docs",
+    redoc_url=None if os.getenv("ENV", "development").lower() == "production" else "/redoc",
     lifespan=lifespan
 )
 
@@ -140,12 +156,13 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # CORS Configuration
-allowed_origins = os.getenv("CORS_ALLOWED_ORIGINS", "*").split(",")
+allowed_origins = os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:7400").split(",")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Sentinel-Key", "X-Bank-Code", "X-Request-ID"],
+    allow_credentials=False,
 )
 
 async def get_api_key(api_key: str = Depends(verify_api_key)):
@@ -163,7 +180,25 @@ broker = SentinelBroker()
 
 @app.get("/v1/ready")
 async def readiness_check():
-    return {"status": "ready"}
+    """Return ready only when required local dependencies are reachable."""
+    checks = {"database": False, "nats": broker.is_connected(), "redis": False}
+    try:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("SELECT 1")
+        checks["database"] = True
+    except Exception as exc:
+        logger.warning("Readiness database check failed: %s", exc)
+
+    try:
+        from .redis_cache import cache
+        checks["redis"] = cache.use_redis and bool(cache.redis_client.ping())
+    except Exception as exc:
+        logger.warning("Readiness Redis check failed: %s", exc)
+
+    ready = all(checks.values())
+    if not ready:
+        return JSONResponse(status_code=503, content={"status": "not_ready", "checks": checks})
+    return {"status": "ready", "checks": checks}
 
 @app.get("/")
 async def root():
@@ -175,11 +210,19 @@ async def health():
 
 @app.get("/v1/health")
 async def health_check():
+    """Liveness endpoint with a non-authoritative database connectivity signal."""
+    database_status = "healthy"
+    try:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("SELECT 1")
+    except Exception:
+        database_status = "unavailable"
+
     return {
         "status": "healthy",
         "timestamp": time.time(),
-        "database": "connected",
-        "nats": "connected" if broker.nc and broker.nc.is_connected else "disconnected"
+        "service": "sentinel-ng-core",
+        "database": database_status,
     }
 
 # Register Routers
@@ -191,11 +234,19 @@ app.include_router(metrics_router)
 app.include_router(cases_router)
 app.include_router(audit_router)
 
+# Jurisdiction-neutral rails surface (identity, fraud intel, name inquiry, regulatory export)
+from .jurisdiction_routes import router as jurisdiction_router
+from .jurisdictions import get_jurisdiction
+app.include_router(jurisdiction_router)
+
 @app.websocket("/ws/alerts/{account_id}")
 async def websocket_endpoint(websocket: WebSocket, account_id: str):
-    """
-    Real-time alert pushes to the user's mobile app or web dashboard.
-    """
+    """Authenticated real-time alert pushes for a user or dashboard session."""
+    expected_key = get_sentinel_api_key()
+    provided_key = websocket.headers.get("X-Sentinel-Key") or websocket.query_params.get("api_key")
+    if not expected_key or not provided_key or not secrets.compare_digest(provided_key, expected_key):
+        await websocket.close(code=1008, reason="Authentication required")
+        return
     await notifier.connect(account_id, websocket)
     try:
         while True:
@@ -222,7 +273,7 @@ async def freeze_account(account_id: str, reason: str = "Suspected Compromise", 
     session.commit()
     session.refresh(profile)
 
-    return {"status": "success", "account_id": account_id, "state": "FROZEN", "reason": reason}
+    return {"status": "FROZEN", "account_id": account_id, "state": "FROZEN", "reason": reason}
 
 @app.post("/v1/account/{account_id}/unfreeze", dependencies=[Depends(get_api_key)], tags=["Security"])
 async def unfreeze_account(account_id: str, session: Session = Depends(get_session)):
@@ -237,7 +288,7 @@ async def unfreeze_account(account_id: str, session: Session = Depends(get_sessi
     session.commit()
     session.refresh(profile)
 
-    return {"status": "success", "account_id": account_id, "state": "ACTIVE"}
+    return {"status": "ACTIVE", "account_id": account_id, "state": "ACTIVE"}
 
 # Scoring Rate Limit
 SCORING_RATE_LIMIT = os.getenv("SCORING_RATE_LIMIT", "100/minute")
@@ -245,6 +296,10 @@ SCORING_RATE_LIMIT = os.getenv("SCORING_RATE_LIMIT", "100/minute")
 @app.post("/v1/score", response_model=RiskAssessment, dependencies=[Depends(get_api_key)])
 @limiter.limit(SCORING_RATE_LIMIT)
 async def score_transaction(request: Request, txn: Transaction, session: Session = Depends(get_session)):
+    existing_profile = session.get(AccountProfile, txn.sender_id)
+    if existing_profile and existing_profile.status == AccountStatus.FROZEN:
+        raise HTTPException(status_code=403, detail="Account is frozen")
+
     # Basic input sanitization
     if txn.receiver_id:
         txn.receiver_id = bleach.clean(txn.receiver_id)
@@ -253,6 +308,16 @@ async def score_transaction(request: Request, txn: Transaction, session: Session
     if txn.location:
         txn.location = bleach.clean(txn.location)
     
+    # Make retries idempotent by returning the existing assessment for a known transaction ID.
+    existing_txn = session.get(Transaction, txn.transaction_id)
+    if existing_txn:
+        existing_assessment = session.exec(
+            select(RiskAssessment).where(RiskAssessment.transaction_id == txn.transaction_id)
+        ).first()
+        if existing_assessment:
+            return existing_assessment
+        raise HTTPException(status_code=409, detail="Transaction already exists without an assessment")
+
     # Persist the transaction first
     session.add(txn)
     session.commit()
@@ -279,15 +344,21 @@ async def score_transaction(request: Request, txn: Transaction, session: Session
     if score > 20:
         await broker.publish_event("sentinel.risk.alert", assessment.model_dump())
     
-    # 🚨 REGULATORY KILL-SWITCH: Auto-report to NIBSS if score is critical
-    if score >= 90:
-        logger.warning(f"CRITICAL RISK DETECTED ({score}%). Auto-reporting {txn.transaction_id} to NIBSS.")
-        await fraud_db.report_suspicious_activity(
+    # 🚨 REGULATORY KILL-SWITCH: Auto-report critical risk to the jurisdiction's
+    # fraud-intelligence provider. When the active pack has no fraud-intel
+    # capability, reporting is disabled exactly like the legacy NIBSS gate.
+    pack = get_jurisdiction()
+    intel_enabled = os.getenv("NIBSS_ENABLED", "false").lower() == "true" if pack.code == "ng" else True
+    if score >= 90 and pack.fraud_intel is not None and intel_enabled:
+        logger.warning(f"CRITICAL RISK DETECTED ({score}%). Auto-reporting {txn.transaction_id} to {pack.name} fraud intelligence.")
+        reported = await pack.fraud_intel.report_suspicious_activity(
             transaction_id=txn.transaction_id,
             amount=txn.amount,
             parties={"sender": txn.sender_id, "receiver": txn.receiver_id},
             suspicion_reason=f"Automated SentinelNG Critical Alert: {assessment.analysis}"
         )
+        if not reported:
+            raise HTTPException(status_code=503, detail="Critical-risk regulatory report could not be submitted")
 
     return assessment
 
@@ -318,8 +389,18 @@ async def query_federated_mesh(receiver_id: str):
     return MeshQueryResponse(receiver_id=receiver_id, **res)
 
 @app.get("/v1/insider-score/{staff_id}", response_model=StaffRiskReport, dependencies=[Depends(get_api_key)])
-async def get_staff_risk(staff_id: str, branch_id: str = "HQ", access_time: int = None):
-    res = insider.score_staff(staff_id, branch_id=branch_id, access_time=access_time)
+async def get_staff_risk(
+    staff_id: str,
+    branch_id: str = "HQ",
+    access_time: int = None,
+    bulk_export: bool = False,
+):
+    res = insider.score_staff(
+        staff_id,
+        branch_id=branch_id,
+        access_time=access_time,
+        bulk_export=bulk_export,
+    )
     return StaffRiskReport(**res)
 
 @app.get("/v1/authorize/{user_id}", response_model=AuthResponse, dependencies=[Depends(get_api_key)])
@@ -332,7 +413,7 @@ async def onboard_identity(reg: RegistrationRequest):
     """
     Score a new registration attempt for synthetic identity risk.
     """
-    score, flags = await identity_scorer.score_onboarding(
+    score, flags, bvn_verified = await identity_scorer.score_onboarding(
         bvn=reg.bvn,
         email=reg.email,
         phone=reg.phone,
@@ -346,7 +427,7 @@ async def onboard_identity(reg: RegistrationRequest):
         score=score,
         flags=flags,
         recommendation=recommendation,
-        bvn_verified=True # If score call returns, BVN was at least reachable
+        bvn_verified=bvn_verified,
     )
 
 @app.post("/v1/identity/liveness/challenge", response_model=LivenessChallenge, dependencies=[Depends(get_api_key)])
@@ -365,6 +446,17 @@ async def verify_liveness(challenge_id: str, payload: str, signature: str):
     if not success:
         raise HTTPException(status_code=403, detail=message)
     return {"status": "success", "message": message}
+
+@app.post("/v1/biometrics/voice/enroll", dependencies=[Depends(get_api_key)], tags=["Security"])
+async def enroll_voiceprint(account_id: str, voiceprint_hash: str):
+    """
+    Store an account's voiceprint hash (from the mobile SDK's enrollment flow)
+    to enable speaker-verification checks on voice-authenticated transactions.
+    Re-enrolling replaces the active voiceprint.
+    """
+    if not voice_scorer.enroll_voiceprint(account_id, voiceprint_hash):
+        raise HTTPException(status_code=503, detail="VOICE_ENROLLMENT_FAILED")
+    return {"status": "ENROLLED", "account_id": account_id}
 
 @app.post("/v1/ussd/verify", dependencies=[Depends(get_api_key)])
 async def verify_ussd(session_data: Dict[str, Any]):
@@ -422,7 +514,7 @@ async def generate_sar(investigation_id: str, case_data: Dict[str, Any]):
     Generate regulatory SAR XML for filing.
     """
     xml_output = sar_generator.generate_sar_xml(investigation_id, case_data)
-    return {"status": "SUCCESS", "xml": xml_output}
+    return {"status": "GENERATED", "submission_required": True, "xml": xml_output}
 
 @app.post("/v1/identity/video/analyze", dependencies=[Depends(get_api_key)])
 async def analyze_video_onboarding(session_id: str, video_metadata: Dict[str, Any]):
@@ -457,12 +549,17 @@ async def verify_bvn(
     phone: str = None
 ):
     """Verify BVN with NIBSS and optional biometrics."""
-    return await bvn_verifier.verify(bvn, fingerprint, face, phone)
+    result = await bvn_verifier.verify(bvn, fingerprint, face, phone)
+    if result.error and not result.is_verified:
+        raise HTTPException(status_code=503, detail=result.error)
+    return result
 
 
 @app.get("/v1/nibss/bvn/{bvn}", dependencies=[Depends(get_api_key)])
 async def get_bvn_details(bvn: str):
     """Get BVN details from NIBSS."""
+    if not bvn_verifier.api_key or not bvn_verifier.api_url:
+        raise HTTPException(status_code=503, detail="NIBSS BVN provider unavailable")
     details = await bvn_verifier.get_details(bvn)
     if not details:
         raise HTTPException(status_code=404, detail="BVN not found")
@@ -472,7 +569,10 @@ async def get_bvn_details(bvn: str):
 @app.post("/v1/nibss/fraud/lookup", response_model=FraudCheckResult, dependencies=[Depends(get_api_key)])
 async def check_fraud_database(account: str, include_history: bool = False):
     """Check account against NIBSS fraud database."""
-    return await fraud_db.lookup(account, include_history)
+    result = await fraud_db.lookup(account, include_history)
+    if not result.available:
+        raise HTTPException(status_code=503, detail=result.error or "NIBSS fraud provider unavailable")
+    return result
 
 
 @app.post("/v1/nibss/report", dependencies=[Depends(get_api_key)])
@@ -490,19 +590,27 @@ async def report_to_nibss(
         parties={"sender": sender_id, "receiver": receiver_id},
         suspicion_reason=reason
     )
-    return {"reported": success}
+    if not success:
+        raise HTTPException(status_code=503, detail="NIBSS reporting provider unavailable or rejected the report")
+    return {"reported": True}
 
 
 @app.get("/v1/nibss/nip/name-inquiry/{account_number}", dependencies=[Depends(get_api_key)])
 async def nip_name_inquiry(account_number: str, bank_code: str = None):
     """NIP name inquiry - confirm account name."""
-    return await nip_adapter.query_account(account_number, bank_code)
+    result = await nip_adapter.query_account(account_number, bank_code)
+    if result.get("status") == "NOT_CONFIGURED":
+        raise HTTPException(status_code=503, detail="NIBSS NIP provider unavailable")
+    return result
 
 
 @app.get("/v1/nibss/nip/status/{rrn}", dependencies=[Depends(get_api_key)])
 async def nip_transaction_status(rrn: str):
     """Get NIP transaction status."""
-    return await nip_adapter.get_transaction_status(rrn)
+    result = await nip_adapter.get_transaction_status(rrn)
+    if result.get("status") == "UNAVAILABLE":
+        raise HTTPException(status_code=503, detail="NIBSS NIP provider unavailable")
+    return result
 
 
 if __name__ == "__main__":

@@ -143,7 +143,11 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 			"flags":              assessment.Flags,
 			"analysis":           assessment.Analysis,
 		}
-		PublishEvent("sentinel.risk.alert", eventPayload)
+		if err := PublishEvent("sentinel.risk.alert", eventPayload); err != nil {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+				"error": "Risk event could not be durably published",
+			})
+		}
 	}
 
 	return c.JSON(assessment)

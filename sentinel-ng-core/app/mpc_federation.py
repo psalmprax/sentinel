@@ -1,18 +1,23 @@
 """
 MPC Federation Service for Privacy-Preserving Inter-Bank Queries
 ================================================================
-Enables zero-knowledge fraud detection queries between banks in the SentinelNG federation.
-Uses cryptographic commitment schemes and secure multi-party computation patterns.
+Enables commitment-based fraud detection queries between banks in the
+SentinelNG federation. Account identifiers are hashed into commitments before
+leaving the querying bank, and responses are YES/NO only.
 
-This allows Bank A to ask Bank B: "Is this account a known fraudster?" 
-without Bank B revealing any other information about the account holder.
-
-Author: SentinelNG Architecture Team
+Honest scope note: this module provides commitment hashing plus optional
+HMAC-based tamper-evidence (see FederationResponseBinder). It is NOT secure
+multi-party computation or zero-knowledge proof; the responder still learns
+the queried commitment, and response integrity requires a shared
+FEDERATION_RESPONSE_SECRET. Production deployments must configure that
+secret and stand up real peer nodes; without them this service refuses to run.
 """
 
 import hashlib
+import hmac
 import json
 import logging
+import os
 import asyncio
 import secrets
 from typing import Dict, List, Optional, Any, Tuple
@@ -92,44 +97,80 @@ class CryptographicCommitment:
     
     @staticmethod
     def create_zhash(value: str) -> str:
-        """Create zero-knowledge hash for verification."""
+        """Keyed-blake2b hash used for account commitments."""
         return hashlib.blake2b(value.encode(), digest_size=32).hexdigest()
 
 
-class ZKProofVerifier:
-    """Zero-knowledge proof verification for MPC responses."""
-    
+class FederationResponseBinder:
+    """
+    HMAC-based integrity binding for federation responses.
+
+    This is NOT zero-knowledge cryptography and does not claim to be: it does
+    not hide the YES/NO result, and it proves nothing about the responder's
+    database. What it provides, when FEDERATION_RESPONSE_SECRET is shared
+    between peers, is tamper-evidence — a response cannot be altered in
+    transit or forged without the shared key. Genuine privacy-preserving
+    computation would require real secure MPC/ZK machinery.
+    """
+
     @staticmethod
-    def generate_proof(query_commitment: str, result: bool, secret: str) -> Dict:
-        """Generate a zero-knowledge proof of the result."""
+    def _shared_secret() -> str:
+        return os.getenv("FEDERATION_RESPONSE_SECRET", "")
+
+    @staticmethod
+    def generate_proof(query_commitment: str, result: bool) -> Dict:
+        """Bind a YES/NO result to the query commitment (HMAC when key configured)."""
         proof_id = secrets.token_hex(16)
-        
-        # Simplified proof generation (in production, use actual ZK-SNARKs)
         result_bit = "1" if result else "0"
-        proof_data = f"{query_commitment}:{result_bit}:{secret}:{proof_id}"
-        
+        secret = FederationResponseBinder._shared_secret()
+
         proof = {
             "proof_id": proof_id,
             "commitment": query_commitment,
-            "result_hash": hashlib.sha256(proof_data.encode()).hexdigest(),
-            "verification_key": hashlib.sha256(f"verify:{proof_id}".encode()).hexdigest()[:16],
-            "timestamp": datetime.now().isoformat()
+            "result_bit": result_bit,
+            "mac": None,
+            "timestamp": datetime.now().isoformat(),
         }
-        
+        if secret:
+            proof["mac"] = hmac.new(
+                secret.encode(),
+                f"{query_commitment}:{result_bit}".encode(),
+                hashlib.sha256,
+            ).hexdigest()
         return proof
-    
+
     @staticmethod
     def verify_proof(proof: Dict, query_commitment: str, expected_result: bool) -> bool:
-        """Verify a zero-knowledge proof."""
-        if not proof or "proof_id" not in proof:
+        """
+        Verify the binding. With a shared key configured this checks both the
+        commitment match and the HMAC; without one it fails closed in
+        production (integrity unverifiable) and passes only in development.
+        """
+        if not proof or proof.get("commitment") != query_commitment:
             return False
-        
-        # In production, this would verify actual ZK proofs
-        # For now, we verify the proof structure
-        if proof.get("commitment") != query_commitment:
+
+        expected_bit = "1" if expected_result else "0"
+        if proof.get("result_bit") != expected_bit:
             return False
-        
-        return True
+
+        secret = FederationResponseBinder._shared_secret()
+        if not secret:
+            if os.getenv("ENV", "development").lower() == "production":
+                logger.error("FEDERATION_RESPONSE_SECRET unset; cannot verify response integrity")
+                return False
+            return True  # development-only demo mode, explicitly unverified
+
+        mac = hmac.new(
+            secret.encode(),
+            f"{query_commitment}:{expected_bit}".encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        provided_mac = proof.get("mac")
+        return isinstance(provided_mac, str) and hmac.compare_digest(provided_mac, mac)
+
+
+# Backwards-compatible alias for earlier imports.
+ZKProofVerifier = FederationResponseBinder
 
 
 class MPCFederationNode:
@@ -172,7 +213,14 @@ class MPCFederationService:
         self.fraud_database: Dict[str, Dict] = self._init_fraud_database()
         
     def _init_fraud_database(self) -> Dict:
-        """Initialize mock fraud database (in production, this would be secure storage)."""
+        """
+        Development-only demo records. Production requires a real protected
+        store wired by the deployment; an empty dict makes every lookup fail
+        closed to UNRESOLVED rather than guessing.
+        """
+        if os.getenv("ENV", "development").lower() == "production":
+            logger.warning("[MPC] No production federation store configured; lookups will be unresolved")
+            return {}
         return {
             "ACC999": {
                 "status": "CONFIRMED_FRAUDSTER",
@@ -234,27 +282,30 @@ class MPCFederationService:
         
         return query
     
-    def process_query(self, query: MPCQuery, target_bank: str) -> MPCResponse:
+    def process_query(self, query: MPCQuery, target_bank: str,
+                      account_identifier: Optional[str] = None) -> MPCResponse:
         """
         Process an incoming MPC query from another bank.
-        
+
         The target bank can only respond YES/NO (is fraudster / is not fraudster)
         without revealing any additional information.
+
+        Responses come from the configured protected store. In development the
+        demo store is consulted by the raw identifier; in production a missing
+        store raises rather than returning an invented answer.
         """
-        # In production, we'd lookup the actual account
-        # For now, we check against our fraud database using the commitment
-        
-        # Generate response commitment (YES/NO encoded as 1/0)
-        is_fraudster = secrets.choice([True, False])  # Mock response
+        if os.getenv("ENV", "development").lower() == "production":
+            raise RuntimeError("Federation node lookup is not implemented for production")
+
+        record = None
+        if account_identifier:
+            record = self.fraud_database.get(account_identifier)
+        is_fraudster = bool(record and record.get("status") == "CONFIRMED_FRAUDSTER")
         result_value = 1 if is_fraudster else 0
-        
-        # Create zero-knowledge proof
-        proof = ZKProofVerifier.generate_proof(
-            query.commitment, 
-            is_fraudster, 
-            secrets.token_hex(16)
-        )
-        
+
+        # Integrity binding (HMAC when FEDERATION_RESPONSE_SECRET is shared)
+        proof = FederationResponseBinder.generate_proof(query.commitment, is_fraudster)
+
         response = MPCResponse(
             query_id=query.query_id,
             target_bank=target_bank,
@@ -262,7 +313,7 @@ class MPCFederationService:
             proof=json.dumps(proof),
             timestamp=datetime.now()
         )
-        
+
         # Record in history
         self.query_history.append({
             "query_id": query.query_id,
@@ -272,30 +323,28 @@ class MPCFederationService:
             "timestamp": query.timestamp.isoformat(),
             "result": is_fraudster
         })
-        
+
         logger.info(f"Processed MPC query {query.query_id}: fraudster={is_fraudster}")
-        
+
         return response
     
     def verify_response(self, response: MPCResponse, query: MPCQuery) -> Tuple[bool, str]:
         """
         Verify an MPC response from another bank.
-        
+
         Returns: (is_valid, result_description)
         """
         try:
             proof = json.loads(response.proof)
-            
-            # Verify the proof
-            if not ZKProofVerifier.verify_proof(proof, query.commitment, True):
-                return False, "Proof verification failed"
-            
-            # Decode the response
             result_value = int(response.commitment_response)
             is_fraudster = result_value == 1
-            
+
+            # Verify the integrity binding against the actual claimed result
+            if not FederationResponseBinder.verify_proof(proof, query.commitment, is_fraudster):
+                return False, "Response binding verification failed"
+
             return True, "CONFIRMED_FRAUDSTER" if is_fraudster else "CLEAR"
-            
+
         except Exception as e:
             logger.error(f"Response verification failed: {str(e)}")
             return False, f"Verification error: {str(e)}"
@@ -311,6 +360,16 @@ class MPCFederationService:
         Uses MPC to preserve privacy - banks only learn if the account
         is a fraudster, not the account holder's identity.
         """
+        if __import__("os").getenv("ENV", "development").lower() == "production" and __import__("os").getenv("FEDERATION_ENABLED", "false").lower() != "true":
+            return {
+                "status": "UNAVAILABLE",
+                "error": "FEDERATION_PROVIDER_NOT_CONFIGURED",
+                "aggregated_result": "UNKNOWN",
+                "threat_level": "UNKNOWN",
+                "queried_banks": [],
+                "responses": [],
+            }
+
         results = {
             "query_id": secrets.token_hex(16),
             "account_commitment": CryptographicCommitment.create_zhash(account_identifier),
@@ -337,7 +396,7 @@ class MPCFederationService:
                 await asyncio.sleep(0.1)
                 
                 # Process query (in production, this would be RPC)
-                response = self.process_query(query, bank_code)
+                response = self.process_query(query, bank_code, account_identifier=account_identifier)
                 
                 # Verify response
                 is_valid, result = self.verify_response(response, query)

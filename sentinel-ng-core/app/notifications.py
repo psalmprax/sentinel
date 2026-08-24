@@ -1,39 +1,52 @@
-import logging
-from app.models import RiskLevel, Action
+"""Outbound fraud notifications through a configured provider."""
 
-logger = logging.getLogger("sentinel.notifications")
+from __future__ import annotations
+
+import os
+
+import httpx
+
+from app.models import Action, RiskLevel
+
 
 class NotificationService:
     def __init__(self):
-        pass
+        self.enabled = os.getenv("NOTIFICATIONS_ENABLED", "false").lower() == "true"
+        self.url = os.getenv("NOTIFICATION_PROVIDER_URL", "").strip().rstrip("/")
+        self.api_key = os.getenv("NOTIFICATION_PROVIDER_API_KEY", "").strip()
+
+    async def _send(self, channel: str, recipient: str, message: str, subject: str = "") -> dict:
+        production = os.getenv("ENV", "development").lower() == "production"
+        if not self.enabled or not self.url or not self.api_key:
+            if production:
+                raise RuntimeError("Notification provider is not configured")
+            return {"status": "NOT_CONFIGURED", "channel": channel}
+        async with httpx.AsyncClient(timeout=float(os.getenv("NOTIFICATION_TIMEOUT_SECONDS", "5"))) as client:
+            response = await client.post(
+                f"{self.url}/messages",
+                json={"channel": channel, "recipient": recipient, "message": message, "subject": subject},
+                headers={"Authorization": f"Bearer {self.api_key}"},
+            )
+            response.raise_for_status()
+            return response.json()
 
     async def send_sms(self, phone_number: str, message: str):
-        """
-        Mocks sending an SMS via Twilio or SNS.
-        """
-        logger.info(f"[SMS OUTBOUND -> {phone_number}]: {message}")
-        # In production: await twilio_client.messages.create(...)
+        return await self._send("sms", phone_number, message)
 
     async def send_email(self, email_address: str, subject: str, body: str):
-        """
-        Mocks sending an Email via SendGrid or SES.
-        """
-        logger.info(f"[EMAIL OUTBOUND -> {email_address} | {subject}]:\n{body}")
-        # In production: await sendgrid_client.send(...)
+        return await self._send("email", email_address, body, subject)
 
-    async def dispatch_fraud_alert(self, account_id: str, risk_level: RiskLevel, action: Action, amount: float, location: str):
-        """
-        Determines the appropriate communication channel and message based on risk severity.
-        """
-        # Mock lookup: in production these come from the user database
-        mock_phone = "+1555019999"
-        mock_email = f"{account_id}@mail.sentinel.internal"
-
-        if action == Action.FREEZE:
-            msg = f"URGENT: Sentinel froze a highly suspicious transaction of {amount} near {location}. Log into your Dashboard to review."
-            await self.send_sms(mock_phone, msg)
-            await self.send_email(mock_email, "Security Alert: Account Frozen", msg)
-            
-        elif action == Action.MFA or action == Action.REVIEW:
-            msg = f"Sentinel Alert: We intercepted an unusual transaction of {amount}. Please open your app to authorize or decline."
-            await self.send_sms(mock_phone, msg)
+    async def dispatch_fraud_alert(self, account_id: str, risk_level: RiskLevel, action: Action,
+                                   amount: float, location: str, phone_number: str | None = None,
+                                   email_address: str | None = None):
+        if not phone_number and not email_address:
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError("No customer notification recipient is configured")
+            return {"status": "NO_RECIPIENT"}
+        message = f"Sentinel fraud alert: action={action.value}, amount={amount}, location={location}"
+        results = []
+        if phone_number:
+            results.append(await self.send_sms(phone_number, message))
+        if email_address:
+            results.append(await self.send_email(email_address, "Sentinel fraud alert", message))
+        return {"status": "SENT", "deliveries": results}

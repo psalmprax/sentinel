@@ -2,7 +2,7 @@ import os
 import asyncio
 import aiohttp
 from typing import Dict, Any, List, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from sqlmodel import SQLModel, Field
 
@@ -30,7 +30,7 @@ class Webhook(SQLModel, table=True):
     is_active: bool = Field(default=True)
     retry_count: int = Field(default=3)
     timeout_seconds: int = Field(default=30)
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class WebhookDelivery(SQLModel, table=True):
@@ -44,7 +44,7 @@ class WebhookDelivery(SQLModel, table=True):
     response_body: Optional[str] = None
     attempts: int = Field(default=0)
     success: bool = Field(default=False)
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     delivered_at: Optional[str] = None
 
 
@@ -133,7 +133,7 @@ class WebhookService:
         import hashlib
         import json
         from sqlmodel import create_engine, Session
-        from datetime import datetime
+        from datetime import datetime, timezone
         
         engine = create_engine(self.db_url, echo=False)
         
@@ -148,7 +148,7 @@ class WebhookService:
             "Content-Type": "application/json",
             "X-Webhook-Signature": f"sha256={signature}",
             "X-Webhook-Event": event,
-            "X-Webhook-Timestamp": datetime.utcnow().isoformat()
+            "X-Webhook-Timestamp": datetime.now(timezone.utc).isoformat()
         }
         
         delivery = WebhookDelivery(
@@ -171,7 +171,7 @@ class WebhookService:
                     delivery.status_code = response.status
                     delivery.response_body = response_text[:1000]
                     delivery.success = 200 <= response.status < 300
-                    delivery.delivered_at = datetime.utcnow().isoformat()
+                    delivery.delivered_at = datetime.now(timezone.utc).isoformat()
         
         except asyncio.TimeoutError:
             delivery.response_body = "Timeout"

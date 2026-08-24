@@ -1,4 +1,6 @@
 from typing import List, Tuple, Set, Optional
+import logging
+
 from .models import Transaction, RiskLevel, Action
 from .ussd_adapter import ussd_adapter
 from .voice_biometrics import voice_scorer
@@ -8,26 +10,35 @@ from .ato_scorer import ato_scorer
 from .merchant_risk_scorer import merchant_risk_scorer
 from .deepfake_video_detector import video_detector
 from .chaos_mesh_defender import chaos_defender
+from .kyc_screening import kyc_service
+
+logger = logging.getLogger("sentinel.scorer")
 
 class Scorer:
+    # Amount thresholds are currency/market dependent; defaults reflect the
+    # Nigerian deployment and can be overridden per jurisdiction via env.
+    HIGH_VALUE_THRESHOLD = float(__import__("os").getenv("SCORING_HIGH_VALUE_THRESHOLD", "1000000"))
+    SUBSTANTIAL_THRESHOLD = float(__import__("os").getenv("SCORING_SUBSTANTIAL_THRESHOLD", "500000"))
+
     def __init__(self, mule_accounts: Set[str] = None, blacklisted_locations: Set[str] = None):
-        # Default mock data if none provided (useful for initial migration)
-        self.mule_accounts = mule_accounts if mule_accounts is not None else {"ACC001", "ACC999"}
-        self.blacklisted_locations = blacklisted_locations if blacklisted_locations is not None else {"LAGOS_OFFSHORE_IP", "PROXIED_VPN_01"}
+        production = __import__("os").getenv("ENV", "development").lower() == "production"
+        # Demo indicators are available only in development; production data must come from configured intelligence stores.
+        self.mule_accounts = mule_accounts if mule_accounts is not None else (set() if production else {"ACC001", "ACC999"})
+        self.blacklisted_locations = blacklisted_locations if blacklisted_locations is not None else (set() if production else {"LAGOS_OFFSHORE_IP", "PROXIED_VPN_01"})
         
     def calculate_risk(self, txn: Transaction) -> Tuple[float, List[str]]:
         score = 0.0
         flags = []
 
         # 1. Amount Threshold Check (Anomaly)
-        if txn.amount >= 1_000_000:
+        if txn.amount >= self.HIGH_VALUE_THRESHOLD:
             score += 40
             flags.append("HIGH_VALUE_TRANSACTION")
-        elif txn.amount > 500_000:
+        elif txn.amount > self.SUBSTANTIAL_THRESHOLD:
             score += 20
             flags.append("SUBSTANTIAL_AMOUNT")
 
-        # 2. Velocity / Pattern (Simplified Mock) - Case insensitive
+        # 2. Social Engineering Marker (description keyword rule)
         if txn.description and ("urgent" in txn.description.lower() or "immediately" in txn.description.lower()):
             score += 30
             flags.append("SOCIAL_ENGINEERING_MARKER")
@@ -77,39 +88,117 @@ class Scorer:
                 score += cb_result["risk_score"]
                 flags.extend(cb_result["flags"])
 
-        # 8. Crypto/VASP Risk (Phase 8)
+        # 8. Crypto/VASP Risk (Phase 8) — only with client-supplied signal data
         if txn.description and ("bit" in txn.description.lower() or "crypto" in txn.description.lower()):
-            crypto_result = crypto_scorer.score_crypto_request({
-                "wallet_address": txn.receiver_id,
-                "asset": "BTC", # Mock
-                "vasp_jurisdiction": "UNKNOWN"
-            })
+            crypto_payload = {"wallet_address": txn.receiver_id}
+            if txn.crypto_asset:
+                crypto_payload["asset"] = txn.crypto_asset
+            if txn.vasp_name:
+                crypto_payload["vasp_name"] = txn.vasp_name
+            if txn.vasp_jurisdiction:
+                crypto_payload["vasp_jurisdiction"] = txn.vasp_jurisdiction
+            crypto_result = crypto_scorer.score_crypto_request(crypto_payload)
             if crypto_result["risk_score"] > 0:
                 score += crypto_result["risk_score"]
                 flags.extend(crypto_result["flags"])
 
-        # 9. Merchant Risk & Terminals (Phase 9)
+        # 9. Merchant Risk & Terminals (Phase 9) — tenure/MCC only when provided;
+        # the merchant scorer treats missing tenure conservatively (365d default)
         if txn.terminal_id:
-            m_result = merchant_risk_scorer.calculate_merchant_score(txn.receiver_id, {
-                "tenure_days": 1, # Mock new terminal
+            terminal_payload = {
                 "volume_hour": txn.amount,
-                "mcc": "5411"
-            })
+            }
+            if txn.mcc:
+                terminal_payload["mcc"] = txn.mcc
+                terminal_payload["avg_txn"] = txn.amount
+            if txn.terminal_tenure_days is not None:
+                terminal_payload["tenure_days"] = txn.terminal_tenure_days
+            m_result = merchant_risk_scorer.calculate_merchant_score(txn.receiver_id, terminal_payload)
             if m_result["risk_score"] > 0:
                 score += m_result["risk_score"]
                 flags.extend(m_result["flags"])
 
-        # 10. Deepfake Video & Liveness (Phase 10)
-        if txn.channel == "MOBILE_ONBOARDING":
-            v_result = video_detector.analyze_video_stream(txn.sender_id, {
-                "facial_jitter_index": 0.4, # Mock
-                "blink_rate_bpm": 12
-            })
+        # 10. Deepfake Video & Liveness (Phase 10) — only when the client supplies
+        # actual video analysis signals; never fabricate them here.
+        if txn.channel == "MOBILE_ONBOARDING" and (
+            txn.video_facial_jitter is not None
+            or txn.video_texture_entropy is not None
+            or txn.video_blink_rate_bpm is not None
+            or txn.video_audio_sync_diff_ms is not None
+        ):
+            video_metadata = {}
+            if txn.video_facial_jitter is not None:
+                video_metadata["facial_jitter_index"] = txn.video_facial_jitter
+            if txn.video_texture_entropy is not None:
+                video_metadata["texture_entropy"] = txn.video_texture_entropy
+            if txn.video_blink_rate_bpm is not None:
+                video_metadata["blink_rate_bpm"] = txn.video_blink_rate_bpm
+            if txn.video_audio_sync_diff_ms is not None:
+                video_metadata["audio_visual_mismatch_ms"] = txn.video_audio_sync_diff_ms
+            v_result = video_detector.analyze_video_stream(txn.sender_id, video_metadata)
             if v_result["risk_score"] > 0:
                 score += v_result["risk_score"]
                 flags.extend(v_result["flags"])
 
-        # 11. Chaos Mesh Resilience (Phase 10)
+        # 11. KYC/AML Watchlist Screening (PEP, sanctions, known fraud)
+        kyc_result = kyc_service.screen_transaction(txn.sender_id, txn.receiver_id)
+        if kyc_result.risk_boost > 0:
+            score += kyc_result.risk_boost
+            flags.extend(kyc_result.flags)
+
+        # 12+13. Geographic Intelligence & Merchant Profile Analytics share a
+        # single short-lived session to keep per-transaction write overhead low.
+        if (txn.location or txn.ip_address or txn.terminal_id):
+            geo_result = None
+            ma_result = None
+            try:
+                from sqlmodel import Session as _Session
+                from .database import engine
+                from .merchant_analytics import merchant_service, MerchantProfile
+
+                needs_geo = bool(txn.location or txn.ip_address)
+                needs_merchant = bool(txn.terminal_id)
+
+                with _Session(engine) as analytics_session:
+                    if needs_geo:
+                        from .geo_intelligence import geo_service
+                        geo_result = geo_service.analyze_transaction_geography(
+                            analytics_session,
+                            transaction_id=txn.transaction_id,
+                            account_id=txn.sender_id,
+                            device_id=txn.device_fingerprint or txn.hardware_imei,
+                            ip_address=txn.ip_address,
+                            location=txn.location,
+                            timestamp=txn.timestamp,
+                        )  # commits internally
+
+                    if needs_merchant:
+                        profile = analytics_session.get(MerchantProfile, txn.terminal_id)
+                        ma_result = merchant_service.analyze_terminal(
+                            txn.terminal_id, txn.amount, txn.location or "", profile
+                        )
+                        # Track terminal activity so profiles build organically.
+                        if profile is None:
+                            profile = MerchantProfile(terminal_id=txn.terminal_id)
+                            analytics_session.add(profile)
+                        profile.total_transactions += 1
+                        profile.total_volume += float(txn.amount or 0)
+                        if profile.total_transactions > 0:
+                            profile.avg_transaction_amount = (
+                                profile.total_volume / profile.total_transactions
+                            )
+                        analytics_session.commit()
+            except Exception as exc:
+                logger.warning("Geo/merchant analytics skipped for %s: %s", txn.transaction_id, exc)
+
+            if geo_result and geo_result.get("risk_boost"):
+                score += geo_result["risk_boost"]
+                flags.extend(geo_result.get("flags", []))
+            if ma_result and ma_result.get("risk_boost"):
+                score += ma_result["risk_boost"]
+                flags.extend(ma_result["flags"])
+
+        # 14. Chaos Mesh Resilience (Phase 10)
         # Apply 'Safe-Fail' logic if the system is under stress
         score = chaos_defender.get_resilient_score(score, {"txn_id": txn.transaction_id})
 
@@ -151,5 +240,11 @@ class Scorer:
             analysis += "Suspicious routing detected through multiple intermediary nodes. "
         if "SANCTIONED_WALLET_MATCH" in flags:
             analysis += "Critical: Target blockchain address linked to sanctioned entity. "
-            
+        if "SANCTIONS_HIT" in flags:
+            analysis += "Critical: Transaction party matched a sanctions watchlist. "
+        if "PEP_MATCH" in flags:
+            analysis += "Transaction party identified as a politically exposed person. "
+        if "KNOWN_FRAUD_ACCOUNT" in flags:
+            analysis += "Transaction party appears on a known-fraud watchlist. "
+
         return analysis.strip()

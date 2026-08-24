@@ -1,0 +1,68 @@
+worker_processes auto;
+pid /tmp/nginx.pid;
+
+events { worker_connections 1024; }
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    sendfile on;
+    keepalive_timeout 65;
+    client_body_temp_path /tmp/client_body_temp;
+    proxy_temp_path /tmp/proxy_temp;
+
+    upstream backend_api { server backend:8000; }
+    upstream go_ingestion { server sentinel-go:8081; }
+    upstream frontend_server { server frontend:8080; }
+
+    server {
+        listen 8080;
+        server_name _;
+
+        location = /healthz {
+            return 200 "ok\n";
+            add_header Content-Type text/plain;
+        }
+
+        location / {
+            proxy_pass http://frontend_server;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location /v1/ {
+            proxy_pass http://backend_api;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Sentinel-Key "${SENTINEL_API_KEY}";
+            proxy_http_version 1.1;
+        }
+
+        location /ws/ {
+            proxy_pass http://backend_api;
+            proxy_set_header Host $host;
+            proxy_set_header X-Sentinel-Key "${SENTINEL_API_KEY}";
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+        }
+
+        location /ingest/ {
+            rewrite ^/ingest/(.*) /v1/$1 break;
+            proxy_pass http://go_ingestion;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Sentinel-Key "${SENTINEL_API_KEY}";
+        }
+
+        location = /metrics {
+            proxy_pass http://backend_api/metrics;
+            proxy_set_header X-Sentinel-Key "${SENTINEL_API_KEY}";
+        }
+    }
+}

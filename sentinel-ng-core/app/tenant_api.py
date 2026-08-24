@@ -119,7 +119,7 @@ async def score_transaction_tenant(
         channel=channel,
         location=location,
         description=description,
-        timestamp=datetime.utcnow().isoformat()
+        timestamp=datetime.now(timezone.utc).isoformat()
     )
     session.add(txn)
     session.commit()
@@ -337,4 +337,4 @@ async def get_case_referrals(
 
 
 # Import datetime
-from datetime import datetime
+from datetime import datetime, timezone

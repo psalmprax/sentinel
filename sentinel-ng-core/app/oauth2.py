@@ -2,7 +2,8 @@ import os
 import secrets
 import hashlib
 import time
-from datetime import datetime, timedelta
+import json
+from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
 from sqlmodel import SQLModel, Field
 from enum import Enum
@@ -26,7 +27,7 @@ class OAuthClient(SQLModel, table=True):
     scopes: str = Field(default="read,write")
     grant_types: str = Field(default="authorization_code,client_credentials")
     is_active: bool = Field(default=True)
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     expires_at: Optional[str] = None
 
 
@@ -41,7 +42,7 @@ class OAuthAccessToken(SQLModel, table=True):
     user_id: Optional[str] = None
     scopes: str = Field(default="read")
     expires_at: str
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class AuthorizationCode(SQLModel, table=True):
@@ -55,7 +56,7 @@ class AuthorizationCode(SQLModel, table=True):
     user_id: Optional[str] = None
     scopes: str = Field(default="read")
     expires_at: str
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class OAuth2Service:
@@ -87,7 +88,7 @@ class OAuth2Service:
             client_id=client_id,
             client_secret_hash=self.hash_secret(client_secret),
             name=name,
-            redirect_uris=str(redirect_uris),
+            redirect_uris=json.dumps(redirect_uris),
             scopes=",".join(scopes or ["read"]),
             grant_types=",".join(grant_types or ["authorization_code"]),
             tenant_id=tenant_id
@@ -125,11 +126,15 @@ class OAuth2Service:
             if not client or not client.is_active:
                 return {"error": "invalid_client"}
             
-            if redirect_uri not in eval(client.redirect_uris):
+            try:
+                registered_redirect_uris = json.loads(client.redirect_uris)
+            except (TypeError, json.JSONDecodeError):
+                return {"error": "invalid_client_metadata"}
+            if redirect_uri not in registered_redirect_uris:
                 return {"error": "invalid_redirect_uri"}
             
             code = secrets.token_urlsafe(32)
-            expires = (datetime.utcnow() + timedelta(minutes=10)).isoformat()
+            expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
             
             auth_code = AuthorizationCode(
                 code=code,
@@ -187,7 +192,7 @@ class OAuth2Service:
                 if not auth_code:
                     return {"error": "invalid_grant"}
                 
-                if datetime.fromisoformat(auth_code.expires_at) < datetime.utcnow():
+                if datetime.fromisoformat(auth_code.expires_at) < datetime.now(timezone.utc):
                     return {"error": "invalid_grant"}
                 
                 if auth_code.redirect_uri != redirect_uri:
@@ -195,7 +200,7 @@ class OAuth2Service:
                 
                 access_token = secrets.token_urlsafe(32)
                 refresh = secrets.token_urlsafe(32)
-                expires = (datetime.utcnow() + timedelta(hours=1)).isoformat()
+                expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
                 
                 token_entry = OAuthAccessToken(
                     access_token=access_token,
@@ -221,7 +226,7 @@ class OAuth2Service:
         
         elif grant_type == "client_credentials":
             access_token = secrets.token_urlsafe(32)
-            expires = (datetime.utcnow() + timedelta(hours=1)).isoformat()
+            expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
             
             with Session(engine) as session:
                 token_entry = OAuthAccessToken(
@@ -257,7 +262,7 @@ class OAuth2Service:
                 
                 access_token = secrets.token_urlsafe(32)
                 new_refresh = secrets.token_urlsafe(32)
-                expires = (datetime.utcnow() + timedelta(hours=1)).isoformat()
+                expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
                 
                 old_token.access_token = access_token
                 old_token.refresh_token = new_refresh
@@ -287,7 +292,7 @@ class OAuth2Service:
             if not token:
                 return None
             
-            if datetime.fromisoformat(token.expires_at) < datetime.utcnow():
+            if datetime.fromisoformat(token.expires_at) < datetime.now(timezone.utc):
                 return None
             
             return {

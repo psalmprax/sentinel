@@ -305,7 +305,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `REDIS_URL` | Redis connection URL | `redis://localhost:6380/0` |
 | `JWT_SECRET` | JWT signing secret | auto-generated |
 | `JWT_TTL_HOURS` | JWT token expiry (hours) | `24` |
-| `CORS_ALLOWED_ORIGINS` | Allowed CORS origins | `*` |
+| `CORS_ALLOWED_ORIGINS` | Explicit comma-separated trusted origins | `http://localhost:7400` (development only) |
 | `ENV` | Environment (development/production) | `development` |
 | `MODEL_DIR` | ML model persistence directory | `/tmp/sentinel_models` |
 | `PAYSIM_CSV_PATH` | Path to PaySim CSV dataset | `/tmp/paysim/PS_*.csv` |
@@ -313,7 +313,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `THREEDS_MERCHANT_ID` | 3DS merchant identifier | — |
 | `THREEDS_SERVER_URL` | 3DS directory server URL | — |
 | `BIOMETRIC_ENABLED` | Enable biometric auth | `false` |
-| `BIOMETRIC_PROVIDER` | Biometric service provider | `mock` |
+| `BIOMETRIC_PROVIDER` | Configured biometric service provider (must be real when enabled) | — |
 | `BVN_API_URL` | NIBSS BVN verification API URL | — |
 | `IP_ALLOWLIST` | Comma-separated IP allowlist | — |
 | `IP_DENYLIST` | Comma-separated IP denylist | — |
@@ -424,14 +424,17 @@ sentinel/
 
 ---
 
-## Platform Score: 95/100
+## Release Status: Staging Hardening Required
+
+The repository contains development fixtures and optional provider adapters. It is not a production certification; use `anti_hullicination.md` and the deployment runbook as the release gate.
+
 
 | Category | Score | Details |
 |----------|-------|---------|
 | Core Fraud Detection | 96% | Rules + ML + Graph + Geo + LSTM sequence detection |
 | ML/AI Sophistication | 92% | Ensemble + LSTM + H2O AutoML + PaySim training + Feature Store |
 | Multi-Bank Federation | 95% | Inter-bank alerts, case referrals, shared intelligence |
-| Production Hardening | 93% | K8s, DR failover, rate limiting, JWT, A/B testing |
+| Production Hardening | In progress | K8s, dependency-aware readiness, rate limiting, JWT, and explicit release gates |
 | Authentication | 95% | 3DS 2.0, biometrics (voice/face/fingerprint), mobile SDK |
 | Compliance | 95% | CBN-F-102, PCI-DSS mapped, KYC/AML, audit CSV export |
 

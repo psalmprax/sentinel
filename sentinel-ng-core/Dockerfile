@@ -14,5 +14,9 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
 COPY . .
+RUN addgroup --system app && adduser --system --ingroup app app \
+    && mkdir -p /app/data /app/models /tmp/sentinel \
+    && chown -R app:app /app /tmp/sentinel
+USER app
 EXPOSE 8000
 CMD ["python", "-m", "app.main"]

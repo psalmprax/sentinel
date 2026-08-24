@@ -1,0 +1,158 @@
+"""Centralized runtime configuration and production safety checks."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Iterable
+from urllib.parse import urlparse
+
+
+class ConfigurationError(RuntimeError):
+    """Raised when the process is configured unsafely for its runtime environment."""
+
+
+MOCK_PROVIDER_NAMES = {"mock", "demo", "test", "fake", "stub", "simulated"}
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    env: str
+    api_key: str | None
+    jwt_secret: str | None
+    database_url: str
+    nats_url: str
+    redis_url: str
+    cors_origins: tuple[str, ...]
+
+    @property
+    def is_production(self) -> bool:
+        return self.env == "production"
+
+
+def _required(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise ConfigurationError(f"{name} must be set")
+    return value
+
+
+def _require_url(name: str, allowed_schemes: Iterable[str]) -> str:
+    value = _required(name)
+    scheme = urlparse(value).scheme
+    if scheme not in set(allowed_schemes):
+        raise ConfigurationError(f"{name} must use one of: {', '.join(allowed_schemes)}")
+    return value
+
+
+def load_runtime_config(*, validate: bool = True) -> RuntimeConfig:
+    env = os.getenv("ENV", "development").strip().lower()
+    database_url = os.getenv("DATABASE_URL", "sqlite:///sentinel.db").strip()
+    nats_url = os.getenv("NATS_URL", "nats://localhost:4222").strip()
+    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0").strip()
+    cors_origins = tuple(
+        origin.strip()
+        for origin in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:7400").split(",")
+        if origin.strip()
+    )
+    config = RuntimeConfig(
+        env=env,
+        api_key=os.getenv("SENTINEL_API_KEY"),
+        jwt_secret=os.getenv("JWT_SECRET"),
+        database_url=database_url,
+        nats_url=nats_url,
+        redis_url=redis_url,
+        cors_origins=cors_origins,
+    )
+
+    if validate and config.is_production:
+        validate_production_config(config)
+    return config
+
+
+def validate_production_config(config: RuntimeConfig | None = None) -> None:
+    config = config or load_runtime_config(validate=False)
+    _required("SENTINEL_API_KEY")
+    jwt_secret = _required("JWT_SECRET")
+    if len(jwt_secret) < 32:
+        raise ConfigurationError("JWT_SECRET must contain at least 32 characters")
+    if config.database_url.startswith("sqlite"):
+        raise ConfigurationError("DATABASE_URL must use PostgreSQL in production")
+    if "sslmode=verify-full" not in config.database_url:
+        raise ConfigurationError("DATABASE_URL must enable sslmode=verify-full in production")
+    _require_url("DATABASE_URL", ("postgresql", "postgres"))
+    _require_url("NATS_URL", ("tls",))
+    _require_url("REDIS_URL", ("rediss",))
+    if not config.cors_origins or "*" in config.cors_origins:
+        raise ConfigurationError("CORS_ALLOWED_ORIGINS must explicitly list trusted origins")
+
+    # Provider names that describe fixtures or simulations are never valid in production,
+    # even when the corresponding feature flag is currently disabled.
+    for setting in (
+        "BIOMETRIC_PROVIDER",
+        "THREEDS_PROVIDER",
+        "NIBSS_PROVIDER",
+        "CORE_BANKING_PROVIDER",
+        "NOTIFICATION_PROVIDER",
+    ):
+        provider = os.getenv(setting, "").strip().lower()
+        if provider in MOCK_PROVIDER_NAMES:
+            raise ConfigurationError(f"{setting} cannot use a mock provider in production")
+
+    # These integrations must never silently turn a fraud decision into a demo result.
+    if os.getenv("THREEDS_ENABLED", "false").lower() == "true":
+        _required("THREEDS_SERVER_URL")
+        _required("THREEDS_API_KEY")
+    if os.getenv("BIOMETRIC_ENABLED", "false").lower() == "true":
+        _required("BIOMETRIC_PROVIDER_URL")
+        _required("BIOMETRIC_API_KEY")
+    if os.getenv("LIVENESS_ENABLED", "false").lower() == "true":
+        secret = _required("LIVENESS_ATTESTATION_SECRET")
+        if len(secret) < 32:
+            raise ConfigurationError("LIVENESS_ATTESTATION_SECRET must contain at least 32 characters")
+    if os.getenv("NIBSS_ENABLED", "false").lower() == "true":
+        _required("NIBSS_BVN_API_URL")
+        _required("NIBSS_FRAUD_API_URL")
+        _required("NIBSS_NIP_API_URL")
+        _required("NIBSS_BVN_API_KEY")
+        _required("NIBSS_FRAUD_API_KEY")
+        _required("NIBSS_NIP_API_KEY")
+    if os.getenv("CORE_BANKING_ENABLED", "false").lower() == "true":
+        _required("CORE_BANKING_URL")
+        _required("CORE_BANKING_API_KEY")
+    llm_provider = os.getenv("SENTINEL_LLM_PROVIDER", "none").lower()
+    if llm_provider == "google":
+        _required("GEMINI_API_KEY")
+    elif llm_provider == "openai":
+        _required("OPENAI_API_KEY")
+    elif llm_provider == "anthropic":
+        _required("ANTHROPIC_API_KEY")
+    elif llm_provider not in {"none", "google", "openai", "anthropic"}:
+        raise ConfigurationError(f"Unsupported SENTINEL_LLM_PROVIDER: {llm_provider}")
+
+    if os.getenv("NOTIFICATIONS_ENABLED", "false").lower() == "true":
+        _required("NOTIFICATION_PROVIDER_URL")
+        _required("NOTIFICATION_PROVIDER_API_KEY")
+
+    # Sanctions/PEP screening is a regulatory must: production refuses to
+    # start without an operator-supplied watchlist source that actually loads.
+    watchlist_path = os.getenv("KYC_WATCHLIST_PATH", "").strip()
+    if not watchlist_path:
+        raise ConfigurationError("KYC_WATCHLIST_PATH must point to a populated watchlist file in production")
+    try:
+        import json
+        with open(watchlist_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not any(
+            data.get(key) for key in ("pep", "sanctions", "known_fraud")
+        ):
+            raise ConfigurationError(f"KYC_WATCHLIST_PATH file is empty: {watchlist_path}")
+    except ConfigurationError:
+        raise
+    except Exception as exc:
+        raise ConfigurationError(f"KYC_WATCHLIST_PATH file cannot be loaded: {watchlist_path} ({exc})") from exc
+
+
+def assert_production_startup() -> RuntimeConfig:
+    """Validate production configuration and return the immutable runtime config."""
+    return load_runtime_config(validate=True)

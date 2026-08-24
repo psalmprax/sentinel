@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
 	"log"
+	"net/url"
 	"os"
 	"strings"
 
@@ -17,7 +20,10 @@ var RDB *redis.Client
 func InitDB() {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		dsn = "sqlite:///data/sentinel.db" // Fallback matching Python
+		if isProduction() {
+			log.Fatal("DATABASE_URL must be set in production")
+		}
+		dsn = "sqlite:///data/sentinel.db"
 	}
 
 	var err error
@@ -45,10 +51,27 @@ func InitDB() {
 func InitRedis() {
 	redisURL := os.Getenv("REDIS_URL")
 	if redisURL == "" {
-		redisURL = "localhost:6379"
+		if isProduction() {
+			log.Fatal("REDIS_URL must be set in production")
+		}
+		redisURL = "redis://localhost:6379/0"
 	}
-	RDB = redis.NewClient(&redis.Options{
-		Addr: redisURL,
-	})
-	log.Println("Connected to Redis for Sentinel BotShield")
+	parsed, err := url.Parse(redisURL)
+	if err != nil || parsed.Host == "" {
+		log.Fatalf("Invalid REDIS_URL: %v", err)
+	}
+	password, _ := parsed.User.Password()
+	options := &redis.Options{
+		Addr:     parsed.Host,
+		Password: password,
+		DB:       0,
+	}
+	if parsed.Scheme == "rediss" {
+		options.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	RDB = redis.NewClient(options)
+	if err := RDB.Ping(context.Background()).Err(); err != nil && isProduction() {
+		log.Fatalf("Redis is unavailable in production: %v", err)
+	}
+	log.Println("Redis client initialized for Sentinel BotShield")
 }

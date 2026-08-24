@@ -2,12 +2,17 @@
 FROM node:20-alpine AS build-stage
 WORKDIR /app
 COPY package*.json ./
-RUN npm install
+RUN npm ci
 COPY . .
 RUN npm run build
 
 # Stage 2: Production
-FROM nginx:stable-alpine AS production-stage
+FROM nginx:1.27-alpine AS production-stage
+RUN mkdir -p /tmp/client_body_temp /tmp/proxy_temp \
+    && chown -R nginx:nginx /tmp /var/cache/nginx /var/log/nginx /etc/nginx
 COPY --from=build-stage /app/dist /usr/share/nginx/html
-EXPOSE 80
+COPY nginx.conf /etc/nginx/nginx.conf
+RUN chown -R nginx:nginx /usr/share/nginx/html /etc/nginx/nginx.conf
+USER nginx
+EXPOSE 8080
 CMD ["nginx", "-g", "daemon off;"]

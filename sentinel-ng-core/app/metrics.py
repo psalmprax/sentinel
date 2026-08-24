@@ -1,7 +1,7 @@
 import os
 import time
 from typing import Dict, List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import redis
 
 
@@ -93,14 +93,14 @@ class MetricsService:
             "status_codes": status_counts,
             "actions": action_counts,
             "risk_distribution": risk_distribution,
-            "timestamp": datetime.utcnow().isoformat()
+            "timestamp": datetime.now(timezone.utc).isoformat()
         }
     
     def get_fraud_trends(self, days: int = 7) -> List[Dict]:
         trends = []
         
         for day in range(days):
-            date = datetime.utcnow() - timedelta(days=day)
+            date = datetime.now(timezone.utc) - timedelta(days=day)
             day_key = date.strftime("%Y-%m-%d")
             
             total = self.redis.get(f"fraud:day:{day_key}:total") or 0

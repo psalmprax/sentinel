@@ -6,9 +6,27 @@ try:
 except ImportError:
     HAS_STRAWBERRY = False
 
-if HAS_STRAWBERRY:
-from datetime import datetime
+if not HAS_STRAWBERRY:
+    class _FallbackStrawberry:
+        def type(self, cls=None):
+            return cls if cls is not None else (lambda value: value)
 
+        def field(self, fn=None):
+            return fn if fn is not None else (lambda value: value)
+
+        def mutation(self, fn=None):
+            return fn if fn is not None else (lambda value: value)
+
+        class _Schema:
+            def __init__(self, *args, **kwargs):
+                self.query = kwargs.get("query")
+                self.mutation = kwargs.get("mutation")
+
+        Schema = _Schema
+
+    strawberry = _FallbackStrawberry()
+
+from datetime import datetime, timezone
 
 @strawberry.type
 class Transaction:
@@ -23,7 +41,6 @@ class Transaction:
     recommended_action: str
     timestamp: str
 
-
 @strawberry.type
 class RiskAssessment:
     transaction_id: str
@@ -32,7 +49,6 @@ class RiskAssessment:
     recommended_action: str
     flags: str
     analysis: str
-
 
 @strawberry.type
 class FraudCase:
@@ -43,7 +59,6 @@ class FraudCase:
     assigned_to: Optional[str]
     created_at: str
 
-
 @strawberry.type
 class Alert:
     alert_id: str
@@ -52,7 +67,6 @@ class Alert:
     account_id: str
     description: str
     created_at: str
-
 
 @strawberry.type
 class Query:
@@ -163,7 +177,6 @@ class Query:
     def alerts(self, severity: Optional[str] = None, limit: int = 50) -> List[Alert]:
         return []
 
-
 @strawberry.type
 class Mutation:
     @strawberry.mutation
@@ -183,23 +196,17 @@ class Mutation:
             status="open",
             priority=priority,
             assigned_to=None,
-            created_at=datetime.utcnow().isoformat()
+            created_at=datetime.now(timezone.utc).isoformat()
         )
     
     @strawberry.mutation
     def resolve_case(self, case_id: str, resolution: str) -> bool:
         from app.case_management import case_service, CaseStatus
-        
         return case_service.update_case(
             case_id=case_id,
             status=CaseStatus.RESOLVED,
-            resolution=resolution
+            resolution=resolution,
         )
 
 
 schema = strawberry.Schema(query=Query, mutation=Mutation)
-
-else:
-    schema = None
-    Query = None
-    Mutation = None

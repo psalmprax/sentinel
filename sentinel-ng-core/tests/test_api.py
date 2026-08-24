@@ -4,7 +4,7 @@ from app.main import app
 import os
 
 client = TestClient(app)
-API_KEY = os.getenv("SENTINEL_API_KEY", "2348000000101")
+API_KEY = os.getenv("SENTINEL_API_KEY", "test-only-api-key")
 HEADERS = {"X-Sentinel-Key": API_KEY}
 
 def test_root():
@@ -17,10 +17,11 @@ def test_health():
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
 
-def test_ready():
+def test_ready_reports_dependency_state():
     response = client.get("/v1/ready")
-    assert response.status_code == 200
-    assert response.json()["status"] == "ready"
+    assert response.status_code in (200, 503)
+    assert response.json()["status"] in ("ready", "not_ready")
+    assert "checks" in response.json()
 
 def test_score_unauthorized():
     response = client.post("/v1/score", json={"transaction_id": "test"})
@@ -67,7 +68,7 @@ def test_get_staff_risk():
     assert data["branch_id"] == "B099"
     assert data["risk_score"] > 80
     assert "OFF_HOURS_SYSTEM_ACCESS" in data["alerts"]
-    assert "RESTRICED_BRANCH_ACCESS_ATTEMPT" in data["alerts"]
+    assert "RESTRICTED_BRANCH_ACCESS_ATTEMPT" in data["alerts"]
 
 def test_ato_session_validation():
     """Verify ATO session detection (token/device fraud)."""

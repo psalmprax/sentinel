@@ -10,8 +10,14 @@ from sentinel_sdk.client import SentinelClient, Transaction
 async def verify_phase7_defenses():
     print("🚀 Verifying Phase 7: Advanced Channels & Regulatory Hardening...")
     
-    # In a real test, the server would be running. We'll use a mockable approach or assume local dev server.
-    client = SentinelClient(api_key="sentinel-dev-key", base_url="http://localhost:8000")
+    # Credentials and endpoint must be supplied by the operator running the verification.
+    api_key = os.getenv("SENTINEL_API_KEY")
+    if not api_key:
+        raise RuntimeError("SENTINEL_API_KEY must be set")
+    client = SentinelClient(
+        api_key=api_key,
+        base_url=os.getenv("SENTINEL_BASE_URL", "http://localhost:7400"),
+    )
     
     # 1. Test USSD SIM Swap Protection
     print("\n--- [1] Testing USSD SIM Swap Protection ---")
