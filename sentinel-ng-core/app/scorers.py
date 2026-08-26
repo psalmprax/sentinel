@@ -1,4 +1,4 @@
-from typing import List, Tuple, Set, Optional
+from typing import List, Tuple, Set, Optional, Dict
 import logging
 
 from .models import Transaction, RiskLevel, Action
@@ -26,7 +26,16 @@ class Scorer:
         self.mule_accounts = mule_accounts if mule_accounts is not None else (set() if production else {"ACC001", "ACC999"})
         self.blacklisted_locations = blacklisted_locations if blacklisted_locations is not None else (set() if production else {"LAGOS_OFFSHORE_IP", "PROXIED_VPN_01"})
         
-    def calculate_risk(self, txn: Transaction) -> Tuple[float, List[str]]:
+    def calculate_risk(self, txn: Transaction, trace: Optional[List[Dict]] = None) -> Tuple[float, List[str]]:
+        """
+        Score a transaction. When `trace` (a list) is passed, every rule that
+        contributes points appends {"rule", "points", "flags"} entries so
+        callers can explain the score line-by-line without changing behavior.
+        """
+        def _record(rule: str, points: float, rule_flags: List[str]):
+            if trace is not None and points:
+                trace.append({"rule": rule, "points": points, "flags": list(rule_flags)})
+
         score = 0.0
         flags = []
 
@@ -34,24 +43,29 @@ class Scorer:
         if txn.amount >= self.HIGH_VALUE_THRESHOLD:
             score += 40
             flags.append("HIGH_VALUE_TRANSACTION")
+            _record("HIGH_VALUE_TRANSACTION", 40, ["HIGH_VALUE_TRANSACTION"])
         elif txn.amount > self.SUBSTANTIAL_THRESHOLD:
             score += 20
             flags.append("SUBSTANTIAL_AMOUNT")
+            _record("SUBSTANTIAL_AMOUNT", 20, ["SUBSTANTIAL_AMOUNT"])
 
         # 2. Social Engineering Marker (description keyword rule)
         if txn.description and ("urgent" in txn.description.lower() or "immediately" in txn.description.lower()):
             score += 30
             flags.append("SOCIAL_ENGINEERING_MARKER")
+            _record("SOCIAL_ENGINEERING_MARKER", 30, ["SOCIAL_ENGINEERING_MARKER"])
 
         # 3. Location Risk
         if txn.location in self.blacklisted_locations:
             score += 50
             flags.append("BLACKLISTED_IP_GEOGRAPHY")
+            _record("BLACKLISTED_IP_GEOGRAPHY", 50, ["BLACKLISTED_IP_GEOGRAPHY"])
 
         # 4. Intelligence Mesh (Mule Check)
         if txn.receiver_id in self.mule_accounts:
             score += 60
             flags.append("KNOWN_MULE_NETWORK_LINK")
+            _record("KNOWN_MULE_NETWORK_LINK", 60, ["KNOWN_MULE_NETWORK_LINK"])
 
         # 5. USSD Specific Ingestion (Phase 7)
         if txn.channel == "USSD" or txn.ussd_imsi:
@@ -64,9 +78,11 @@ class Scorer:
             if ussd_result["decision"] == "BLOCK":
                 score += 80
                 flags.extend(ussd_result["flags"])
+                _record("USSD_SESSION_BLOCK", 80, ussd_result["flags"])
             elif ussd_result["risk_score"] > 0:
                 score += ussd_result["risk_score"]
                 flags.extend(ussd_result["flags"])
+                _record("USSD_SESSION_RISK", ussd_result["risk_score"], ussd_result["flags"])
 
         # 6. Voice Biometrics (Phase 7)
         if txn.voice_sample_hash:
@@ -76,9 +92,11 @@ class Scorer:
             if voice_result["recommendation"] == "BLOCK_VOICE_AUTH":
                 score += 70
                 flags.extend(voice_result["flags"])
+                _record("VOICE_BIOMETRIC_BLOCK", 70, voice_result["flags"])
             elif voice_result["risk_score"] > 0:
                 score += voice_result["risk_score"]
                 flags.extend(voice_result["flags"])
+                _record("VOICE_BIOMETRIC_RISK", voice_result["risk_score"], voice_result["flags"])
 
         # 7. Cross-border & AML (Phase 8)
         # Check channel or presence of wire metadata
@@ -87,6 +105,7 @@ class Scorer:
             if cb_result["risk_score"] > 0:
                 score += cb_result["risk_score"]
                 flags.extend(cb_result["flags"])
+                _record("CROSS_BORDER_AML", cb_result["risk_score"], cb_result["flags"])
 
         # 8. Crypto/VASP Risk (Phase 8) — only with client-supplied signal data
         if txn.description and ("bit" in txn.description.lower() or "crypto" in txn.description.lower()):
@@ -101,6 +120,7 @@ class Scorer:
             if crypto_result["risk_score"] > 0:
                 score += crypto_result["risk_score"]
                 flags.extend(crypto_result["flags"])
+                _record("CRYPTO_VASP_RISK", crypto_result["risk_score"], crypto_result["flags"])
 
         # 9. Merchant Risk & Terminals (Phase 9) — tenure/MCC only when provided;
         # the merchant scorer treats missing tenure conservatively (365d default)
@@ -117,6 +137,7 @@ class Scorer:
             if m_result["risk_score"] > 0:
                 score += m_result["risk_score"]
                 flags.extend(m_result["flags"])
+                _record("MERCHANT_TERMINAL_RISK", m_result["risk_score"], m_result["flags"])
 
         # 10. Deepfake Video & Liveness (Phase 10) — only when the client supplies
         # actual video analysis signals; never fabricate them here.
@@ -139,12 +160,14 @@ class Scorer:
             if v_result["risk_score"] > 0:
                 score += v_result["risk_score"]
                 flags.extend(v_result["flags"])
+                _record("DEEPFAKE_VIDEO_RISK", v_result["risk_score"], v_result["flags"])
 
         # 11. KYC/AML Watchlist Screening (PEP, sanctions, known fraud)
         kyc_result = kyc_service.screen_transaction(txn.sender_id, txn.receiver_id)
         if kyc_result.risk_boost > 0:
             score += kyc_result.risk_boost
             flags.extend(kyc_result.flags)
+            _record("KYC_WATCHLIST", kyc_result.risk_boost, kyc_result.flags)
 
         # 12+13. Geographic Intelligence & Merchant Profile Analytics share a
         # single short-lived session to keep per-transaction write overhead low.
@@ -194,9 +217,11 @@ class Scorer:
             if geo_result and geo_result.get("risk_boost"):
                 score += geo_result["risk_boost"]
                 flags.extend(geo_result.get("flags", []))
+                _record("GEO_INTELLIGENCE", geo_result["risk_boost"], geo_result.get("flags", []))
             if ma_result and ma_result.get("risk_boost"):
                 score += ma_result["risk_boost"]
                 flags.extend(ma_result["flags"])
+                _record("MERCHANT_ANALYTICS", ma_result["risk_boost"], ma_result["flags"])
 
         # 14. Chaos Mesh Resilience (Phase 10)
         # Apply 'Safe-Fail' logic if the system is under stress
@@ -204,6 +229,8 @@ class Scorer:
 
         # Cap score at 100
         score = min(score, 100)
+        if trace is not None and score >= 100 and sum(r["points"] for r in trace) > 100:
+            trace.append({"rule": "SCORE_CAPPED_AT_100", "points": round(100 - sum(r["points"] for r in trace), 2), "flags": []})
         return score, flags
 
     def get_recommendation(self, score: float) -> Tuple[RiskLevel, Action]:

@@ -1,0 +1,215 @@
+"""
+Entity Resolution
+=================
+Links accounts into clusters through shared identifiers (devices, IPs,
+emails, phone numbers). Shared-device discovery is the single highest-signal
+fraud feature in consumer fraud: one handset operating 14 "different"
+customers is a fraud ring regardless of what each individual transaction
+looks like.
+
+Clustering uses union-find over the identifier graph — two accounts are in
+the same cluster iff they share at least one identifier. Clusters are
+computed on demand from the link table (no stale in-memory state).
+"""
+import logging
+from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Set
+
+from sqlmodel import Field, SQLModel, Session, select
+
+from .database import engine
+from .models import Transaction
+
+logger = logging.getLogger("sentinel.entity_resolution")
+
+# A cluster above this size stops being "shared device" and becomes
+# "shared infrastructure" (telco NAT, cyber café) — flagged differently.
+INFRASTRUCTURE_CLUSTER_SIZE = int(__import__("os").getenv("ENTITY_INFRASTRUCTURE_CLUSTER_SIZE", "25"))
+
+
+class EntityLink(SQLModel, table=True):
+    """An observed association between an account and an identifier."""
+    __tablename__ = "entity_link"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: str = Field(index=True)
+    identifier_type: str = Field(index=True)   # DEVICE | IP | EMAIL | PHONE
+    identifier_value: str = Field(index=True)  # normalized value (hashed for IP/EMAIL/PHONE)
+    first_seen: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    last_seen: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    source: str = "transaction"                # transaction | registration | manual
+
+
+class EntityResolutionService:
+    """Identifier linking + union-find clustering over the entity graph."""
+
+    def __init__(self, engine=engine):
+        self.engine = engine
+
+    # ── Identifier normalization ──
+    @staticmethod
+    def _normalize(identifier_type: str, raw_value: Optional[str]) -> Optional[str]:
+        if not raw_value or not raw_value.strip():
+            return None
+        value = raw_value.strip().lower()
+        if identifier_type in ("IP", "EMAIL", "PHONE"):
+            # PII minimization: only the keyed hash is persisted for direct
+            # identifiers; devices fingerprints are already opaque.
+            import hashlib
+            from .security import get_sentinel_api_key
+            pepper = __import__("os").getenv("ENTITY_LINK_PEPPER", "") or (get_sentinel_api_key() or "sentinel-entity-pepper")
+            return hashlib.sha256(f"{identifier_type}:{pepper}:{value}".encode()).hexdigest()
+        return value
+
+    def _link(self, session: Session, account_id: str, identifier_type: str,
+              normalized_value: str, source: str) -> None:
+        existing = session.exec(
+            select(EntityLink)
+            .where(EntityLink.account_id == account_id)
+            .where(EntityLink.identifier_type == identifier_type)
+            .where(EntityLink.identifier_value == normalized_value)
+        ).first()
+        if existing:
+            existing.last_seen = datetime.now(timezone.utc).isoformat()
+            session.add(existing)
+        else:
+            session.add(EntityLink(
+                account_id=account_id,
+                identifier_type=identifier_type,
+                identifier_value=normalized_value,
+                source=source,
+            ))
+
+    def link_identifiers(self, links: List[Dict], source: str = "manual") -> Dict[str, int]:
+        """
+        Bulk-link identifiers. Each item: {account_id, identifier_type,
+        value}. Types: DEVICE, IP, EMAIL, PHONE. Returns counts.
+        """
+        added = updated = 0
+        with Session(self.engine) as session:
+            before = len(session.exec(select(EntityLink)).all())
+            for item in links:
+                account_id = (item.get("account_id") or "").strip()
+                itype = (item.get("identifier_type") or "").strip().upper()
+                normalized = self._normalize(itype, item.get("value"))
+                if not account_id or not normalized:
+                    continue
+                self._link(session, account_id, itype, normalized, source)
+            session.commit()
+            after = len(session.exec(select(EntityLink)).all())
+            added = max(after - before, 0)
+            updated = len(links) - added
+        return {"links_added": added, "links_refreshed": max(updated, 0)}
+
+    def link_from_transaction(self, txn: Transaction) -> None:
+        """Best-effort auto-linking on the scoring path — never blocks scoring."""
+        try:
+            links = []
+            for party in ("sender_id", "receiver_id"):
+                account_id = getattr(txn, party, None)
+                if not account_id:
+                    continue
+                if txn.device_fingerprint:
+                    links.append({"account_id": account_id, "identifier_type": "DEVICE", "value": txn.device_fingerprint})
+                if txn.hardware_imei:
+                    links.append({"account_id": account_id, "identifier_type": "DEVICE", "value": txn.hardware_imei})
+                if txn.ip_address:
+                    links.append({"account_id": account_id, "identifier_type": "IP", "value": txn.ip_address})
+            if links:
+                self.link_identifiers(links, source="transaction")
+        except Exception as exc:
+            logger.warning("[ENTITY] Auto-link skipped for %s: %s", txn.transaction_id, exc)
+
+    def get_cluster(self, account_id: str) -> Dict:
+        """
+        Return the full cluster containing this account via union-find over
+        shared identifiers, including WHICH identifiers connect them.
+        """
+        with Session(self.engine) as session:
+            all_links = session.exec(
+                select(EntityLink).where(EntityLink.account_id == account_id)
+            ).all()
+            if not all_links:
+                return {
+                    "account_id": account_id,
+                    "cluster_size": 1,
+                    "linked_accounts": [],
+                    "shared_identifiers": [],
+                    "classification": "NO_LINKS_OBSERVED",
+                }
+
+            seed_ids = {(l.identifier_type, l.identifier_value) for l in all_links}
+
+            # Fetch every link sharing any of the seed identifiers.
+            related: List[EntityLink] = []
+            for itype, ivalue in list(seed_ids)[:200]:  # bound the IN-clause fan-out
+                related.extend(session.exec(
+                    select(EntityLink)
+                    .where(EntityLink.identifier_type == itype)
+                    .where(EntityLink.identifier_value == ivalue)
+                ).all())
+
+            parent: Dict[str, str] = {}
+
+            def find(x: str) -> str:
+                while parent.setdefault(x, x) != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            def union(a: str, b: str):
+                ra, rb = find(a), find(b)
+                if ra != rb:
+                    parent[max(ra, rb)] = min(ra, rb)
+
+            identifier_to_accounts: Dict[tuple, Set[str]] = defaultdict(set)
+            for link in related:
+                union(link.account_id, link.account_id)
+                identifier_to_accounts[(link.identifier_type, link.identifier_value)].add(link.account_id)
+
+            for (itype, ivalue), accounts in identifier_to_accounts.items():
+                if (itype, ivalue) in seed_ids or len(accounts) > 1:
+                    accounts_list = sorted(accounts)
+                    for other in accounts_list[1:]:
+                        union(accounts_list[0], other)
+
+            root = find(account_id)
+            cluster_members = sorted(a for a in parent.keys() if find(a) == root)
+
+            shared = []
+            for (itype, ivalue), accounts in identifier_to_accounts.items():
+                overlap = cluster_member_overlap = set(accounts) & set(cluster_members)
+                if len(cluster_member_overlap) >= 2 and (itype, ivalue) in seed_ids:
+                    shared.append({
+                        "identifier_type": itype,
+                        "identifier_hash": ivalue[:16] + ("…" if len(ivalue) > 16 else ""),
+                        "linked_accounts": len(cluster_member_overlap),
+                    })
+
+            linked_accounts = [a for a in cluster_members if a != account_id]
+
+            if len(cluster_members) >= INFRASTRUCTURE_CLUSTER_SIZE:
+                classification = "SHARED_INFRASTRUCTURE"
+            elif len(cluster_members) > 1:
+                classification = "LINKED_CLUSTER"
+            else:
+                classification = "ISOLATED"
+
+            return {
+                "account_id": account_id,
+                "cluster_size": len(cluster_members),
+                "linked_accounts": linked_accounts[:100],
+                "shared_identifiers": sorted(shared, key=lambda s: -s["linked_accounts"])[:20],
+                "classification": classification,
+                "risk_note": (
+                    "Cluster exceeds infrastructure threshold; device-sharing signal is weak."
+                    if classification == "SHARED_INFRASTRUCTURE"
+                    else "Accounts share at least one unique identifier."
+                    if classification == "LINKED_CLUSTER"
+                    else ""
+                ),
+            }
+
+
+entity_resolution = EntityResolutionService()

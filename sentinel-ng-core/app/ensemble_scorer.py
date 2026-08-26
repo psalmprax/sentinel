@@ -298,6 +298,35 @@ class EnsembleScorer:
         self.metrics["evaluation_set"] = evaluation_set
         self._save()
 
+        # Governance: register the artifact (DRAFT in production, auto-approved in dev).
+        try:
+            from .model_registry import model_registry
+            model_registry.register(
+                name="ensemble",
+                artifact_path=ENSEMBLE_PATH,
+                algorithm="xgboost+rf+nn+logistic_softvote",
+                dataset_source="operator_submitted",
+                dataset_samples=len(X),
+                metrics=self.metrics,
+                notes=f"trained via {__name__}.train",
+            )
+        except Exception as exc:
+            logger.warning("[ENSEMBLE] Model registration failed: %s", exc)
+
+        # Drift monitoring: capture reference distributions from training data.
+        try:
+            from .drift_monitor import drift_monitor
+            names = [f"f{i}" for i in range(len(X[0]))] if X else []
+            try:
+                from .ml_pipeline import FEATURE_NAMES as _FEATURE_NAMES
+                if _FEATURE_NAMES and len(_FEATURE_NAMES) == len(names):
+                    names = list(_FEATURE_NAMES)
+            except Exception:
+                pass
+            drift_monitor.set_reference(X, names, source="ensemble_train", n_samples=len(X))
+        except Exception as exc:
+            logger.warning("[ENSEMBLE] Drift reference capture failed: %s", exc)
+
         logger.info(f"[ENSEMBLE] Training complete. Metrics: {self.metrics}")
         return self.metrics
 

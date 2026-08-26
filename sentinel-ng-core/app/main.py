@@ -31,6 +31,14 @@ from .database import init_db, get_session, engine
 from .websockets import notifier
 from .broker import SentinelBroker
 from .admin import router as admin_router
+# Platform feature modules — imported for SQLModel table registration and routes.
+from .graph_store import graph_store as _graph_store
+from .payment_hold import payment_hold_service as _payment_hold_service
+from .entity_resolution import entity_resolution as _entity_resolution
+from .behavioral_biometrics import BehaviorProfile as _BehaviorProfile  # noqa: F401
+from .model_registry import ModelRecord as _ModelRecord  # noqa: F401
+from .bulk_scoring import BulkJob as _BulkJob  # noqa: F401
+from .platform_routes import router as platform_router, admin_router as platform_admin_router
 from .claims import router as claims_router
 from .tenant_api import router as tenant_router
 from .api_key_routes import router as api_key_router
@@ -74,8 +82,15 @@ async def lifespan(app: FastAPI):
     init_db()
     from .migrations import run_migrations
     run_migrations()
+    # Restore the transaction graph from persisted edges so network analysis
+    # survives restarts.
+    try:
+        _graph_store.restore_into(_get_fraud_graph())
+    except Exception as exc:
+        logger.warning("Graph restore skipped: %s", exc)
+    # Start payment-hold expiry sweeper (review timeouts).
+    hold_sweeper_task = asyncio.create_task(_payment_hold_service.run_sweeper_forever())
     # Start NATS connector in background (non-blocking)
-    import asyncio
     asyncio.create_task(broker.start_background_connector())
     
     # Log active provider from env directly to avoid heavy imports
@@ -92,6 +107,7 @@ async def lifespan(app: FastAPI):
     print("[BOOT] SentinelNG Core lifespan active")
     yield
     # Shutdown
+    hold_sweeper_task.cancel()
     await broker.disconnect()
 
 # Initialize FastAPI with Rate Limiting and Doc Security
@@ -236,6 +252,14 @@ app.include_router(api_key_router)
 app.include_router(metrics_router)
 app.include_router(cases_router)
 app.include_router(audit_router)
+app.include_router(platform_router)
+app.include_router(platform_admin_router)
+
+
+def _get_fraud_graph():
+    """Lazy import to avoid circulars at module load."""
+    from .graph_network import fraud_graph
+    return fraud_graph
 
 # Jurisdiction-neutral rails surface (identity, fraud intel, name inquiry, regulatory export)
 from .jurisdiction_routes import router as jurisdiction_router
@@ -325,6 +349,26 @@ async def score_transaction(request: Request, txn: Transaction, session: Session
     session.add(txn)
     session.commit()
     session.refresh(txn)
+
+    # Best-effort enrichment: identifier linking (entity clusters) and
+    # persistent graph edge. Never blocks or fails scoring.
+    try:
+        _entity_resolution.link_from_transaction(txn)
+        _graph_store.persist_edge(
+            sender=txn.sender_id,
+            receiver=txn.receiver_id,
+            amount=float(txn.amount),
+            timestamp=txn.timestamp or "",
+            transaction_id=txn.transaction_id,
+            channel=txn.channel or "",
+        )
+        _get_fraud_graph().add_transaction(
+            sender=txn.sender_id, receiver=txn.receiver_id, amount=float(txn.amount),
+            timestamp=txn.timestamp or "", transaction_id=txn.transaction_id,
+            channel=txn.channel or "",
+        )
+    except Exception as exc:
+        logger.warning("Enrichment hooks skipped for %s: %s", txn.transaction_id, exc)
 
     score, flags = scorer.calculate_risk(txn)
     level, action = scorer.get_recommendation(score)

@@ -141,6 +141,13 @@ class MLScorer:
         # 2. Build feature vector in the correct order
         feature_vector = [features_dict.get(f, 0.0) for f in FEATURE_NAMES]
 
+        # Record served features for drift monitoring (bounded window).
+        try:
+            from .drift_monitor import drift_monitor
+            drift_monitor.record({name: features_dict.get(name, 0.0) for name in FEATURE_NAMES})
+        except Exception:
+            pass
+
         # 3. Get ML probability
         ml_probability = self.model.predict_proba(feature_vector)
         ml_score = ml_probability * 100  # Convert to 0-100 scale

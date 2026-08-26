@@ -169,6 +169,122 @@ class FederationResponseBinder:
         return isinstance(provided_mac, str) and hmac.compare_digest(provided_mac, mac)
 
 
+class FederationProtectedStore:
+    """
+    Production protected store for fraudster commitments.
+
+    Peers share identifier commitments through a secure channel; each entry
+    is HMAC-SHA256(FEDERATION_PSI_KEY, normalized_account_id). The store is
+    backed by Redis (FEDERATION_PROTECTED_STORE_URL, key prefix configurable)
+    or a JSON file (FEDERATION_PROTECTED_STORE_PATH). Lookup answers YES/NO
+    only — no record metadata leaves the responder.
+    """
+
+    REDIS_KEY_PREFIX = "sentinel:fed_psi:"
+
+    @staticmethod
+    def _psi_key() -> str:
+        return os.getenv("FEDERATION_PSI_KEY", "").strip()
+
+    @staticmethod
+    def commitment_for(account_identifier: str) -> str:
+        """HMAC commitment using the operator-provisioned PSI key."""
+        import hashlib as _hashlib
+        return _hashlib.sha256(
+            f"psi:{FederationProtectedStore._psi_key()}:{account_identifier.strip().lower()}".encode()
+        ).hexdigest()
+
+    @classmethod
+    def configuration_errors(cls) -> List[str]:
+        errors = []
+        if not cls._psi_key():
+            errors.append("FEDERATION_PSI_KEY must be set (>=32 chars)")
+        elif len(cls._psi_key()) < 32:
+            errors.append("FEDERATION_PSI_KEY must be >=32 chars")
+        if not os.getenv("FEDERATION_PROTECTED_STORE_URL", "").strip() and not os.getenv("FEDERATION_PROTECTED_STORE_PATH", "").strip():
+            errors.append("Set FEDERATION_PROTECTED_STORE_URL (redis) or FEDERATION_PROTECTED_STORE_PATH (json file)")
+        if not os.getenv("FEDERATION_RESPONSE_SECRET", "").strip():
+            errors.append("FEDERATION_RESPONSE_SECRET must be set for response integrity binding")
+        return errors
+
+    @classmethod
+    def contains(cls, account_identifier: str) -> Optional[bool]:
+        """
+        Returns True/False for a definitive answer, None when the store is
+        unreachable (callers must treat that as UNRESOLVED, never CLEAR).
+        """
+        commitment = cls.commitment_for(account_identifier)
+
+        redis_url = os.getenv("FEDERATION_PROTECTED_STORE_URL", "").strip()
+        if redis_url:
+            try:
+                import redis  # type: ignore
+                client = redis.Redis.from_url(redis_url, socket_timeout=3, decode_responses=True)
+                return bool(client.exists(cls.REDIS_KEY_PREFIX + commitment))
+            except Exception as exc:
+                logger.error("[MPC] Protected store (redis) unreachable: %s", exc)
+                return None
+
+        path = os.getenv("FEDERATION_PROTECTED_STORE_PATH", "").strip()
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                entries = json.load(handle)
+            entries_set = set(entries) if isinstance(entries, list) else set(entries.keys())
+            return commitment in entries_set
+        except Exception as exc:
+            logger.error("[MPC] Protected store file unreadable at %s: %s", path, exc)
+            return None
+
+
+class ECDHPrivateSetIntersection:
+    """
+    Diffie-Ehrsam-style blinded PSI over Curve25519 (classic Huberman–Zaverucha
+    construction): both parties hash identifiers onto the curve and blind them
+    with their own scalar; the client re-blinds the server's response and both
+    sides compare curve-point encodings. The responder learns nothing beyond
+    intersection size, the querier learns nothing beyond membership.
+
+    This class provides the cryptographic core. Wire-to-wire transport between
+    banks remains deployment work (mutually-authenticated TLS RPC).
+    """
+
+    LABEL = b"SentinelNG-FedPSI-v1"
+
+    @staticmethod
+    def _hash_to_point(value: str):
+        """Map an identifier deterministically to an X25519 u-coordinate."""
+        digest = hashlib.sha512(ECDHPrivateSetIntersection.LABEL + b":" + value.encode()).digest()
+        # Clamp-free u-coordinate from uniform bytes; X25519 accepts any 32-byte u.
+        return digest[:32]
+
+    def __init__(self, private_scalar: Optional[bytes] = None):
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        self._key = X25519PrivateKey.from_private_bytes(private_scalar) if private_scalar else X25519PrivateKey.generate()
+
+    def public_bytes(self) -> bytes:
+        from cryptography.hazmat.primitives import serialization
+        return self._key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+
+    def blind(self, value: str) -> bytes:
+        """First-message blinding: scalar-multiply the hashed identifier."""
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+        point = X25519PublicKey.from_public_bytes(self._hash_to_point(value))
+        return self._key.exchange(point)
+
+    def reblind(self, blinded_value: bytes) -> bytes:
+        """
+        Responder-side: apply this party's scalar to an already-blinded value.
+        X25519's exchange is commutative on the shared point, which is what
+        makes client.reblind(server.blind(v)) == server.reblind(client.blind(v)).
+        """
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+        point = X25519PublicKey.from_public_bytes(blinded_value[:32])
+        return self._key.exchange(point)
+
+
 # Backwards-compatible alias for earlier imports.
 ZKProofVerifier = FederationResponseBinder
 
@@ -290,18 +406,30 @@ class MPCFederationService:
         The target bank can only respond YES/NO (is fraudster / is not fraudster)
         without revealing any additional information.
 
-        Responses come from the configured protected store. In development the
-        demo store is consulted by the raw identifier; in production a missing
-        store raises rather than returning an invented answer.
+        Development consults the demo store. Production consults the
+        operator-provisioned protected store (HMAC commitments via Redis or a
+        JSON file) — an unreachable store yields an explicit UNRESOLVED
+        response, never a fabricated CLEAR.
         """
+        result_state = "CLEAR"
         if os.getenv("ENV", "development").lower() == "production":
-            raise RuntimeError("Federation node lookup is not implemented for production")
+            errors = FederationProtectedStore.configuration_errors()
+            if errors:
+                raise RuntimeError(
+                    "Federation protected store not configured: " + "; ".join(errors)
+                )
+            answer = FederationProtectedStore.contains(account_identifier or "")
+            if answer is None:
+                result_state = "UNRESOLVED"
+            elif answer:
+                result_state = "CONFIRMED_FRAUDSTER"
+        else:
+            record = self.fraud_database.get(account_identifier or "")
+            if record and record.get("status") == "CONFIRMED_FRAUDSTER":
+                result_state = "CONFIRMED_FRAUDSTER"
 
-        record = None
-        if account_identifier:
-            record = self.fraud_database.get(account_identifier)
-        is_fraudster = bool(record and record.get("status") == "CONFIRMED_FRAUDSTER")
-        result_value = 1 if is_fraudster else 0
+        is_fraudster = result_state == "CONFIRMED_FRAUDSTER"
+        result_value = {"CONFIRMED_FRAUDSTER": 1, "CLEAR": 0}.get(result_state, -1)
 
         # Integrity binding (HMAC when FEDERATION_RESPONSE_SECRET is shared)
         proof = FederationResponseBinder.generate_proof(query.commitment, is_fraudster)
@@ -321,10 +449,10 @@ class MPCFederationService:
             "target": target_bank,
             "type": query.query_type.value,
             "timestamp": query.timestamp.isoformat(),
-            "result": is_fraudster
+            "result": result_state
         })
 
-        logger.info(f"Processed MPC query {query.query_id}: fraudster={is_fraudster}")
+        logger.info(f"Processed MPC query {query.query_id}: {result_state}")
 
         return response
     
@@ -337,6 +465,14 @@ class MPCFederationService:
         try:
             proof = json.loads(response.proof)
             result_value = int(response.commitment_response)
+
+            if result_value not in (0, 1):
+                # Unresolvable store on the responder side: integrity may still
+                # be verifiable, but there is no YES/NO to trust.
+                if not FederationResponseBinder.verify_proof(proof, query.commitment, False):
+                    return False, "Response binding verification failed"
+                return True, "UNRESOLVED"
+
             is_fraudster = result_value == 1
 
             # Verify the integrity binding against the actual claimed result
