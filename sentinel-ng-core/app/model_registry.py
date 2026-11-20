@@ -1,0 +1,335 @@
+"""Models trained on this bank's own outcomes, with a versioned registry and promotion gate.
+
+The bundled model (``ml_pipeline``) is trained on synthetic data and only shows
+the plumbing works. This module trains on what the bank actually knows:
+
+Labels
+  fraud (1)  investigations an analyst reversed; disputes approved or refunded
+             (disputes catch the fraud the rules missed)
+  legit (0)  investigations an analyst dismissed; disputes denied; and, if
+             ``include_unreviewed`` is on, transactions older than
+             ``maturity_days`` that were never alerted or disputed
+
+Features are computed from the decision's own reason codes (points per signal),
+amount, hour and channel. Serving uses the same function on the live reasons, so
+there is no training/serving skew.
+
+Evaluation is out-of-time: the newest 25% of labelled transactions are held out.
+The candidate is compared with the rule score on the same hold-out (ROC AUC,
+PR AUC, and fraud caught at the same alert volume). It can only be promoted if
+it beats the rules on PR AUC with enough fraud in the hold-out to mean something.
+"""
+import hashlib
+import json
+import logging
+import math
+import os
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlmodel import Field, Session, SQLModel, select
+
+logger = logging.getLogger("sentinel.models")
+
+REGISTRY_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models")) / "registry"
+MIN_LABELS = int(os.getenv("MODEL_MIN_LABELS", "200"))
+MIN_TEST_FRAUD = int(os.getenv("MODEL_MIN_TEST_FRAUD", "5"))
+CHANNELS = ["MOBILE", "WEB", "USSD", "POS", "ATM", "SWIFT"]
+EXCLUDED_CODES = {"ML_MODEL_SIGNAL"}
+
+
+class ModelVersion(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    version: str = Field(index=True, unique=True, max_length=40)
+    status: str = Field(default="candidate", max_length=16)  # candidate, champion, retired, rejected
+    algorithm: str = Field(max_length=40)
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_by: Optional[str] = None
+    promoted_at: Optional[str] = None
+    promoted_by: Optional[str] = None
+    n_train: int = 0
+    n_test: int = 0
+    n_fraud: int = 0
+    data_from: Optional[str] = None
+    data_to: Optional[str] = None
+    metrics: str = "{}"
+    features: str = "[]"
+    path: Optional[str] = None
+    sha256: Optional[str] = None
+    notes: Optional[str] = None
+
+
+# ─────────────────────────────── Features ───────────────────────────────
+
+def feature_names(codes: List[str]) -> List[str]:
+    return [f"reason:{c}" for c in codes] + ["log_amount", "hour_sin", "hour_cos"] + [f"channel:{c}" for c in CHANNELS] + ["channel:OTHER"]
+
+
+def featurize(amount: float, timestamp: Optional[str], channel: Optional[str],
+              reasons: List[Dict[str, Any]], codes: List[str]) -> List[float]:
+    points: Dict[str, float] = {}
+    for r in reasons:
+        if r["code"] not in EXCLUDED_CODES:
+            points[r["code"]] = points.get(r["code"], 0.0) + float(r["points"])
+    hour = 12
+    try:
+        hour = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00")).hour
+    except (TypeError, ValueError):
+        pass
+    ch = (channel or "").upper()
+    return ([points.get(c, 0.0) for c in codes]
+            + [math.log1p(max(0.0, float(amount or 0))), math.sin(2 * math.pi * hour / 24), math.cos(2 * math.pi * hour / 24)]
+            + [1.0 if ch == c else 0.0 for c in CHANNELS] + [0.0 if ch in CHANNELS else 1.0])
+
+
+# ─────────────────────────────── Dataset ───────────────────────────────
+
+def build_dataset(session: Session, days: int = 180, include_unreviewed: bool = True,
+                  maturity_days: int = 30) -> Dict[str, Any]:
+    """Labelled rows ``(created_at, amount, timestamp, channel, reasons, rule_score, label)``, oldest first."""
+    from .claims import FraudClaim
+    from .decisioning import stored_reasons
+    from .models import InvestigationReport, RiskAssessment, Transaction
+
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    labels: Dict[str, int] = {}
+    sources = {"analyst_fraud": 0, "analyst_legit": 0, "dispute_fraud": 0, "dispute_legit": 0, "unreviewed_legit": 0}
+
+    for txn_id, status in session.exec(select(InvestigationReport.transaction_id, InvestigationReport.status)).all():
+        if status == "REVERSED_BY_ANALYST":
+            labels[txn_id] = 1
+            sources["analyst_fraud"] += 1
+        elif status == "DISMISSED_BY_ANALYST":
+            labels.setdefault(txn_id, 0)
+            sources["analyst_legit"] += 1
+    for txn_id, status in session.exec(select(FraudClaim.transaction_id, FraudClaim.status)).all():
+        if status in ("APPROVED", "REFUNDED"):
+            labels[txn_id] = 1  # confirmed fraud wins over an earlier dismissal
+            sources["dispute_fraud"] += 1
+        elif status == "DENIED":
+            labels.setdefault(txn_id, 0)
+            sources["dispute_legit"] += 1
+
+    rows = session.exec(
+        select(RiskAssessment, Transaction)
+        .join(Transaction, Transaction.transaction_id == RiskAssessment.transaction_id)
+        .where(RiskAssessment.created_at >= since)
+        .order_by(RiskAssessment.created_at)
+    ).all()
+    reviewed = set(session.exec(select(InvestigationReport.transaction_id)).all()) | \
+        set(session.exec(select(FraudClaim.transaction_id)).all())
+    mature_before = (datetime.now(timezone.utc) - timedelta(days=maturity_days)).isoformat()
+
+    data, seen = [], set()
+    for assessment, txn in rows:
+        if txn.transaction_id in seen:
+            continue
+        seen.add(txn.transaction_id)
+        label = labels.get(txn.transaction_id)
+        if label is None:
+            if not include_unreviewed or txn.transaction_id in reviewed or (assessment.created_at or "") > mature_before:
+                continue
+            label = 0
+            sources["unreviewed_legit"] += 1
+        reasons = stored_reasons(assessment)
+        rule_score = max(0.0, min(100.0, sum(r["points"] for r in reasons if r["code"] not in EXCLUDED_CODES)))
+        data.append({"created_at": assessment.created_at, "amount": txn.amount, "timestamp": txn.timestamp,
+                     "channel": txn.channel, "reasons": reasons, "rule_score": rule_score, "label": label})
+    return {"rows": data, "sources": sources}
+
+
+# ─────────────────────────────── Metrics ───────────────────────────────
+
+def _metrics(y: List[int], scores: List[float], k: int) -> Dict[str, Any]:
+    from sklearn.metrics import average_precision_score, roc_auc_score
+
+    out: Dict[str, Any] = {"positives": int(sum(y)), "n": len(y)}
+    if 0 < sum(y) < len(y):
+        out["roc_auc"] = round(float(roc_auc_score(y, scores)), 4)
+        out["pr_auc"] = round(float(average_precision_score(y, scores)), 4)
+    order = sorted(range(len(y)), key=lambda i: -scores[i])[:k]
+    caught = sum(y[i] for i in order)
+    out.update({"alerts": k, "fraud_caught": int(caught),
+                "precision_at_alerts": round(caught / k, 4) if k else None,
+                "recall_at_alerts": round(caught / sum(y), 4) if sum(y) else None})
+    return out
+
+
+# ─────────────────────────────── Registry ───────────────────────────────
+
+class ModelRegistry:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._champion: Optional[Tuple[str, Any, List[str]]] = None  # (version, model, codes)
+        self._checked = False
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._champion, self._checked = None, False
+
+    def train(self, session: Session, actor: Optional[str], days: int = 180, include_unreviewed: bool = True,
+              maturity_days: int = 30, min_labels: Optional[int] = None) -> ModelVersion:
+        from .decisioning import REASON_TEXT
+
+        min_labels = MIN_LABELS if min_labels is None else min_labels
+        ds = build_dataset(session, days, include_unreviewed, maturity_days)
+        rows = ds["rows"]
+        n_fraud = sum(r["label"] for r in rows)
+        if len(rows) < min_labels or n_fraud < 2 * MIN_TEST_FRAUD:
+            raise ValueError(
+                f"Not enough labelled outcomes to train: {len(rows)} labelled transactions with {n_fraud} confirmed "
+                f"fraud. Need at least {min_labels} labelled and {2 * MIN_TEST_FRAUD} fraud. Resolve more "
+                "investigations and disputes, or include mature unreviewed transactions.")
+
+        codes = sorted((set(REASON_TEXT) | {r["code"] for row in rows for r in row["reasons"]}) - EXCLUDED_CODES)
+        X = [featurize(r["amount"], r["timestamp"], r["channel"], r["reasons"], codes) for r in rows]
+        y = [r["label"] for r in rows]
+        split = int(len(rows) * 0.75)
+        # Keep enough fraud in the hold-out: move the split earlier if needed.
+        while split > len(rows) // 2 and sum(y[split:]) < MIN_TEST_FRAUD:
+            split -= 1
+        X_tr, y_tr, X_te, y_te = X[:split], y[:split], X[split:], y[split:]
+        if sum(y_tr) == 0 or sum(y_tr) == len(y_tr):
+            raise ValueError("The training window contains only one class; widen the date range.")
+
+        model, algorithm = self._fit(X_tr, y_tr)
+        proba = [float(p) for p in model.predict_proba(X_te)[:, 1]]
+        rule_scores = [r["rule_score"] for r in rows[split:]]
+
+        from .rules_engine import rules_provider
+        review = rules_provider.get(session)["review_threshold_score"]
+        k = max(1, sum(1 for s in rule_scores if s >= review))
+        model_m = _metrics(y_te, proba, k)
+        base_m = _metrics(y_te, rule_scores, k)
+
+        enough = model_m["positives"] >= MIN_TEST_FRAUD
+        better = enough and model_m.get("pr_auc", 0) > base_m.get("pr_auc", 0)
+        status = "candidate" if better else "rejected"
+        note = ("Beats the rule score on the hold-out; ready to promote." if better else
+                f"Only {model_m['positives']} fraud cases in the hold-out; not enough to judge." if not enough else
+                "Does not beat the rule score on PR AUC; keep the rules.")
+
+        importances = []
+        if hasattr(model, "feature_importances_"):
+            names = feature_names(codes)
+            importances = sorted(({"feature": n, "importance": round(float(v), 4)}
+                                  for n, v in zip(names, model.feature_importances_) if v > 0),
+                                 key=lambda d: -d["importance"])[:10]
+
+        version = "m-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S%f")[:-3]
+        REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
+        path = REGISTRY_DIR / f"{version}.joblib"
+        import joblib
+
+        joblib.dump({"model": model, "codes": codes}, path)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+
+        mv = ModelVersion(
+            version=version, status=status, algorithm=algorithm, created_by=actor,
+            n_train=len(y_tr), n_test=len(y_te), n_fraud=n_fraud,
+            data_from=rows[0]["created_at"], data_to=rows[-1]["created_at"],
+            metrics=json.dumps({"model": model_m, "rules": base_m, "label_sources": ds["sources"],
+                                "top_features": importances, "holdout": "newest 25% (out-of-time)"}),
+            features=json.dumps(feature_names(codes)), path=str(path), sha256=digest, notes=note,
+        )
+        session.add(mv)
+        session.commit()
+        session.refresh(mv)
+        return mv
+
+    @staticmethod
+    def _fit(X, y):
+        pos = max(1, sum(y))
+        neg = max(1, len(y) - pos)
+        try:
+            from xgboost import XGBClassifier
+
+            model = XGBClassifier(n_estimators=200, max_depth=4, learning_rate=0.08, subsample=0.9,
+                                  colsample_bytree=0.9, scale_pos_weight=neg / pos, eval_metric="aucpr",
+                                  n_jobs=2, random_state=7)
+            model.fit(X, y)
+            return model, "xgboost"
+        except ImportError:
+            from sklearn.ensemble import HistGradientBoostingClassifier
+
+            model = HistGradientBoostingClassifier(max_depth=4, learning_rate=0.08, class_weight="balanced",
+                                                   random_state=7)
+            model.fit(X, y)
+            return model, "sklearn-hgb"
+
+    def promote(self, session: Session, version: str, actor: Optional[str], force: bool = False) -> ModelVersion:
+        mv = session.exec(select(ModelVersion).where(ModelVersion.version == version)).first()
+        if not mv:
+            raise LookupError(f"Model {version} not found")
+        if mv.status == "rejected" and not force:
+            raise PermissionError(f"Model {version} did not pass evaluation: {mv.notes}")
+        for other in session.exec(select(ModelVersion).where(ModelVersion.status == "champion")).all():
+            if other.version != version:
+                other.status = "retired"
+                session.add(other)
+        mv.status, mv.promoted_at, mv.promoted_by = "champion", datetime.now(timezone.utc).isoformat(), actor
+        session.add(mv)
+        session.commit()
+        session.refresh(mv)
+        self.invalidate()
+        return mv
+
+    def retire(self, session: Session, version: str) -> ModelVersion:
+        mv = session.exec(select(ModelVersion).where(ModelVersion.version == version)).first()
+        if not mv:
+            raise LookupError(f"Model {version} not found")
+        mv.status = "retired"
+        session.add(mv)
+        session.commit()
+        session.refresh(mv)
+        self.invalidate()
+        return mv
+
+    def champion(self, session: Session) -> Optional[ModelVersion]:
+        return session.exec(select(ModelVersion).where(ModelVersion.status == "champion")).first()
+
+    def _load_champion(self, session: Session):
+        if self._checked:
+            return self._champion
+        with self._lock:
+            if self._checked:
+                return self._champion
+            mv = self.champion(session)
+            loaded = None
+            if mv and mv.path and Path(mv.path).exists():
+                blob = Path(mv.path).read_bytes()
+                if hashlib.sha256(blob).hexdigest() != mv.sha256:
+                    logger.error("Model %s failed its integrity check; not loading it", mv.version)
+                else:
+                    import joblib
+
+                    bundle = joblib.load(mv.path)
+                    loaded = (mv.version, bundle["model"], bundle["codes"])
+            self._champion, self._checked = loaded, True
+            return loaded
+
+    def predict(self, session: Session, amount: float, timestamp: Optional[str], channel: Optional[str],
+                reasons: List[Dict[str, Any]]) -> Optional[Tuple[str, float]]:
+        """``(version, probability)`` from the champion, or None when there is no champion."""
+        champ = self._load_champion(session)
+        if not champ:
+            return None
+        version, model, codes = champ
+        x = featurize(amount, timestamp, channel, reasons, codes)
+        return version, float(model.predict_proba([x])[0][1])
+
+
+def as_dict(mv: ModelVersion) -> Dict[str, Any]:
+    return {
+        "version": mv.version, "status": mv.status, "algorithm": mv.algorithm,
+        "created_at": mv.created_at, "created_by": mv.created_by,
+        "promoted_at": mv.promoted_at, "promoted_by": mv.promoted_by,
+        "n_train": mv.n_train, "n_test": mv.n_test, "n_fraud": mv.n_fraud,
+        "data_from": mv.data_from, "data_to": mv.data_to,
+        "metrics": json.loads(mv.metrics or "{}"), "notes": mv.notes,
+    }
+
+
+model_registry = ModelRegistry()

@@ -1,0 +1,262 @@
+"""Session intelligence: what was happening on the customer's device during the payment.
+
+Authorised push-payment (APP) scams are invisible in the payment itself: the
+customer really is the one paying. What gives them away is the session around
+the payment — a phone call in progress, a remote-control app running, account
+details pasted from a chat, the customer repeatedly leaving the app to check
+messages. The bank's web and mobile apps send these signals (never keystroke
+content, never screen content) with the SentinelNG session SDK, and the
+decision pipeline turns them into reason codes.
+
+When the decision includes scam signals, the score response also carries a
+``customer_warning`` the bank's app can show before the payment is released,
+and the customer's answer (cancelled or proceeded) is recorded so the bank can
+measure fraud prevented by warnings.
+"""
+import json
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field as PField, field_validator
+from sqlmodel import Field, Session, SQLModel, select
+
+from .models import utc_now_iso
+
+logger = logging.getLogger("sentinel.session")
+
+SIGNAL_TTL_MINUTES = int(os.getenv("SESSION_SIGNAL_TTL_MINUTES", "30"))
+PAYMENT_FIELDS = {"beneficiary_account", "beneficiary_name", "amount", "narration"}
+
+
+class SessionSignal(SQLModel, table=True):
+    """One batch of session signals from the bank's app. Latest batch per session wins."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    session_id: str = Field(index=True, max_length=128)
+    account_id: str = Field(index=True, max_length=128)
+    device_id: Optional[str] = Field(default=None, max_length=256)
+    platform: str = Field(default="web", max_length=16)
+    signals: str = "{}"
+    created_at: str = Field(default_factory=utc_now_iso, index=True)
+
+
+# ─────────────────────────────── Request schema ───────────────────────────────
+
+class TypingRhythm(BaseModel):
+    keystrokes: int = PField(0, ge=0, le=100_000)
+    mean_interval_ms: float = PField(0, ge=0, le=600_000)
+    std_interval_ms: float = PField(0, ge=0, le=600_000)
+
+
+class PointerActivity(BaseModel):
+    moves: int = PField(0, ge=0, le=10_000_000)
+    clicks: int = PField(0, ge=0, le=100_000)
+    clicks_without_movement: int = PField(0, ge=0, le=100_000)
+
+
+class Signals(BaseModel):
+    """Everything is optional: send what your platform can observe."""
+    # Native apps (Android TelephonyManager/AudioManager, iOS CXCallObserver)
+    on_call: Optional[bool] = None
+    call_duration_seconds: Optional[int] = PField(None, ge=0, le=86_400)
+    # Android accessibility services or known remote-control apps (AnyDesk, TeamViewer QuickSupport…)
+    remote_access: Optional[bool] = None
+    remote_access_apps: List[str] = PField(default_factory=list, max_length=20)
+    # iOS UIScreen.isCaptured, Android MediaProjection in use
+    screen_sharing: Optional[bool] = None
+    rooted: Optional[bool] = None
+    emulator: Optional[bool] = None
+    # Web: navigator.webdriver, headless markers
+    automation: Optional[bool] = None
+    # Which payment fields had content pasted in (names only, never the content)
+    pasted_fields: List[str] = PField(default_factory=list, max_length=20)
+    typing: Optional[TypingRhythm] = None
+    pointer: Optional[PointerActivity] = None
+    # Time from opening the payment screen to pressing pay
+    session_duration_ms: Optional[int] = PField(None, ge=0, le=86_400_000)
+    # Times the customer left the app / tab during the payment, and total time away
+    focus_changes: Optional[int] = PField(None, ge=0, le=10_000)
+    hidden_ms: Optional[int] = PField(None, ge=0, le=86_400_000)
+    timezone: Optional[str] = PField(None, max_length=64)
+    language: Optional[str] = PField(None, max_length=32)
+
+    @field_validator("remote_access_apps", "pasted_fields")
+    @classmethod
+    def _short_strings(cls, values: List[str]) -> List[str]:
+        return [str(v)[:64] for v in values]
+
+
+class SessionSignalsIn(BaseModel):
+    session_id: str = PField(min_length=8, max_length=128)
+    account_id: str = PField(min_length=1, max_length=128)
+    device_id: Optional[str] = PField(None, max_length=256)
+    platform: str = PField("web", pattern="^(web|android|ios|ussd)$")
+    signals: Signals = PField(default_factory=Signals)
+
+
+def record(session: Session, payload: SessionSignalsIn) -> SessionSignal:
+    row = SessionSignal(
+        session_id=payload.session_id, account_id=payload.account_id, device_id=payload.device_id,
+        platform=payload.platform, signals=payload.signals.model_dump_json(exclude_none=True),
+    )
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def latest(session: Session, session_id: Optional[str], account_id: str) -> Optional[Dict[str, Any]]:
+    """Fresh signals for this session, only if they belong to the paying account."""
+    if not session_id:
+        return None
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=SIGNAL_TTL_MINUTES)).isoformat()
+    row = session.exec(
+        select(SessionSignal)
+        .where(SessionSignal.session_id == session_id, SessionSignal.created_at >= cutoff)
+        .order_by(SessionSignal.id.desc())
+    ).first()
+    if not row or row.account_id != account_id:
+        return None
+    data = json.loads(row.signals or "{}")
+    data["_platform"] = row.platform
+    data["_device_id"] = row.device_id
+    return data
+
+
+# ─────────────────────────────── Signals → reasons ───────────────────────────────
+
+SESSION_REASON_TEXT = {
+    "REMOTE_ACCESS_TOOL": "A remote-control app was active during the payment",
+    "SCREEN_BEING_SHARED": "The screen was being shared or recorded during the payment",
+    "ACTIVE_CALL_DURING_PAYMENT": "The customer was on a phone call while making the payment",
+    "AUTOMATION_OR_EMULATOR": "The session looks automated or ran on an emulator",
+    "COMPROMISED_DEVICE": "The device is rooted or jailbroken",
+    "PASTED_PAYMENT_DETAILS": "Payment details were pasted rather than typed",
+    "SWITCHING_AWAY_DURING_PAYMENT": "The customer repeatedly left the app during the payment",
+    "SCAM_COACHING_PATTERN": "Session signals together with a new or unusual payment match a coached scam",
+    "NEW_DEVICE_FOR_CUSTOMER": "The customer has not paid from this device before",
+}
+
+COACHING_CONTEXT = {"FIRST_TIME_BENEFICIARY", "AMOUNT_SPIKE_VS_PROFILE", "SOCIAL_ENGINEERING_MARKER",
+                    "MULE_FAN_IN_PATTERN", "CONSORTIUM_REPORTED"}
+
+
+def session_reasons(signals: Optional[Dict[str, Any]], context_codes: set, make_reason) -> List[Dict[str, Any]]:
+    """Turn a session's signals into reasons. ``context_codes`` are reasons already raised."""
+    if not signals:
+        return []
+    out: List[Dict[str, Any]] = []
+    pressure = False
+
+    if signals.get("remote_access"):
+        apps = ", ".join(signals.get("remote_access_apps") or [])
+        out.append(make_reason("REMOTE_ACCESS_TOOL", 35, detail=SESSION_REASON_TEXT["REMOTE_ACCESS_TOOL"]
+                               + (f" ({apps})" if apps else "")))
+        pressure = True
+    if signals.get("screen_sharing"):
+        out.append(make_reason("SCREEN_BEING_SHARED", 25))
+        pressure = True
+    if signals.get("on_call"):
+        minutes = (signals.get("call_duration_seconds") or 0) // 60
+        out.append(make_reason("ACTIVE_CALL_DURING_PAYMENT", 15, detail=SESSION_REASON_TEXT["ACTIVE_CALL_DURING_PAYMENT"]
+                               + (f" (call running for {minutes} min)" if minutes else "")))
+        pressure = True
+    if signals.get("automation") or signals.get("emulator"):
+        out.append(make_reason("AUTOMATION_OR_EMULATOR", 25))
+    if signals.get("rooted"):
+        out.append(make_reason("COMPROMISED_DEVICE", 10))
+
+    pasted = sorted(set(signals.get("pasted_fields") or []) & {"beneficiary_account", "amount"})
+    if pasted:
+        out.append(make_reason("PASTED_PAYMENT_DETAILS", 8,
+                               detail=f"{' and '.join(p.replace('_', ' ') for p in pasted).capitalize()} pasted rather than typed"))
+    if (signals.get("focus_changes") or 0) >= 3 and (signals.get("hidden_ms") or 0) >= 60_000:
+        out.append(make_reason("SWITCHING_AWAY_DURING_PAYMENT", 5,
+                               detail=f"Customer left the app {signals['focus_changes']} times "
+                                      f"({signals['hidden_ms'] // 1000} s away) during the payment"))
+        pressure = pressure or bool(pasted)
+
+    context = context_codes & COACHING_CONTEXT
+    if pressure and context:
+        out.append(make_reason("SCAM_COACHING_PATTERN", 15,
+                               detail="Pressure signals during the session plus "
+                                      + ", ".join(sorted(c.replace("_", " ").lower() for c in context))))
+    return out
+
+
+# ─────────────────────────────── Customer warnings ───────────────────────────────
+
+# Ordered by priority: the first matching template is shown. Banks can override the
+# wording (for example to add Hausa, Yoruba, Igbo or Pidgin) with WARNING_TEMPLATES_PATH.
+DEFAULT_WARNINGS: List[Dict[str, Any]] = [
+    {"code": "REMOTE_ACCESS", "when": ["REMOTE_ACCESS_TOOL", "SCREEN_BEING_SHARED"], "severity": "stop",
+     "title": "Someone may be able to see or control your phone",
+     "message": "A screen-sharing or remote-control app is running. Your bank will never ask you to install one "
+                "or to share your screen. Close it and end any call before you continue.",
+     "confirm_label": "I understand, continue", "cancel_label": "Cancel payment"},
+    {"code": "SAFE_ACCOUNT_CALL", "when": ["SCAM_COACHING_PATTERN"], "severity": "stop",
+     "title": "Is someone telling you to make this payment?",
+     "message": "Fraudsters pretend to be bank staff, police, EFCC or a relative and ask you to move money "
+                "urgently or to a 'safe account'. If you are on a call, hang up and phone your bank on the "
+                "number on the back of your card.",
+     "confirm_label": "Nobody asked me to, continue", "cancel_label": "Cancel payment"},
+    {"code": "REPORTED_RECEIVER", "when": ["CONSORTIUM_REPORTED", "WATCHLIST_MATCH"],
+     "severity": "stop",
+     "title": "This account has been linked to fraud",
+     "message": "Other customers or banks have reported problems with this receiving account. Money sent to a "
+                "fraudster is very hard to recover. Only continue if you know the person and have checked the "
+                "account number with them directly.",
+     "confirm_label": "I know this person, continue", "cancel_label": "Cancel payment"},
+    {"code": "COLLECTION_ACCOUNT", "when": ["MULE_FAN_IN_PATTERN"], "severity": "caution",
+     "title": "Many people have just paid this account",
+     "message": "This account has received money from many different people in the last day, which is how "
+                "scam collection accounts behave. Check you know who you are paying before you continue.",
+     "confirm_label": "I know who I'm paying", "cancel_label": "Cancel payment"},
+    {"code": "URGENT_REQUEST", "when": ["SOCIAL_ENGINEERING_MARKER"], "severity": "caution",
+     "title": "Urgent payment requests are a common scam",
+     "message": "Messages that pressure you to pay quickly — a prize, a blocked account, a family emergency — "
+                "are how many scams start. Take a moment to check with the person another way.",
+     "confirm_label": "Continue", "cancel_label": "Cancel payment"},
+    {"code": "UNUSUAL_PAYMENT", "when": ["AMOUNT_SPIKE_VS_PROFILE", "FIRST_TIME_BENEFICIARY"], "all": True,
+     "severity": "caution",
+     "title": "This payment is unusual for you",
+     "message": "It is larger than your usual payments and goes to someone you have not paid before. "
+                "Make sure you know and trust the receiver.",
+     "confirm_label": "Continue", "cancel_label": "Cancel payment"},
+]
+
+
+def _templates() -> List[Dict[str, Any]]:
+    path = os.getenv("WARNING_TEMPLATES_PATH")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, list) and loaded:
+                return loaded
+        except (OSError, ValueError) as exc:
+            logger.error("Could not load warning templates from %s: %s", path, exc)
+    return DEFAULT_WARNINGS
+
+
+def customer_warning(reasons: List[Dict[str, Any]], action: str) -> Optional[Dict[str, Any]]:
+    """The warning the bank's app should show before releasing the payment, if any.
+
+    Frozen payments don't get a warning (the customer is contacted by the bank instead), and
+    caution-level warnings are skipped for payments that would be approved anyway.
+    """
+    if action in ("FREEZE", "ACCOUNT_FREEZE"):
+        return None
+    codes = {r["code"] for r in reasons if r["points"] > 0}
+    for tpl in _templates():
+        # Caution warnings only interrupt payments the engine would not simply approve, to avoid
+        # warning fatigue; "stop" warnings (remote control, coaching, reported receiver) always show.
+        if tpl.get("severity") == "caution" and action == "APPROVE":
+            continue
+        wanted = set(tpl.get("when", []))
+        hit = wanted <= codes if tpl.get("all") else bool(wanted & codes)
+        if hit:
+            return {k: tpl[k] for k in ("code", "severity", "title", "message", "confirm_label", "cancel_label")
+                    if k in tpl}
+    return None

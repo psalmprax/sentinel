@@ -1,39 +1,69 @@
+"""Customer fraud alerts over SMS and email, through the live gateways in ``integrations``."""
 import logging
-from app.models import RiskLevel, Action
+from typing import Any, Dict, Optional
+
+from sqlmodel import Session
+
+from .integrations import CircuitOpenError, ProviderError, core_banking, email_gateway, sms_gateway
+from .models import Action, RiskLevel
 
 logger = logging.getLogger("sentinel.notifications")
 
+
 class NotificationService:
-    def __init__(self):
-        pass
+    async def send_sms(self, phone_number: str, message: str) -> Dict[str, Any]:
+        return await sms_gateway.send(phone_number, message)
 
-    async def send_sms(self, phone_number: str, message: str):
-        """
-        Mocks sending an SMS via Twilio or SNS.
-        """
-        logger.info(f"[SMS OUTBOUND -> {phone_number}]: {message}")
-        # In production: await twilio_client.messages.create(...)
+    async def send_email(self, email_address: str, subject: str, body: str) -> Dict[str, Any]:
+        return await email_gateway.send(email_address, subject, body)
 
-    async def send_email(self, email_address: str, subject: str, body: str):
-        """
-        Mocks sending an Email via SendGrid or SES.
-        """
-        logger.info(f"[EMAIL OUTBOUND -> {email_address} | {subject}]:\n{body}")
-        # In production: await sendgrid_client.send(...)
+    @staticmethod
+    def _channels_enabled() -> Dict[str, bool]:
+        try:
+            from .database import engine
+            from .rules_engine import rules_provider
 
-    async def dispatch_fraud_alert(self, account_id: str, risk_level: RiskLevel, action: Action, amount: float, location: str):
-        """
-        Determines the appropriate communication channel and message based on risk severity.
-        """
-        # Mock lookup: in production these come from the user database
-        mock_phone = "+1555019999"
-        mock_email = f"{account_id}@mail.sentinel.internal"
+            with Session(engine) as session:
+                rules = rules_provider.get(session)
+            return {"sms": bool(rules.get("notification_sms_enabled", True)),
+                    "email": bool(rules.get("notification_email_enabled", True))}
+        except Exception:
+            return {"sms": True, "email": True}
 
+    async def dispatch_fraud_alert(self, account_id: str, risk_level: Optional[RiskLevel], action: Action,
+                                   amount: float, location: str) -> Dict[str, Any]:
+        """Tell the account holder about a frozen or held payment.
+
+        Contact details come from core banking. Without them nothing is sent (we never guess a number).
+        """
+        if action not in (Action.FREEZE, Action.MFA, Action.REVIEW):
+            return {"sent": False, "reason": "no customer alert needed"}
+        contact = await core_banking.contact(account_id)
+        if not contact:
+            logger.info("No contact details on file for %s; customer alert not sent", account_id)
+            return {"sent": False, "reason": "no contact details (core banking not connected or no record)"}
+
+        amount_text = f"NGN {amount:,.2f}"
         if action == Action.FREEZE:
-            msg = f"URGENT: Sentinel froze a highly suspicious transaction of {amount} near {location}. Log into your Dashboard to review."
-            await self.send_sms(mock_phone, msg)
-            await self.send_email(mock_email, "Security Alert: Account Frozen", msg)
-            
-        elif action == Action.MFA or action == Action.REVIEW:
-            msg = f"Sentinel Alert: We intercepted an unusual transaction of {amount}. Please open your app to authorize or decline."
-            await self.send_sms(mock_phone, msg)
+            msg = (f"Your bank stopped a payment of {amount_text} and paused outgoing transfers to protect you. "
+                   "If you did not make it, call the number on your card. We will never ask for your PIN or OTP.")
+            subject = "We stopped a payment from your account"
+        else:
+            msg = (f"Your bank is holding a payment of {amount_text} for a security check. Open your banking app "
+                   "to approve or cancel it. We will never ask for your PIN or OTP.")
+            subject = "Please confirm a payment"
+
+        channels, results = self._channels_enabled(), {}
+        for name, enabled, target, send in (
+            ("sms", channels["sms"], contact.get("phone"), lambda t: self.send_sms(t, msg)),
+            ("email", channels["email"] and action == Action.FREEZE, contact.get("email"),
+             lambda t: self.send_email(t, subject, msg)),
+        ):
+            if not enabled or not target:
+                continue
+            try:
+                results[name] = await send(target)
+            except (ProviderError, CircuitOpenError) as exc:
+                logger.error("Customer %s alert for %s failed: %s", name, account_id, exc)
+                results[name] = {"error": str(exc)}
+        return {"sent": any("error" not in r for r in results.values()), "channels": results}

@@ -33,6 +33,10 @@ ADDITIVE_COLUMNS = [
     ("case_attachment", "size_bytes", "INTEGER"),
     ("case_attachment", "sha256", "VARCHAR(64)"),
     ("audit_log", "entry_hash", "VARCHAR(64)"),
+    ("transaction", "session_id", "VARCHAR(128)"),
+    ("transaction", "direction", "VARCHAR(8) DEFAULT 'outflow'"),
+    ("riskassessment", "customer_warning", "VARCHAR(40)"),
+    ("riskassessment", "warning_response", "VARCHAR(16)"),
 ]
 
 # (index name, table, column) - created if missing; speeds up velocity and search.

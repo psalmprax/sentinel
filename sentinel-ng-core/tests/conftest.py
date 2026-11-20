@@ -5,6 +5,8 @@ import warnings
 # Hermetic test configuration (set before the app is imported).
 os.environ.setdefault("SENTINEL_API_KEY", "2348000000101")
 os.environ.setdefault("NATS_URL", "nats://127.0.0.1:4299")
+# The suite scores hundreds of transactions; production keeps its own limit.
+os.environ.setdefault("SCORING_RATE_LIMIT", "100000/minute")
 os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
 
 # Disable CrewAI telemetry and tracing globally before any imports
@@ -62,8 +64,13 @@ def setup_database():
 
     SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)
+    from app.consortium import consortium
     from app.lists import list_service
 
     rules_provider.invalidate()
     list_service.invalidate()
+    consortium.invalidate()
+    from app.model_registry import model_registry
+
+    model_registry.invalidate()
     yield

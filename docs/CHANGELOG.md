@@ -4,6 +4,49 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.4.0] - 2026-11-21
+
+Closes the gaps left open in the 2.3 competitive evaluation and implements the CBN instant-payment circular of 12 March 2026 (in force from 1 July 2026).
+
+### Added: scam interception
+- **Session intelligence**: `POST /v1/session/signals`, `session_id` on transactions, and eight session reason codes (active call, remote control, screen sharing, automation/emulator, rooted device, pasted details, app switching, new device), plus `SCAM_COACHING_PATTERN`.
+- **Web session SDK** (`/sdk/sentinel-session.js`, no dependencies) and an interactive demo (`/sdk/demo.html`); Android and iOS reference code in `docs/SESSION_SDK.md`.
+- **Customer scam warnings**: `customer_warning` on every score (stop or caution), with bank-replaceable wording; `POST /v1/session/warning-response`; "Stopped by scam warnings" on the overview.
+
+### Added: CBN instant-payment controls
+- Device binding (one device at a time), the ₦20,000 / 24-hour cool-down on new devices and new accounts, customer opt-out, and 24-hour instant limits (₦25m / ₦250m by default) as **policy holds** (`policy_blocks`).
+- `/v1/channel/devices/bind` and `/v1/channel/customers/{id}/payment-settings`.
+- **Inflow monitoring** (`direction: "inflow"`): credits to frozen accounts, inflow spikes, and `RAPID_PASS_THROUGH` mule layering on the next outflow.
+
+### Added: intelligence and models
+- **Consortium**: keyed-hash indicators, signed feeds (`/v1/consortium/feed`), verified ingest, peer sync, and `CONSORTIUM_REPORTED` scoring with sharing and use switches.
+- **Outcome-trained models**: training on analyst and dispute labels, out-of-time evaluation against the rules, versioned registry with promote, retire and roll back, integrity-checked model files. The champion is served in the ML blend; the console shows provenance and the comparison.
+
+### Added: integrations and operations
+- Resilient outbound HTTP (retries, circuit breaker, idempotency, mTLS, HMAC signing).
+- SMS via Termii, Africa's Talking or Twilio; SMTP email.
+- Signed core-banking facade (reversal, Post-No-Debit on freeze and unfreeze, contact lookup); customer alerts use real contact details only.
+- **System** page: integration health (live or simulated), consortium status, data retention.
+- **Data protection**: log redaction, retention with legal hold, data-subject export (audited).
+- **JetStream** durable delivery with de-duplication and acknowledged, retried worker consumption. Compose enables it with persistent storage.
+- Load-test tool (`loadtest/bench_score.py`) and measured results (`docs/PERFORMANCE.md`).
+- Alembic revision `0002_v24`.
+
+### Changed
+- Scoring writes the transaction and assessment in one database transaction, and shadow overrides are cached. On PostgreSQL, p50 latency fell from about 29 ms to 15 ms.
+- Velocity and policy windows reuse the behavioural-profile query.
+
+### Fixed
+- New tables imported lazily were missing from the schema at start-up (the device-binding table caused 500s on a fresh database).
+- On PostgreSQL the assessment could be inserted before its transaction (foreign key); the insert order is now explicit.
+- Policy flags showed as raw codes in "Rules firing most" and on entity pages.
+- The test suite shared the production rate limit and failed when run in full.
+
+### Tests
+- 40 new tests in `test_platform_v24.py` and 3 in `test_jetstream.py` (one runs against a real nats-server and is skipped when none is installed). **210 passed, 1 skipped**.
+
+---
+
 ## [2.3.0] - 2026-11-21
 
 Closes every open gap from the 2.2 backlog and adds the capabilities identified in `docs/COMPETITIVE_ANALYSIS.md` (Featurespace, Feedzai, NICE Actimize, BioCatch, Sardine, Unit21/Flagright, SEON).

@@ -122,6 +122,22 @@ export async function render(view, ctx) {
     });
     actions.push(watch, freeze);
   }
+  if (state.can('admin')) {
+    const exportBtn = h('button', { class: 'btn', type: 'button', title: 'Everything held about this account, for a data-subject access request' }, icon('download'), 'Export data');
+    exportBtn.addEventListener('click', () => busy(exportBtn, async () => {
+      try {
+        const dump = await api(`/v1/admin/compliance/subject/${encodeURIComponent(id)}`);
+        const url = URL.createObjectURL(new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' }));
+        const a = h('a', { href: url, download: `sentinelng-subject-${id}.json` });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        toast('Export downloaded. The request is recorded in the audit log.');
+      } catch (err) { toast(err.message, { error: true }); }
+    }));
+    actions.unshift(exportBtn);
+  }
   ctx.setHeader(`Account ${id}`, 'Everything known about one account and who it transacts with', actions);
 
   const sm = data.summary;
@@ -129,7 +145,28 @@ export async function render(view, ctx) {
     data.status === 'FROZEN' ? h('span', { class: 'status reversed' }, 'Frozen') : h('span', { class: 'status' }, humanize(data.status)),
     ...data.lists.map((l) => h('span', { class: `status ${l.list_type === 'block' ? 'reversed' : l.list_type === 'allow' ? 'dismissed' : 'pending'}` },
       `On ${l.list_type} list${l.reason ? `: ${l.reason}` : ''}`)),
+    ...(data.consortium || []).map((c) => h('span', { class: 'status reversed' },
+      `Reported by ${c.reporters.length} other bank${c.reporters.length === 1 ? '' : 's'} (${c.categories.map(humanize).join(', ')})`)),
   ];
+  const ps = data.payment_settings || {};
+  const devices = data.devices || [];
+  const dayAgo = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const coolDown = devices.length > 1 && devices.find((d) => d.active && d.bound_at >= dayAgo);
+  const controls = h('section', { class: 'pane' }, h('div', { class: 'pane-head' }, h('h2', {}, 'Devices and payment settings')),
+    h('div', { class: 'pane-body stack' },
+      coolDown ? h('div', { class: 'notice' }, h('strong', {}, 'New device cool-down'),
+        `${coolDown.device_id} was activated ${relativeTime(coolDown.bound_at)}. Transfers are capped for 24 hours.`) : null,
+      h('dl', { class: 'facts' },
+        h('dt', {}, 'Instant transfers'), h('dd', {}, ps.instant_transfers_enabled === false ? 'Switched off by the customer' : 'On'),
+        h('dt', {}, '24-hour limit'), h('dd', {}, `${money(ps.daily_limit)}${ps.custom_limit ? ' (custom, after due diligence)' : ''}`),
+        h('dt', {}, 'Account type'), h('dd', {}, humanize(ps.account_type || 'individual')),
+        ps.opened_at ? [h('dt', {}, 'Opened'), h('dd', {}, relativeTime(ps.opened_at))] : null),
+      devices.length
+        ? h('ul', { class: 'flag-list' }, devices.map((d) => h('li', {},
+          h('span', {}, h('span', { class: 'mono' }, d.device_id), h('span', { class: 'sub', style: { display: 'block', color: 'var(--muted)', fontSize: '12.5px' } },
+            `First seen ${relativeTime(d.first_seen)}, last used ${relativeTime(d.last_seen)}`)),
+          d.active ? h('span', { class: 'status dismissed' }, 'Bound') : h('span', { class: 'status' }, 'Replaced'))))
+        : h('p', { style: { color: 'var(--muted)' } }, 'No mobile or internet banking device recorded yet.')));
   clear(body,
     h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '14px' } }, badges),
     h('section', { class: 'kpis' },
@@ -154,6 +191,7 @@ export async function render(view, ctx) {
           h('div', { class: 'pane-body' }, data.top_flags.length
             ? h('ul', { class: 'flag-list' }, data.top_flags.map((f) => h('li', {}, h('span', {}, f.description), h('strong', {}, fmt.int(f.count)))))
             : h('p', { style: { color: 'var(--muted)' } }, 'No signals have fired on this account.'))),
+        controls,
         h('section', { class: 'pane' }, h('div', { class: 'pane-head' }, h('h2', {}, 'Recent activity')),
           h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
             h('tbody', {}, data.recent.map((t) => h('tr', {},

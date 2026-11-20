@@ -21,12 +21,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
+from .consortium import consortium
 from .lists import EntityType, ListType, list_service
 from .models import AccountProfile, AccountStatus, Action, RiskAssessment, RiskLevel, Transaction
 from .scorers import Scorer
+from .session_intel import SESSION_REASON_TEXT, customer_warning, latest as latest_session_signals, session_reasons
 
 logger = logging.getLogger("sentinel.decisioning")
 
@@ -52,7 +54,12 @@ REASON_TEXT = {
     "SAFE_FAIL_ADJUSTMENT": "Resilience adjustment while a dependency is degraded",
     "SIM_SWAP_DETECTED": "SIM swap detected during the USSD session",
     "SANCTIONED_WALLET_MATCH": "Destination wallet linked to a sanctioned entity",
+    "CONSORTIUM_REPORTED": "Party was reported for fraud by other banks in the consortium",
+    "RAPID_PASS_THROUGH": "Money just received from others is being sent straight on (mule layering)",
+    "CREDIT_TO_FROZEN_ACCOUNT": "Money is arriving at an account that is frozen",
+    "INFLOW_SPIKE_VS_PROFILE": "Incoming amount is far above what this account normally receives",
 }
+REASON_TEXT.update(SESSION_REASON_TEXT)
 
 # Points assumed for legacy assessments stored before reasons were recorded.
 LEGACY_POINTS = {
@@ -64,7 +71,17 @@ AMOUNT_CODES = {"HIGH_VALUE_TRANSACTION", "SUBSTANTIAL_AMOUNT"}
 NON_REPLAYABLE = {"ML_MODEL_SIGNAL"}
 
 
+POLICY_TEXT = {
+    "NEW_DEVICE_LIMIT": "Held: over the new-device limit (CBN instant-payment rule)",
+    "NEW_ACCOUNT_LIMIT": "Held: over the new-account limit (CBN instant-payment rule)",
+    "INSTANT_TRANSFERS_DISABLED": "Held: customer has switched instant transfers off",
+    "INSTANT_LIMIT_EXCEEDED": "Held: over the customer's 24-hour instant limit",
+}
+
+
 def describe(code: str) -> str:
+    if code.startswith("POLICY:"):
+        return POLICY_TEXT.get(code[7:], "Held by payment policy")
     return REASON_TEXT.get(code, code.replace("_", " ").capitalize())
 
 
@@ -83,6 +100,9 @@ class Decision:
     ml_score: Optional[float] = None
     shadow: Optional[Dict[str, Any]] = None
     profile: Dict[str, Any] = field(default_factory=dict)
+    customer_warning: Optional[Dict[str, Any]] = None
+    session_signals: Optional[Dict[str, Any]] = None
+    policy_blocks: List[Dict[str, Any]] = field(default_factory=list)
 
 
 # ─────────────────────────────── Context signals ───────────────────────────────
@@ -94,9 +114,11 @@ def _cutoff(hours: float) -> str:
 def behavioural_profile(session: Session, sender_id: str, days: int = 90, limit: int = 500) -> Dict[str, Any]:
     """The sender's own baseline from their recent history (before this transaction)."""
     rows = session.exec(
-        select(Transaction.amount, Transaction.receiver_id, Transaction.channel)
+        select(Transaction.amount, Transaction.receiver_id, Transaction.channel, Transaction.device_fingerprint,
+               RiskAssessment.created_at)
         .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.sender_id == sender_id, RiskAssessment.created_at >= _cutoff(days * 24))
+        .where(Transaction.sender_id == sender_id, RiskAssessment.created_at >= _cutoff(days * 24),
+               or_(Transaction.direction != "inflow", Transaction.direction.is_(None)))
         .order_by(RiskAssessment.id.desc())
         .limit(limit)
     ).all()
@@ -111,7 +133,23 @@ def behavioural_profile(session: Session, sender_id: str, days: int = 90, limit:
         "max_amount": max(amounts) if amounts else 0.0,
         "known_receivers": {r[1] for r in rows},
         "channels": {r[2] for r in rows},
+        "devices": {r[3] for r in rows if r[3]},
+        # (created_at, amount), newest first: lets velocity and policy windows reuse this query.
+        "recent": [(r[4] or "", r[0]) for r in rows],
+        # True when every outflow in the look-back fits in ``recent`` (no truncation by ``limit``).
+        "complete": count < limit,
     }
+
+
+def outflow_in_window(profile: Dict[str, Any], since_iso: str) -> Optional[Tuple[int, float]]:
+    """(count, total) of the sender's outflows since ``since_iso`` from the profile rows, or None if unknown."""
+    recent = profile.get("recent")
+    if recent is None:
+        return None
+    rows = [(ts, amt) for ts, amt in recent if ts >= since_iso]
+    if len(rows) == len(recent) and not profile.get("complete", False):
+        return None  # the window may extend past the rows we loaded
+    return len(rows), float(sum(a for _, a in rows))
 
 
 def receiver_fan_in(session: Session, receiver_id: str, hours: int) -> int:
@@ -132,6 +170,33 @@ def receiver_fan_in(session: Session, receiver_id: str, hours: int) -> int:
     earlier = set(session.exec(base.where(RiskAssessment.created_at < cutoff,
                                           Transaction.sender_id.in_(list(recent))).distinct()).all())
     return len(recent - earlier)
+
+
+def recent_inflows(session: Session, account_id: str, minutes: int) -> Tuple[float, int]:
+    """Total received by ``account_id`` inside the window, and from how many distinct payers."""
+    row = session.exec(
+        select(func.coalesce(func.sum(Transaction.amount), 0.0), func.count(func.distinct(Transaction.sender_id)))
+        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+        .where(Transaction.receiver_id == account_id, RiskAssessment.created_at >= _cutoff(minutes / 60))
+    ).one()
+    return float(row[0] or 0.0), int(row[1] or 0)
+
+
+def inflow_profile(session: Session, account_id: str, days: int = 90, limit: int = 500) -> Dict[str, Any]:
+    amounts = [a for a in session.exec(
+        select(Transaction.amount)
+        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+        .where(Transaction.receiver_id == account_id, RiskAssessment.created_at >= _cutoff(days * 24))
+        .order_by(RiskAssessment.id.desc()).limit(limit)).all()]
+    n = len(amounts)
+    mean = sum(amounts) / n if n else 0.0
+    std = math.sqrt(sum((a - mean) ** 2 for a in amounts) / n) if n > 1 else 0.0
+    return {"count": n, "mean_amount": mean, "std_amount": std}
+
+
+def paid_before(session: Session, sender_id: str, receiver_id: str) -> bool:
+    return session.exec(select(Transaction.transaction_id).where(
+        Transaction.sender_id == sender_id, Transaction.receiver_id == receiver_id).limit(1)).first() is not None
 
 
 def sender_velocity(session: Session, sender_id: str, hours: int) -> int:
@@ -225,12 +290,17 @@ class DecisionEngine:
     def decide(self, session: Session, txn: Transaction, rules: Dict[str, Any],
                shadow_rules: Optional[Dict[str, Any]] = None) -> Decision:
         reasons: List[Dict[str, Any]] = []
+        inflow = (getattr(txn, "direction", None) or "outflow") == "inflow"
         sender = session.get(AccountProfile, txn.sender_id)
 
-        # 1. Hard stop: frozen sender
-        if sender and sender.status == AccountStatus.FROZEN:
+        # 1. Hard stop: frozen sender (outflows). A credit to a frozen account is suspicious, not blocked.
+        if not inflow and sender and sender.status == AccountStatus.FROZEN:
             reasons.append(_reason("ACCOUNT_LOCKED", 100))
             return self._finish(100.0, reasons, rules, txn, shadow_rules, hard_stop=True)
+        if inflow:
+            receiver = session.get(AccountProfile, txn.receiver_id)
+            if receiver and receiver.status == AccountStatus.FROZEN:
+                reasons.append(_reason("CREDIT_TO_FROZEN_ACCOUNT", 30))
 
         # 2. Lists
         hits = list_service.match([
@@ -251,13 +321,24 @@ class DecisionEngine:
             r["description"] = describe(r["code"])
         reasons.extend(base)
 
-        # 4. Velocity
-        if sender_velocity(session, txn.sender_id, rules["velocity_window_hours"]) >= rules["max_transactions_per_window"]:
-            reasons.append(_reason("VELOCITY_LIMIT_EXCEEDED", 25))
-
-        # 5. Behavioural profile (computed before step 6, which also uses it)
-        profile = behavioural_profile(session, txn.sender_id)
-        if rules.get("profile_anomaly_enabled", True):
+        # 4-5. Behavioural profile (also used for velocity, fan-in and the policy windows)
+        profile = behavioural_profile(session, txn.sender_id) if not inflow else {
+            "count": 0, "mean_amount": 0.0, "std_amount": 0.0, "max_amount": 0.0,
+            "known_receivers": {txn.receiver_id} if paid_before(session, txn.sender_id, txn.receiver_id) else set(),
+            "channels": set(), "devices": set()}
+        if not inflow:
+            window = outflow_in_window(profile, _cutoff(rules["velocity_window_hours"]))
+            n_recent = window[0] if window else sender_velocity(session, txn.sender_id, rules["velocity_window_hours"])
+            if n_recent >= rules["max_transactions_per_window"]:
+                reasons.append(_reason("VELOCITY_LIMIT_EXCEEDED", 25))
+        if inflow and rules.get("profile_anomaly_enabled", True):
+            ip = inflow_profile(session, txn.receiver_id)
+            if ip["count"] >= 5 and txn.amount > max(ip["mean_amount"] + 3 * ip["std_amount"], 3 * ip["mean_amount"]) \
+                    and txn.amount > 50_000:
+                reasons.append(_reason("INFLOW_SPIKE_VS_PROFILE", 15, detail=
+                                       f"Incoming amount is {txn.amount / ip['mean_amount']:.1f}x this account's "
+                                       f"average receipt of {ip['mean_amount']:,.0f}"))
+        if not inflow and rules.get("profile_anomaly_enabled", True):
             n, mean, std = profile["count"], profile["mean_amount"], profile["std_amount"]
             if n >= 5 and txn.amount > max(mean + 3 * std, 2 * mean) and txn.amount > 10_000:
                 ratio = txn.amount / mean if mean else 0
@@ -267,6 +348,8 @@ class DecisionEngine:
                 reasons.append(_reason("FIRST_TIME_BENEFICIARY", 10))
             if n >= 5 and txn.channel not in profile["channels"]:
                 reasons.append(_reason("NEW_CHANNEL_FOR_CUSTOMER", 5))
+            if n >= 3 and txn.device_fingerprint and profile["devices"] and txn.device_fingerprint not in profile["devices"]:
+                reasons.append(_reason("NEW_DEVICE_FOR_CUSTOMER", 10))
 
         # 6. Receiver fan-in (mule collection accounts): only when this is a new relationship
         new_relationship = txn.receiver_id not in profile["known_receivers"]
@@ -275,6 +358,30 @@ class DecisionEngine:
             if fan_in + 1 >= rules["mule_fan_in_threshold"]:
                 reasons.append(_reason("MULE_FAN_IN_PATTERN", 25,
                                        detail=f"{fan_in + 1} different senders paid this receiver in {rules['fan_in_window_hours']} h"))
+
+        # 6a. Rapid pass-through: money received from others moving straight back out (layering)
+        if not inflow and not receiver_allowed:
+            received, payers = recent_inflows(session, txn.sender_id, int(rules["pass_through_window_minutes"]))
+            if received >= 50_000 and txn.amount >= 0.7 * received:
+                reasons.append(_reason("RAPID_PASS_THROUGH", 25 if payers < 3 else 35, detail=
+                                       f"NGN {received:,.0f} received from {payers} account{'s' if payers != 1 else ''} "
+                                       f"in the last {int(rules['pass_through_window_minutes'])} min; "
+                                       f"{txn.amount / received:.0%} of it is being sent on"))
+
+        # 6b. Consortium: parties other banks have reported
+        if rules.get("consortium_enabled", True):
+            for hit in consortium.lookup([
+                ("account", txn.receiver_id, "receiver"),
+                ("account", txn.sender_id, "sender"),
+                ("device", txn.device_fingerprint, "device"),
+            ]):
+                if hit["role"] == "receiver" and receiver_allowed:
+                    continue
+                n_banks = len(hit["reporters"])
+                reasons.append(_reason(
+                    "CONSORTIUM_REPORTED", min(40, 20 + 10 * (n_banks - 1)),
+                    detail=f"{hit['role'].capitalize()} reported as {' / '.join(c.replace('_', ' ') for c in hit['categories'])} "
+                           f"by {n_banks} other bank{'s' if n_banks != 1 else ''} (latest {hit['latest'][:10]})"))
 
         # 7. Screening
         if rules.get("kyc_watchlist_enabled", True):
@@ -297,22 +404,53 @@ class DecisionEngine:
                                    detail=f"{hit['role'].capitalize()} {hit['value']} is on a block list"
                                    + (f": {hit['reason']}" if hit.get("reason") else "")))
 
+        # 7b. Session and device signals from the bank's app
+        signals = None
+        if not inflow and rules.get("session_signals_enabled", True) and getattr(txn, "session_id", None):
+            signals = latest_session_signals(session, txn.session_id, txn.sender_id)
+            reasons.extend(session_reasons(signals, {r["code"] for r in reasons}, _reason))
+
         score = max(0.0, min(100.0, sum(r["points"] for r in reasons)))
 
         # 8. Model blend
         ml_score = None
         if rules.get("ml_enabled"):
-            ml_score = ml_probability(txn, profile, sender)
+            model_label = "synthetic baseline model"
+            try:
+                from .model_registry import model_registry
+
+                pred = model_registry.predict(session, txn.amount, txn.timestamp, txn.channel, reasons)
+            except Exception as exc:  # a model problem must never block scoring
+                logger.warning("Champion model skipped: %s", exc)
+                pred = None
+            if pred:
+                model_label, ml_score = f"model {pred[0]}", pred[1]
+            else:
+                ml_score = ml_probability(txn, profile, sender)
             weight = float(rules.get("ml_blend_weight", 0.0))
             if ml_score is not None and weight > 0 and not blocked:
                 blended = (1 - weight) * score + weight * ml_score * 100
                 reasons.append(_reason("ML_MODEL_SIGNAL", blended - score,
-                                       detail=f"Model fraud probability {ml_score:.0%} (weight {weight:.0%})"))
+                                       detail=f"Fraud probability {ml_score:.0%} from {model_label} (weight {weight:.0%})"))
                 score = max(0.0, min(100.0, blended))
 
         decision = self._finish(score, reasons, rules, txn, shadow_rules, hard_stop=bool(blocked))
         decision.ml_score = ml_score
-        decision.profile = {k: v for k, v in profile.items() if k not in ("known_receivers", "channels")}
+        decision.profile = {k: v for k, v in profile.items()
+                            if k not in ("known_receivers", "channels", "devices", "recent", "complete")}
+        decision.session_signals = signals
+        if not inflow and rules.get("customer_warnings_enabled", True):
+            decision.customer_warning = customer_warning(decision.reasons, decision.action.value)
+
+        # 9. Policy: CBN instant-payment controls. Not a risk score: a breach holds the payment.
+        from .payment_controls import evaluate as policy_blocks
+
+        decision.policy_blocks = policy_blocks(session, txn, rules, None if inflow else profile)
+        if decision.policy_blocks:
+            # A held payment can't proceed, so a "continue anyway" warning would mislead the customer.
+            decision.customer_warning = None
+            if decision.action == Action.APPROVE:
+                decision.action = Action.REVIEW
         return decision
 
     def _finish(self, score: float, reasons: List[Dict], rules: Dict, txn: Transaction,

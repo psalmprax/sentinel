@@ -16,11 +16,14 @@ function kpis(data) {
   return h('section', { class: 'kpis', 'aria-label': 'Key figures' },
     item('Transactions scored', fmt.int(t.total), `${fmt.int(t.total_all_time)} all time`),
     item('High or critical', fmt.int(t.elevated), `${fmt.pct(t.elevated_rate)} of volume`, t.elevated > 0),
-    item('Value at risk', money(t.value_at_risk), 'High and critical only'),
+    item('Value at risk', money(t.value_at_risk), `High and critical · ${fmt.int(data.accounts.frozen)} frozen account${data.accounts.frozen === 1 ? '' : 's'}`),
     item('Awaiting decision', fmt.int(data.investigations.pending),
       data.investigations.sla_breached ? `${fmt.int(data.investigations.sla_breached)} past the response SLA` : 'All within SLA',
       data.investigations.sla_breached > 0),
-    item('Frozen accounts', fmt.int(data.accounts.frozen), `Average score ${fmt.score(t.average_score)}`));
+    item('Stopped by scam warnings', fmt.int(data.warnings?.cancelled || 0),
+      data.warnings?.shown
+        ? `${money(data.warnings.cancelled_value)} kept · ${fmt.int(data.warnings.shown)} warning${data.warnings.shown === 1 ? '' : 's'} shown`
+        : 'No warnings shown yet'));
 }
 
 function hourlyChart(series) {
@@ -65,7 +68,7 @@ function topFlags(flags) {
   if (!flags.length) return h('p', { style: { color: 'var(--muted)' } }, 'No rules have fired in this window.');
   const max = flags[0].count;
   return h('ul', { class: 'flag-list' }, flags.map((f) =>
-    h('li', {}, h('span', {}, humanize(f.flag)), h('strong', {}, fmt.int(f.count)),
+    h('li', {}, h('span', {}, f.description || humanize(f.flag)), h('strong', {}, fmt.int(f.count)),
       h('div', { class: 'bar' }, h('span', { style: { width: `${(f.count / max) * 100}%` } })))));
 }
 

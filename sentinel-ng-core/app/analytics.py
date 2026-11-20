@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from .decisioning import stored_reasons
+from .decisioning import describe, stored_reasons
 from .models import (
     AccountProfile,
     AccountStatus,
@@ -100,6 +100,20 @@ def overview(session: Session, hours: int = 24) -> Dict[str, Any]:
         select(func.count()).select_from(AccountProfile).where(AccountProfile.status == AccountStatus.FROZEN)
     ).one()
 
+    # Scam warnings shown to customers in the window, and how customers responded
+    cutoff_iso = _cutoff(hours)
+    warning_rows = session.exec(
+        select(RiskAssessment.warning_response, func.count())
+        .where(RiskAssessment.created_at >= cutoff_iso, RiskAssessment.customer_warning.is_not(None))
+        .group_by(RiskAssessment.warning_response)
+    ).all()
+    warned = {(k or "no_response"): v for k, v in warning_rows}
+    cancelled_value = session.exec(
+        select(func.coalesce(func.sum(Transaction.amount), 0.0))
+        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+        .where(RiskAssessment.created_at >= cutoff_iso, RiskAssessment.warning_response == "cancelled")
+    ).one()
+
     elevated = by_level["HIGH"] + by_level["CRITICAL"]
     return {
         "window_hours": hours,
@@ -114,7 +128,7 @@ def overview(session: Session, hours: int = 24) -> Dict[str, Any]:
         },
         "risk_distribution": by_level,
         "actions": by_action,
-        "top_flags": [{"flag": f, "count": c} for f, c in flag_counter.most_common(8)],
+        "top_flags": [{"flag": f, "count": c, "description": describe(f)} for f, c in flag_counter.most_common(8)],
         "hourly": [{"hour": k, **v} for k, v in buckets.items()],
         "investigations": {
             "total": sum(investigations.values()),
@@ -124,6 +138,13 @@ def overview(session: Session, hours: int = 24) -> Dict[str, Any]:
             "dismissed": investigations.get("DISMISSED_BY_ANALYST", 0),
         },
         "accounts": {"frozen": frozen},
+        "warnings": {
+            "shown": sum(warned.values()),
+            "cancelled": warned.get("cancelled", 0),
+            "proceeded": warned.get("proceeded", 0),
+            "no_response": warned.get("no_response", 0),
+            "cancelled_value": round(float(cancelled_value or 0), 2),
+        },
     }
 
 
@@ -167,6 +188,10 @@ def recent_transactions(
             "scored_at": assessment.created_at,
             "reason_codes": stored_reasons(assessment),
             "ml_score": assessment.ml_score,
+            "direction": getattr(txn, "direction", None) or "outflow",
+            "customer_warning": assessment.customer_warning,
+            "warning_response": assessment.warning_response,
+            "policy_blocks": [f.split(":", 1)[1] for f in (assessment.flags or "").split(",") if f.startswith("POLICY:")],
         })
     return {"total": total, "items": items, "limit": limit, "offset": offset}
 

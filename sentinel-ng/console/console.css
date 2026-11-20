@@ -458,3 +458,22 @@ dialog::backdrop { background: rgba(15, 38, 34, 0.45); }
 @media (max-width: 1180px) {
   .entity-grid, .lab-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------- 2.4: registry, integrations, intelligence, policy ---------- */
+.pane-sub { color: var(--muted); font-size: var(--step--1); margin-top: 4px; max-width: 72ch; }
+.pane-head .btn { flex: none; }
+.mono { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: 13px; }
+.row-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.mode { display: inline-flex; align-items: center; gap: 6px; font-size: var(--step--1); font-weight: 600; }
+.mode::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.mode.live::before { background: var(--risk-low); }
+.mode.simulated { color: var(--muted); }
+.mode.open::before { background: var(--risk-critical); }
+.notice { border: 1px solid var(--rule); border-left: 3px solid var(--risk-medium); background: var(--risk-medium-tint); border-radius: var(--r-sm); padding: 10px 12px; font-size: var(--step--1); }
+.notice.block { border-left-color: var(--risk-critical); background: var(--risk-critical-tint); }
+.notice.info { border-left-color: var(--action); background: var(--action-tint); }
+.notice strong { display: block; margin-bottom: 2px; }
+.stack { display: grid; gap: 8px; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: var(--step--1); margin: 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; }

@@ -4,8 +4,11 @@ import { busy, clear, confirmDialog, errorState, field, h, humanize, icon, riskR
 
 const GROUPS = {
   scoring: ['Scoring thresholds', 'Amounts and scores that decide when to review, step up or freeze.'],
+  policy: ['CBN instant-payment controls', 'Device binding, the NGN 20,000 cool-down on new devices and accounts, customer opt-out and limits (circular of 12 March 2026).'],
   workflow: ['Investigation workflow', 'When cases open automatically and how long analysts have to decide.'],
   behaviour: ['Customer behaviour', 'Signals measured against each customer\'s own history and against mule patterns.'],
+  session: ['Session and device signals', 'Signals from the bank\'s app during the payment, and the scam warnings customers see.'],
+  consortium: ['Shared intelligence', 'Fraud indicators exchanged with other banks as one-way hashes.'],
   velocity: ['Velocity', 'How many transactions a sender may make before it counts as unusual.'],
   model: ['Machine-learning model', 'Blend the trained model into the rule score.'],
   kyc: ['KYC and AML screening', null],

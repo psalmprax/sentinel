@@ -158,8 +158,8 @@ async def main():
             
             if broker.is_connected():
                 # Use the broker's subscribe helper which handles raw nc internally
-                await broker.subscribe("sentinel.risk.alert", callback=process_risk_alert)
-                await broker.subscribe("sentinel.ml.train", callback=process_ml_train)
+                await broker.subscribe("sentinel.risk.alert", callback=process_risk_alert, durable="sentinel-worker-alerts")
+                await broker.subscribe("sentinel.ml.train", callback=process_ml_train, durable="sentinel-worker-train")
                 logger.info("Successfully subscribed to all subjects.")
                 break # Exit retry loop once subscribed
             else:

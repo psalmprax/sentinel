@@ -15,6 +15,7 @@ const ROUTES = {
   rules: { label: 'Rules & lab', icon: 'sliders', load: () => import('./views/rules.js'), group: 'Administration' },
   lists: { label: 'Lists', icon: 'shieldList', load: () => import('./views/lists.js') },
   model: { label: 'Model health', icon: 'pulse', load: () => import('./views/model.js') },
+  system: { label: 'System', icon: 'plug', load: () => import('./views/system.js') },
   keys: { label: 'API keys', icon: 'key', load: () => import('./views/keys.js'), scope: 'admin' },
   audit: { label: 'Audit log', icon: 'scroll', load: () => import('./views/audit.js') },
 };

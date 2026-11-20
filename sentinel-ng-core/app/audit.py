@@ -32,6 +32,11 @@ class AuditAction(str, Enum):
     UNFREEZE_ACCOUNT = "unfreeze_account"
     API_KEY_ROTATE = "api_key_rotate"
     CASE_RESOLVE = "case_resolve"
+    CONFIG_CHANGE = "config_change"
+    MODEL_TRAIN = "model_train"
+    MODEL_PROMOTE = "model_promote"
+    DATA_SUBJECT_EXPORT = "data_subject_export"
+    DATA_RETENTION_PURGE = "data_retention_purge"
 
 
 class AuditLog(SQLModel, table=True):

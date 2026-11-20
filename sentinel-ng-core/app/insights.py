@@ -21,6 +21,8 @@ from .database import get_session
 from .decisioning import behavioural_profile, describe, replay, stored_reasons
 from .lists import EntityType, list_service
 from .models import AccountProfile, InvestigationReport, RiskAssessment, RiskLevel, SystemRule, Transaction
+from .consortium import consortium
+from .payment_controls import DeviceBinding, PaymentPreference, preference_dict
 from .rules_engine import (
     RULE_SPECS,
     SHADOW_KEY,
@@ -334,6 +336,14 @@ async def entity_360(account_id: str, days: int = Query(90, ge=1, le=365), sessi
         } for t, a in own[:25]],
         "graph": {"nodes": list(nodes.values()), "edges": [
             {**e, "amount": round(e["amount"], 2)} for e in edges.values()]},
+        "devices": [{"device_id": d.device_id, "active": d.active, "first_seen": d.first_seen, "bound_at": d.bound_at,
+                     "last_seen": d.last_seen} for d in sorted(
+            session.exec(select(DeviceBinding).where(DeviceBinding.account_id == account_id)).all(),
+            key=lambda d: d.last_seen or "", reverse=True)[:10]],
+        "payment_settings": preference_dict(session.get(PaymentPreference, account_id), account_id,
+                                            rules_provider.get(session)),
+        "consortium": [{"reporters": c["reporters"], "categories": c["categories"], "latest": c["latest"]}
+                       for c in consortium.lookup([("account", account_id, "account")])],
     }
 
 
@@ -377,17 +387,27 @@ async def model_health(session: Session = Depends(get_session)):
     ml_rows = session.exec(select(func.avg(RiskAssessment.ml_score), func.count(RiskAssessment.ml_score))
                            .where(RiskAssessment.created_at >= _cutoff(24))).one()
     model = {"available": False}
-    try:
-        import json as _json
+    from .model_registry import as_dict, model_registry
 
-        from .ml_pipeline import METADATA_PATH
+    champion = model_registry.champion(session)
+    if champion:
+        info = as_dict(champion)
+        model = {"available": True, "source": "outcomes", "type": info["algorithm"], "version": info["version"],
+                 "trained_at": info["created_at"], "promoted_at": info["promoted_at"],
+                 "n_train": info["n_train"], "n_test": info["n_test"], "metrics": info["metrics"]}
+    else:
+        try:
+            import json as _json
 
-        if METADATA_PATH.exists():
-            meta = _json.loads(METADATA_PATH.read_text())
-            model = {"available": True, "type": meta.get("model_type"), "version": meta.get("version"),
-                     "trained_at": meta.get("trained_at"), "metrics": meta.get("metrics", {})}
-    except Exception:
-        pass
+            from .ml_pipeline import METADATA_PATH
+
+            if METADATA_PATH.exists():
+                meta = _json.loads(METADATA_PATH.read_text())
+                model = {"available": True, "source": "synthetic", "type": meta.get("model_type"),
+                         "version": meta.get("version"), "trained_at": meta.get("trained_at"),
+                         "metrics": meta.get("metrics", {})}
+        except Exception:
+            pass
     rules = rules_provider.get(session)
     alert = rules["auto_alert_score"]
     return {

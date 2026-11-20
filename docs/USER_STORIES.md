@@ -44,6 +44,11 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | [AUDIT](#epic-audit-audit-and-regulatory-reporting) | Prove what happened to a regulator | `app/audit.py`, `app/cbn_reporter.py`, `app/sar_generator.py` |
 | [LIST](#epic-list-block-watch-and-allow-lists) | Act on intelligence in seconds | `app/lists.py`, console **Lists**, Go edge |
 | [ENT](#epic-ent-entity-intelligence) | One view of an account and its network | `app/insights.py`, console **Entity profile** |
+| [SESS](#epic-sess-scam-interception-in-session) | Catch coached scams while the customer is paying | `app/session_intel.py`, `/sdk/sentinel-session.js`, `docs/SESSION_SDK.md` |
+| [POL](#epic-pol-cbn-instant-payment-controls) | Enforce the CBN instant-payment controls | `app/payment_controls.py`, `/v1/channel/*` |
+| [CONS](#epic-cons-consortium-intelligence) | Learn from other banks' fraud without sharing customer data | `app/consortium.py`, console **System** |
+| [INTEG](#epic-integ-provider-integrations) | Real SMS, email and core-banking actions | `app/integrations.py`, console **System** |
+| [DATA](#epic-data-data-protection) | Meet NDPA and record-keeping obligations | `app/compliance.py`, `docs/COMPLIANCE.md` |
 | [CHAN](#epic-chan-channel-specific-detection) | Catch channel-specific fraud (USSD, voice, wires, crypto) | `ussd_adapter.py`, `voice_biometrics.py`, `cross_border_adapter.py`, `crypto_monitor.py` |
 | [ID](#epic-id-identity-and-onboarding) | Keep synthetic and stolen identities out | `identity_scorer.py`, `liveness_service.py`, `nibss_adapter.py` |
 | [FED](#epic-fed-inter-bank-federation) | Share intelligence across banks | `tenant_api.py`, `federation_service.py`, `broker.py` |
@@ -551,6 +556,143 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 ---
 
+## Epic SESS: scam interception in session
+
+### SESS-01 Report what is happening on the device during a payment (Must, Done)
+
+**As** a bank's mobile and web team, **I want** to send session signals with each payment, **so that** SentinelNG can see coaching, remote control and bots that the payment data can't show.
+
+- `POST /v1/session/signals` (score permission) accepts:
+  - from native apps: active call, remote-control apps, screen sharing, root and emulator;
+  - from web and native: pasted fields, typing rhythm, pointer activity, app switching and automation.
+- Values only: the schema has no field for key values or screen content. Unknown platforms and short session IDs are rejected (`422`).
+- The transaction carries `session_id`. Signals are used only if they are under 30 minutes old and belong to the paying account.
+- The web SDK (`/sdk/sentinel-session.js`) and native reference code are documented in `docs/SESSION_SDK.md`. `/sdk/demo.html` shows the round trip.
+
+*Tests:* `test_platform_v24.py::TestSessionIntelligence`.
+
+### SESS-02 Turn session signals into explainable reasons (Must, Done)
+
+- New reason codes, with points:
+  - `REMOTE_ACCESS_TOOL` +35, naming the app
+  - `SCREEN_BEING_SHARED` +25
+  - `ACTIVE_CALL_DURING_PAYMENT` +15, with call length
+  - `AUTOMATION_OR_EMULATOR` +25
+  - `COMPROMISED_DEVICE` +10
+  - `PASTED_PAYMENT_DETAILS` +8
+  - `SWITCHING_AWAY_DURING_PAYMENT` +5
+  - `NEW_DEVICE_FOR_CUSTOMER` +10
+- `SCAM_COACHING_PATTERN` (+15) is raised when a pressure signal (call, remote control, screen sharing, or pasting while switching away) coincides with one of these: a new payee, an amount spike, urgency text, a collection account or a consortium report.
+- Switch off with `session_signals_enabled`.
+
+### SESS-03 Warn the customer before the money leaves (Must, Done)
+
+**As** a customer being coached by a fraudster, **I want** my bank's app to stop me with a clear warning, **so that** I have a moment to realise what is happening.
+
+- `/v1/score` returns `customer_warning` `{code, severity, title, message, confirm_label, cancel_label}`, the highest-priority of: `REMOTE_ACCESS`, `SAFE_ACCOUNT_CALL`, `REPORTED_RECEIVER`, `COLLECTION_ACCOUNT`, `URGENT_REQUEST`, `UNUSUAL_PAYMENT`.
+- Frozen and policy-held payments get no warning. Caution warnings are skipped when the payment would be approved anyway, to avoid warning fatigue.
+- Wording is replaceable per bank and language (`WARNING_TEMPLATES_PATH`).
+- `POST /v1/session/warning-response` records `cancelled` or `proceeded` once. The overview reports payments stopped by warnings and the value kept. Analysts see the warning and the answer on the transaction.
+- Switch off with `customer_warnings_enabled`.
+
+*Tests:* `TestSessionIntelligence`, `TestWarningFatigue`.
+
+---
+
+## Epic POL: CBN instant-payment controls
+
+The CBN circular of 12 March 2026 applies from 1 July 2026 to every institution offering instant payments.
+
+### POL-01 Bind the app to one device and cap new devices (Must, Done)
+
+- The first use of a device, or `POST /v1/channel/devices/bind`, binds it and marks other devices replaced.
+- For `new_device_cooldown_hours` (24) after a device change, outflows above `new_device_limit_amount` (₦20,000) in total are held with policy block `NEW_DEVICE_LIMIT`. The message states what has already been sent.
+- A customer's very first device doesn't start a cool-down.
+
+### POL-02 New-account cap on inflows and outflows (Must, Done)
+
+- With `opened_at` recorded in payment settings, inflows and outflows above the cap in the first 24 hours are held (`NEW_ACCOUNT_LIMIT`).
+
+### POL-03 Customer opt-out and limits (Must, Done)
+
+- `PUT /v1/channel/customers/{id}/payment-settings`, called after the bank's own MFA, records:
+  - opt-out of instant transfers (`INSTANT_TRANSFERS_DISABLED`, mobile and web only; branch and POS unaffected);
+  - the account type;
+  - a custom 24-hour limit after enhanced due diligence (`INSTANT_LIMIT_EXCEEDED`).
+- Defaults are ₦25m (individual) and ₦250m (corporate).
+- Policy holds are returned in `policy_blocks`, change an approval into `MANUAL_REVIEW`, and appear on the transaction and entity pages.
+
+### POL-04 Monitor inflows as well as outflows (Must, Done)
+
+- `direction: "inflow"` scores credits to our customers. Inflow-specific signals:
+  - `CREDIT_TO_FROZEN_ACCOUNT` +30
+  - `INFLOW_SPIKE_VS_PROFILE` +15
+  - fan-in and consortium checks
+- Sender-side profile and session checks are skipped for inflows.
+- On outflows, `RAPID_PASS_THROUGH` (+25, or +35 from three or more payers) flags money received in the last `pass_through_window_minutes` that is being moved on.
+
+*Tests:* `TestInstantPaymentControls`, `TestInflowMonitoring`.
+
+---
+
+## Epic CONS: consortium intelligence
+
+### CONS-01 Use other banks' reports (Must, Done)
+
+**As** a fraud operations lead, **I want** to know when another bank has reported an account or device, **so that** a mule burned elsewhere can't be used against our customers.
+
+- Indicators are `HMAC-SHA256(CONSORTIUM_KEY, type:normalised value)`. Phone formats and case are normalised, so all members hash the same way.
+- Peer feeds are verified against the peer's signing secret. Forged, unknown-member and own feeds are refused (`403`). Malformed indicators are skipped and counted.
+- Scoring raises `CONSORTIUM_REPORTED` (+20, plus 10 per extra bank, capped at 40), naming the categories and the date of the latest report. Allow-listed receivers are exempt.
+
+### CONS-02 Contribute ours (Should, Done)
+
+- With `consortium_sharing_enabled`, `GET /v1/consortium/feed` serves this bank's confirmed mule receivers and block-listed accounts, devices and phones, signed. Raw identifiers never appear in the feed.
+- Peers are pulled every `CONSORTIUM_SYNC_SECONDS`, or on demand from **System**.
+
+*Tests:* `TestConsortium`.
+
+---
+
+## Epic INTEG: provider integrations
+
+### INTEG-01 Live, resilient outbound calls (Must, Done)
+
+- One HTTP layer with timeouts, retries on transient errors only, a per-provider circuit breaker, idempotency keys, optional mTLS and HMAC signing.
+- SMS through Termii, Africa's Talking or Twilio; email through SMTP.
+- Core banking through a signed facade: reversal, Post-No-Debit restriction and release on freeze and unfreeze, and customer contact lookup.
+- Customer alerts go only to contact details from core banking.
+
+### INTEG-02 See what is really connected (Must, Done)
+
+- **System** lists each integration as live or simulated, with last success or error, calls and circuit state.
+- Admins can send a test SMS.
+- Simulated results say so (`"simulated": true`, "no funds moved").
+
+*Tests:* `TestIntegrations`.
+
+---
+
+## Epic DATA: data protection
+
+### DATA-01 Keep personal data out of logs (Must, Done)
+
+- Card numbers (Luhn-checked), BVN/NIN, Nigerian phone numbers and email addresses are masked in every log line (`LOG_REDACTION`).
+
+### DATA-02 Retention with legal hold (Must, Done)
+
+- Scoring records are deleted after `DATA_RETENTION_DAYS` (default 1,825, matching the five-year MLPPA requirement), and session signals after 90 days.
+- Confirmed fraud, open investigations and open disputes are kept. The audit log is never purged.
+- Preview and run the purge from **System**; the purge is audited.
+
+### DATA-03 Data-subject access export (Must, Done)
+
+- **Entity profile → Export data** (admin) downloads everything held on an account, with purposes and retention. The export is audited.
+
+*Tests:* `TestCompliance`.
+
+---
+
 ## Epic CHAN: channel-specific detection
 
 | ID | Story | Priority | Status |
@@ -599,6 +741,7 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | ML-04 | As a data scientist, I want analyst decisions to retrain the model in near real time, so that it adapts to new fraud. See INV-06. `/v1/admin/ml/retrain*`. | Should | Done |
 | ML-05 | As a fraud operations lead, I want the ML score blended into `/v1/score` behind a rule toggle, so that model output drives decisions once validated. `ml_enabled` and `ml_blend_weight`; probability stored per decision; shown as an `ML_MODEL_SIGNAL` reason. | Should | Done |
 | ML-06 | As a data scientist, I want score drift (PSI) and the alert-rate trend tracked, so that I know when behaviour or data has shifted. **Model health** view, `GET /v1/admin/model-health`. | Should | Done |
+| ML-07 | As a data scientist, I want to train models on our own analyst and dispute outcomes, evaluated on held-out recent cases against the rules, so that only a model that beats the rules can be promoted. `POST /v1/admin/models/train`, versioned registry, promote, roll back and retire; integrity-checked model files; the console shows each version against the rules. Without enough labels it refuses (`422`); a model that doesn't beat the rules is rejected (promote returns `409` unless forced). | Must | Done |
 
 ---
 
@@ -674,6 +817,6 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 |---|---|---|
 | **2.2 (this change set)** | Hardening and analyst console | SCORE-02/03/04, RULES-01–05, INV-01–05, CASE-01–03, ACCT-01–04, OBS-01–06, ACCESS-01–03/05/06, AUDIT-01/02, OPS-01–05 |
 | **2.3 (this change set)** | Competitive parity and explainability (see `COMPETITIVE_ANALYSIS.md`) | SCORE-08–11, LIST-01/02, ENT-01, RULES-06–08, INV-08–10, CASE-04, CLAIM-04, ACCESS-04/07, AUDIT-04, ID-05, FED-04, ML-05/06, OPS-06/07 |
-| **2.4** | Scam interception in-session | Session and device SDK (remote-access tools, active call, paste-into-amount), customer scam warnings driven by reason codes |
-| **2.5** | Production integrations | Live NIBSS POI/NIP/BVN, core-banking reversal, SMS and biometric providers; per-customer adaptive models trained on dispositions |
-| **2.6** | Scale and assurance | JetStream ingestion, 5,000 TPS load evidence, external penetration test, PCI DSS / ISO 27001 readiness |
+| **2.4 (this change set)** | Scam interception, regulation, real integrations | SESS-01–03, POL-01–04, CONS-01/02, INTEG-01/02, DATA-01–03, ML-07; JetStream durability and load evidence (`PERFORMANCE.md`) |
+| **2.5** | Bank pilot | Native SDKs in a bank app, live core facade and SMS, NIBSS onboarding, first promoted outcome model |
+| **2.6** | Scale and assurance | Policy checks in the Go edge, multi-node load test, external penetration test, ISO 27001 and PCI DSS readiness |

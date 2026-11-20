@@ -133,7 +133,7 @@ docker compose up -d --build
 ### 6. Tests
 
 ```bash
-cd sentinel-ng-core && pytest -q        # 168 tests (core, console, platform 2.3, scorers, load)
+cd sentinel-ng-core && pytest -q        # 210 tests + 1 needing nats-server (core, console, 2.3, 2.4, scorers, load)
 cd sentinel-ng-core && alembic check    # schema matches migrations
 cd sentinel-ng-go && go test ./...      # edge risk engine (also runs in the Docker build)
 ```
@@ -334,6 +334,15 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `SENTINEL_SCHEMA_MANAGEMENT` | `auto` (create + additive migrations) or `alembic` | `auto` |
 | `ATTACHMENT_DIR` / `MAX_ATTACHMENT_MB` | Case evidence storage and size limit | `/tmp/sentinel_attachments` / `10` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Enable OpenTelemetry request tracing | — |
+| `NATS_JETSTREAM` | Durable, acknowledged event delivery | `false` (`true` in Compose) |
+| `CORE_BANKING_URL` (+ `_SIGNING_SECRET`, `_CLIENT_CERT/KEY`, `_CA_BUNDLE`) | Core-banking facade for reversals, Post-No-Debit and contacts | simulated |
+| `SMS_PROVIDER` (`termii`, `africastalking`, `twilio`) + provider keys | Customer SMS alerts | simulated |
+| `SMTP_HOST` / `SMTP_FROM` (+ `SMTP_USER`, `SMTP_PASSWORD`) | Customer email alerts | simulated |
+| `CONSORTIUM_MEMBER_ID` / `CONSORTIUM_KEY` / `CONSORTIUM_SIGNING_SECRET` / `CONSORTIUM_PEERS` | Shared intelligence with other banks | off |
+| `DATA_RETENTION_DAYS` / `SESSION_SIGNAL_RETENTION_DAYS` | Retention periods | `1825` / `90` |
+| `LOG_REDACTION` | Mask card numbers, BVN, phones and emails in logs | `true` |
+| `WARNING_TEMPLATES_PATH` | Custom wording (and languages) for customer scam warnings | built-in English |
+| `MODEL_MIN_LABELS` | Labelled outcomes needed before a model can be trained | `200` |
 | `ENV` | Environment (development/production) | `development` |
 | `MODEL_DIR` | ML model persistence directory | `/tmp/sentinel_models` |
 | `PAYSIM_CSV_PATH` | Path to PaySim CSV dataset | `/tmp/paysim/PS_*.csv` |
@@ -450,6 +459,10 @@ sentinel/
 | [PCI-DSS](docs/PCI_DSS.md) | PCI-DSS v4.0 compliance mapping |
 | [Roadmap](docs/ROADMAP.md) | 12-month strategic plan (87→95) |
 | [User Stories](docs/USER_STORIES.md) | Personas, epics, stories and acceptance criteria |
+| [Session SDK](docs/SESSION_SDK.md) | Session signals, web SDK, Android and iOS reference, customer warnings |
+| [Integrations](docs/INTEGRATIONS.md) | Core banking contract, SMS and email, NIBSS, consortium, JetStream |
+| [Compliance](docs/COMPLIANCE.md) | CBN instant-payment controls, NDPA, MLPPA, PCI DSS and ISO 27001 mapping |
+| [Performance](docs/PERFORMANCE.md) | Measured throughput and latency, scaling plan, how to reproduce |
 | [Competitive Analysis](docs/COMPETITIVE_ANALYSIS.md) | SentinelNG vs Featurespace, Feedzai, Actimize, BioCatch, Sardine, Unit21/Flagright, SEON |
 | [Changelog](docs/CHANGELOG.md) | Version history |
 

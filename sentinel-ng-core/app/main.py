@@ -67,10 +67,17 @@ from .sar_generator import sar_generator  # noqa: E402
 from .scorers import Scorer  # noqa: E402
 from .insights import router as insights_router  # noqa: E402
 from .lists_routes import router as lists_router  # noqa: E402
+from .intel_routes import (  # noqa: E402
+    channel_router, compliance_router, consortium_router, integrations_router, session_router,
+)
+from .model_routes import router as model_router  # noqa: E402
+# Register every table with the metadata before init_db() runs create_all.
+from . import compliance, consortium, model_registry, payment_controls, session_intel  # noqa: E402,F401
 from .security import (  # noqa: E402
     SentinelAuth,
     SentinelInsider,
     authenticate,
+    current_actor,
     has_scope,
     oidc,
     verify_api_key,
@@ -80,7 +87,7 @@ from .ussd_adapter import ussd_adapter  # noqa: E402
 from .voice_biometrics import voice_scorer  # noqa: E402
 from .websockets import DASHBOARD_CHANNEL, notifier  # noqa: E402
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 SERVICE_SOURCE = "sentinel-ng-core"
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -130,6 +137,9 @@ async def _subscribe_when_connected() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from .compliance import install_log_redaction
+
+    install_log_redaction()
     # Schema: "auto" (create tables + additive migrations, good for dev) or
     # "alembic" (production: run `alembic upgrade head` as a deploy step).
     if os.getenv("SENTINEL_SCHEMA_MANAGEMENT", "auto").lower() != "alembic":
@@ -150,6 +160,10 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(broker.start_background_connector()),
         asyncio.create_task(_subscribe_when_connected()),
     ]
+    member = consortium.consortium
+    if member.configured and member.peers():
+        background.append(asyncio.create_task(member.run_sync_loop()))
+        logger.info("Consortium member %s syncing with %d peer(s)", member.member_id, len(member.peers()))
 
     logger.info("SentinelNG Core %s ready (LLM provider=%s)", APP_VERSION, os.getenv("SENTINEL_LLM_PROVIDER", "google"))
 
@@ -303,6 +317,12 @@ app.include_router(metrics_router)
 app.include_router(cases_router)
 app.include_router(audit_router)
 app.include_router(lists_router)
+app.include_router(session_router)
+app.include_router(consortium_router)
+app.include_router(model_router)
+app.include_router(integrations_router)
+app.include_router(channel_router)
+app.include_router(compliance_router)
 
 
 @app.get("/v1/auth/config", tags=["Auth"])
@@ -374,6 +394,19 @@ def _set_account_status(session: Session, account_id: str, status: AccountStatus
     return profile
 
 
+async def _core_restriction(account_id: str, reason: str, lift: bool) -> Dict[str, Any]:
+    """Mirror a freeze in core banking (Post-No-Debit). A core outage never blocks the SentinelNG freeze."""
+    from .integrations import CircuitOpenError, ProviderError, core_banking
+
+    try:
+        if lift:
+            return await core_banking.lift_restriction(account_id)
+        return await core_banking.restrict(account_id, reason)
+    except (ProviderError, CircuitOpenError) as exc:
+        logger.error("Core banking restriction for %s failed: %s", account_id, exc)
+        return {"status": "failed", "error": str(exc)}
+
+
 @app.post("/v1/account/{account_id}/freeze", dependencies=[Depends(get_api_key)], tags=["Security"])
 async def freeze_account(
     account_id: str,
@@ -383,12 +416,14 @@ async def freeze_account(
 ):
     """Lock an account so every further transaction is blocked at the edge and the core."""
     _set_account_status(session, account_id, AccountStatus.FROZEN)
-    audit_logger.log(AuditAction.FREEZE_ACCOUNT, actor_ip=request.client.host if request.client else None,
-                     resource_type="account", resource_id=account_id, details={"reason": reason})
+    core = await _core_restriction(account_id, reason, lift=False)
+    audit_logger.log(AuditAction.FREEZE_ACCOUNT, actor_id=current_actor(request, None),
+                     actor_ip=request.client.host if request.client else None,
+                     resource_type="account", resource_id=account_id, details={"reason": reason, "core_banking": core})
     await notifier.broadcast_to_account(
         DASHBOARD_CHANNEL, {"type": "ACCOUNT_FROZEN", "account_id": account_id, "reason": reason}
     )
-    return {"status": "success", "account_id": account_id, "state": "FROZEN", "reason": reason}
+    return {"status": "success", "account_id": account_id, "state": "FROZEN", "reason": reason, "core_banking": core}
 
 
 @app.post("/v1/account/{account_id}/unfreeze", dependencies=[Depends(get_api_key)], tags=["Security"])
@@ -397,9 +432,11 @@ async def unfreeze_account(account_id: str, request: Request, session: Session =
     if not session.get(AccountProfile, account_id):
         raise HTTPException(status_code=404, detail="Account profile not found")
     _set_account_status(session, account_id, AccountStatus.ACTIVE)
-    audit_logger.log(AuditAction.UNFREEZE_ACCOUNT, actor_ip=request.client.host if request.client else None,
-                     resource_type="account", resource_id=account_id)
-    return {"status": "success", "account_id": account_id, "state": "ACTIVE"}
+    core = await _core_restriction(account_id, "Investigation cleared", lift=True)
+    audit_logger.log(AuditAction.UNFREEZE_ACCOUNT, actor_id=current_actor(request, None),
+                     actor_ip=request.client.host if request.client else None,
+                     resource_type="account", resource_id=account_id, details={"core_banking": core})
+    return {"status": "success", "account_id": account_id, "state": "ACTIVE", "core_banking": core}
 
 
 # ─────────────────────────────── Scoring ───────────────────────────────
@@ -429,6 +466,10 @@ class ScoreResponse(BaseModel):
     reason_codes: List[Dict[str, Any]] = []
     investigation_id: Optional[int] = None
     shadow: Optional[Dict[str, Any]] = None
+    # Scam warning for the bank's app to show before releasing the payment
+    customer_warning: Optional[Dict[str, Any]] = None
+    # CBN instant-payment controls the payment breaches (device cap, opt-out, limits); refuse when non-empty
+    policy_blocks: List[Dict[str, Any]] = []
 
 
 def _open_investigation(session: Session, txn: Transaction, assessment: Dict[str, Any],
@@ -485,13 +526,7 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
     # Decide on history *before* this transaction is written.
     decision = decision_engine.decide(session, txn, rules, shadow_rules)
 
-    session.add(txn)
-    try:
-        session.commit()
-    except IntegrityError:
-        session.rollback()
-        raise HTTPException(status_code=409, detail=f"Transaction '{txn.transaction_id}' has already been scored")
-    session.refresh(txn)
+    # Snapshot before commit: committing expires ORM attributes (and refresh costs a round trip).
     txn_data = txn.model_dump()
     txn_id, sender_id, receiver_id, txn_amount = txn.transaction_id, txn.sender_id, txn.receiver_id, txn.amount
 
@@ -501,21 +536,31 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
         risk_score=decision.score,
         risk_level=decision.level,
         recommended_action=decision.action,
-        flags=",".join(flags),
+        flags=",".join(flags + [f"POLICY:{b['code']}" for b in decision.policy_blocks]),
         analysis=scorer.analyze_behavior(txn, decision.score, flags),
         reasons=json.dumps(decision.reasons),
         ml_score=decision.ml_score,
         shadow_score=decision.shadow["score"] if decision.shadow else None,
         shadow_level=decision.shadow["level"] if decision.shadow else None,
+        customer_warning=decision.customer_warning["code"] if decision.customer_warning else None,
     )
-    session.add(assessment)
-    session.commit()
-    session.refresh(assessment)
-    # Snapshot now: later commits (freeze, investigation) expire ORM attributes.
+    # The transaction and its assessment are written in one database transaction. The
+    # transaction row is flushed first so the assessment's foreign key is satisfied.
+    session.add(txn)
+    try:
+        session.flush()
+        session.add(assessment)
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=f"Transaction '{txn_id}' has already been scored")
+    # Snapshot now (the id is assigned by the flush): later commits expire ORM attributes.
     assessment_data = assessment.model_dump()
+    session.commit()
 
     if decision.action == Action.FREEZE and rules["auto_freeze_enabled"] and "ACCOUNT_LOCKED" not in flags:
         _set_account_status(session, txn.sender_id, AccountStatus.FROZEN)
+        asyncio.create_task(_core_restriction(txn.sender_id, f"SentinelNG auto-freeze on {txn_id}", lift=False))
         audit_logger.log(AuditAction.FREEZE_ACCOUNT, actor_id="risk-engine", resource_type="account",
                          resource_id=txn.sender_id, details={"transaction_id": txn.transaction_id, "score": decision.score})
 
@@ -526,7 +571,7 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
     metrics_service.record_transaction(decision.score, decision.action.value)
 
     event = {
-        **{k: v for k, v in assessment_data.items() if k != "reasons"},
+        **{k: v for k, v in assessment_data.items() if k not in ("reasons", "warning_response")},
         "reason_codes": decision.reasons[:5],
         "sender_id": sender_id,
         "receiver_id": receiver_id,
@@ -554,10 +599,13 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
             logger.error("NIBSS auto-report failed for %s: %s", txn.transaction_id, exc)
 
     return ScoreResponse(
-        **{k: v for k, v in assessment_data.items() if k not in ("reasons", "shadow_score", "shadow_level")},
+        **{k: v for k, v in assessment_data.items()
+           if k not in ("reasons", "shadow_score", "shadow_level", "customer_warning", "warning_response")},
         reason_codes=decision.reasons,
         investigation_id=investigation_id,
         shadow=decision.shadow,
+        customer_warning=decision.customer_warning,
+        policy_blocks=decision.policy_blocks,
     )
 
 

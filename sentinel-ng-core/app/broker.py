@@ -18,6 +18,12 @@ class SentinelBroker:
             self.nats_url = raw_url
             
         self.nc = None
+        self.js = None
+        # Durable delivery: with NATS_JETSTREAM=true events are stored in a stream and the worker
+        # consumes them with acknowledgements, so a worker restart or crash loses nothing.
+        self.jetstream_enabled = os.getenv("NATS_JETSTREAM", "false").lower() == "true"
+        self.stream_name = os.getenv("NATS_STREAM", "SENTINEL")
+        self.stats = {"published": 0, "published_durable": 0, "dropped": 0, "redelivered": 0}
         self._last_attempt = 0.0
         self._retry_interval = float(os.getenv("NATS_RETRY_INTERVAL", "30"))
         self._connect_task = None
@@ -53,6 +59,7 @@ class SentinelBroker:
             self.logger.info(f"Connecting to NATS at {self.nats_url}...")
             self.nc = await self._open()
             self.logger.info(f"Successfully connected to NATS at {self.nats_url}")
+            await self._setup_jetstream()
         except Exception as e:
             self.logger.warning(f"NATS unavailable at {self.nats_url} ({type(e).__name__}); events will be dropped until it recovers")
 
@@ -65,9 +72,31 @@ class SentinelBroker:
                     self._last_attempt = time.monotonic()
                     self.nc = await self._open()
                     self.logger.info(f"Background: Successfully connected to NATS at {self.nats_url}")
+                    await self._setup_jetstream()
                 except Exception as e:
                     self.logger.warning(f"Background: NATS connection failed, retrying in 5s: {str(e)}")
             await asyncio.sleep(5)
+
+    async def _setup_jetstream(self):
+        """Create (or update) the stream that stores every ``sentinel.*`` event for 7 days."""
+        if not self.jetstream_enabled or not self.nc:
+            return
+        try:
+            from nats.js.api import RetentionPolicy, StorageType, StreamConfig
+
+            self.js = self.nc.jetstream()
+            config = StreamConfig(
+                name=self.stream_name, subjects=["sentinel.>"], storage=StorageType.FILE,
+                retention=RetentionPolicy.LIMITS, max_age=7 * 24 * 3600, duplicate_window=120,
+            )
+            try:
+                await self.js.add_stream(config)
+            except Exception:
+                await self.js.update_stream(config)
+            self.logger.info("JetStream stream %s ready", self.stream_name)
+        except Exception as exc:
+            self.js = None
+            self.logger.warning("JetStream unavailable (%s); using at-most-once delivery", exc)
 
     async def disconnect(self):
         if self.nc:
@@ -92,6 +121,7 @@ class SentinelBroker:
             # and drop this event (the system of record is the database).
             if self._connect_task is None or self._connect_task.done():
                 self._connect_task = asyncio.create_task(self.connect())
+            self.stats["dropped"] += 1
             self.logger.debug(f"NATS not connected; dropped event on {subject}")
             return
 
@@ -107,14 +137,31 @@ class SentinelBroker:
                         "subject": subject
                     }
                 }
-                await self.nc.publish(subject, json.dumps(enriched_data).encode())
+                body = json.dumps(enriched_data).encode()
+                if self.js is not None and subject.startswith("sentinel."):
+                    # Stored and acknowledged by the server; the msg ID de-duplicates retried publishes.
+                    msg_id = str(data.get("transaction_id") or data.get("id") or "") or None
+                    headers = {"Nats-Msg-Id": f"{subject}:{msg_id}"} if msg_id else None
+                    try:
+                        await self.js.publish(subject, body, timeout=2, headers=headers)
+                        self.stats["published_durable"] += 1
+                        return
+                    except Exception as exc:
+                        self.logger.warning("Durable publish to %s failed (%s); sending without storage", subject, exc)
+                await self.nc.publish(subject, body)
+                self.stats["published"] += 1
                 self.logger.debug(f"Published event to {subject}")
             except Exception as e:
+                self.stats["dropped"] += 1
                 self.logger.error(f"Failed to publish event: {str(e)}")
 
-    async def subscribe(self, subject: str, callback):
-        """
-        Subscribe to NATS subject for receiving federation events.
+    async def subscribe(self, subject: str, callback, durable: str = None):
+        """Subscribe to a subject.
+
+        With ``durable`` and JetStream enabled the subscription is a durable consumer with
+        manual acknowledgement: a message is acked only after ``callback`` succeeds, and is
+        redelivered (up to 5 times, with back-off) if it raises or the process dies.
+        Without ``durable`` it is an ordinary fan-out subscription (e.g. dashboard relays).
         """
         if not self.is_connected():
             self._last_attempt = 0.0  # Subscriptions are worth an immediate attempt
@@ -122,6 +169,25 @@ class SentinelBroker:
 
         if self.is_connected():
             try:
+                if durable and self.js is not None:
+                    from nats.js.api import AckPolicy, ConsumerConfig
+
+                    async def _handle(msg):
+                        if msg.metadata and msg.metadata.num_delivered > 1:
+                            self.stats["redelivered"] += 1
+                        try:
+                            await callback(msg)
+                            await msg.ack()
+                        except Exception as exc:
+                            self.logger.error("Handler for %s failed (%s); will be redelivered", subject, exc)
+                            await msg.nak(delay=5)
+
+                    await self.js.subscribe(
+                        subject, durable=durable, cb=_handle, manual_ack=True,
+                        config=ConsumerConfig(ack_policy=AckPolicy.EXPLICIT, max_deliver=5, ack_wait=60),
+                    )
+                    self.logger.info("Durable subscription %s on %s", durable, subject)
+                    return
                 await self.nc.subscribe(subject, cb=callback)
                 self.logger.info(f"Subscribed to {subject}")
             except Exception as e:

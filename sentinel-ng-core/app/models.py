@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
@@ -56,6 +57,10 @@ class TransactionBase(SQLModel):
     ussd_imsi: Optional[str] = None
     ussd_lac: Optional[str] = None
     voice_sample_hash: Optional[str] = None
+    # Links the payment to device/session signals sent with the session SDK
+    session_id: Optional[str] = Field(default=None, max_length=128)
+    # "outflow" (our customer is paying) or "inflow" (our customer is being paid)
+    direction: str = Field(default="outflow", max_length=8)
     timestamp: str
 
 
@@ -67,6 +72,14 @@ class Transaction(TransactionBase, table=True):
 
 class TransactionIn(TransactionBase):
     """Request body for /v1/score. Table models skip validation, so requests use this."""
+
+    @field_validator("direction")
+    @classmethod
+    def _direction(cls, value: str) -> str:
+        value = (value or "outflow").lower()
+        if value not in ("outflow", "inflow"):
+            raise ValueError("direction must be 'outflow' or 'inflow'")
+        return value
 
 
 class RiskAssessment(SQLModel, table=True):
@@ -85,6 +98,9 @@ class RiskAssessment(SQLModel, table=True):
     # Shadow-mode decision for the candidate rule set (never enforced)
     shadow_score: Optional[float] = None
     shadow_level: Optional[str] = None
+    # Scam warning returned to the bank's app, and the customer's answer (cancelled / proceeded)
+    customer_warning: Optional[str] = None
+    warning_response: Optional[str] = None
 
 class InvestigationReport(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)

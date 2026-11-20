@@ -61,6 +61,32 @@ RULE_SPECS: Dict[str, RuleSpec] = {
                  "behaviour", 2, 10_000, "senders"),
         RuleSpec("fan_in_window_hours", 24, int,
                  "Look-back window for receiver fan-in (mule collection accounts)", "behaviour", 1, 720, "h"),
+        RuleSpec("cbn_ip_controls_enabled", True, bool,
+                 "Enforce the CBN instant-payment controls (device binding, new-device and new-account caps, "
+                 "customer opt-out, instant limits)", "policy"),
+        RuleSpec("new_device_limit_amount", 20_000, float,
+                 "Most a new device or new account may move in the cool-down window (CBN: NGN 20,000; banks may go lower)",
+                 "policy", 0, 1e9, "NGN"),
+        RuleSpec("new_device_cooldown_hours", 24, int,
+                 "Cool-down window after a new device is activated or an account is opened", "policy", 1, 720, "h"),
+        RuleSpec("instant_limit_individual", 25_000_000, float,
+                 "Default 24-hour instant transfer limit for individual customers", "policy", 0, 1e12, "NGN"),
+        RuleSpec("instant_limit_corporate", 250_000_000, float,
+                 "Default 24-hour instant transfer limit for corporate customers", "policy", 0, 1e12, "NGN"),
+        RuleSpec("pass_through_window_minutes", 60, int,
+                 "Window for RAPID_PASS_THROUGH: money received and sent straight on (mule layering)",
+                 "behaviour", 5, 1440, "min"),
+        RuleSpec("session_signals_enabled", True, bool,
+                 "Use device and session signals from the bank's app (calls, remote-control apps, pasted details)",
+                 "session"),
+        RuleSpec("customer_warnings_enabled", True, bool,
+                 "Return a scam warning for the bank's app to show the customer before releasing risky payments",
+                 "session"),
+        RuleSpec("consortium_enabled", True, bool,
+                 "Check parties against fraud indicators shared by other banks in the consortium", "consortium"),
+        RuleSpec("consortium_sharing_enabled", False, bool,
+                 "Share this bank's confirmed mule accounts and block-listed devices with the consortium (hashed)",
+                 "consortium"),
         RuleSpec("ml_enabled", False, bool,
                  "Blend the trained ML model's fraud probability into every score", "model"),
         RuleSpec("ml_blend_weight", 0.3, float,
@@ -160,6 +186,7 @@ class RulesProvider:
     def invalidate(self) -> None:
         with self._lock:
             self._cache = None
+        invalidate_shadow_cache()
 
     def seed(self, session: Session) -> None:
         """Insert any rule that is missing (never overwrites tuned values)."""
@@ -196,18 +223,29 @@ SHADOW_CATEGORY = "shadow"
 SHADOW_KEY = "shadow_ruleset"
 
 
+_shadow_cache: Dict[str, Any] = {"value": None, "at": 0.0}
+
+
+def invalidate_shadow_cache() -> None:
+    _shadow_cache["value"], _shadow_cache["at"] = None, 0.0
+
+
 def get_shadow_overrides(session: Session) -> Dict[str, Any]:
-    """Candidate rule overrides evaluated silently on live traffic ({} when off)."""
+    """Candidate rule overrides evaluated silently on live traffic ({} when off). Cached like the rules."""
     import json
 
+    if _shadow_cache["value"] is not None and time.monotonic() - _shadow_cache["at"] < rules_provider.ttl:
+        return dict(_shadow_cache["value"])
     row = session.get(SystemRule, SHADOW_KEY)
-    if not row or not row.rule_value:
-        return {}
-    try:
-        data = json.loads(row.rule_value)
-        return {k: parse_value(k, v) for k, v in data.items() if k in RULE_SPECS}
-    except (ValueError, TypeError):
-        return {}
+    value: Dict[str, Any] = {}
+    if row and row.rule_value:
+        try:
+            data = json.loads(row.rule_value)
+            value = {k: parse_value(k, v) for k, v in data.items() if k in RULE_SPECS}
+        except (ValueError, TypeError):
+            value = {}
+    _shadow_cache["value"], _shadow_cache["at"] = value, time.monotonic()
+    return dict(value)
 
 
 def set_shadow_overrides(session: Session, overrides: Dict[str, Any], started_by: Optional[str] = None) -> Dict[str, Any]:
@@ -228,6 +266,7 @@ def set_shadow_overrides(session: Session, overrides: Dict[str, Any], started_by
                        if parsed else "Shadow mode off")
     session.add(row)
     session.commit()
+    invalidate_shadow_cache()
     return parsed
 
 

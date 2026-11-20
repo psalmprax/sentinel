@@ -64,14 +64,35 @@ export function transactionPanel(t) {
     });
   });
 
+  const POLICY_TEXT = {
+    NEW_DEVICE_LIMIT: 'Held: more than NGN 20,000 from a device activated in the last 24 hours (CBN instant-payment rule).',
+    NEW_ACCOUNT_LIMIT: 'Held: a new account moving more than its first-24-hour limit (CBN instant-payment rule).',
+    INSTANT_TRANSFERS_DISABLED: 'Held: the customer has switched instant transfers off.',
+    INSTANT_LIMIT_EXCEEDED: 'Held: above the customer\'s 24-hour instant transfer limit.',
+  };
+  const WARNING_TEXT = {
+    REMOTE_ACCESS: 'Remote-control warning', SAFE_ACCOUNT_CALL: '"Is someone telling you to pay?" warning',
+    REPORTED_RECEIVER: 'Reported-receiver warning', URGENT_REQUEST: 'Urgent-request warning', UNUSUAL_PAYMENT: 'Unusual-payment warning',
+  };
+  const RESPONSE_TEXT = { cancelled: 'the customer cancelled the payment', proceeded: 'the customer went ahead', null: 'no answer recorded yet' };
+  const notices = [];
+  (t.policy_blocks || []).forEach((code) => notices.push(h('div', { class: 'notice block' }, h('strong', {}, humanize(code)), POLICY_TEXT[code] || 'Held by policy.')));
+  if (t.customer_warning) {
+    notices.push(h('div', { class: `notice ${t.warning_response === 'cancelled' ? 'info' : ''}` },
+      h('strong', {}, `Customer saw the ${WARNING_TEXT[t.customer_warning] || humanize(t.customer_warning)}`),
+      `Response: ${RESPONSE_TEXT[t.warning_response ?? null]}.`));
+  }
+
   const facts = [
-    ['Amount', money(t.amount, t.currency)], ['Channel', t.channel || '—'], ['Location', t.location || '—'],
+    ['Amount', money(t.amount, t.currency)], ['Channel', t.channel || '—'],
+    ['Direction', t.direction === 'inflow' ? 'Incoming to our customer' : 'Outgoing from our customer'], ['Location', t.location || '—'],
     ['Sender', entityLink(t.sender_id)], ['Receiver', entityLink(t.receiver_id)],
     ['Decision', ACTION_LABEL[t.recommended_action] || t.recommended_action],
   ];
   const canWrite = state.can('write');
   return h('div', {},
     h('div', { class: 'section' }, riskRail(t.risk_score, state.thresholds)),
+    notices.length ? h('div', { class: 'section stack' }, notices) : null,
     h('dl', { class: 'facts', style: { margin: 0 } }, facts.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
     h('div', { class: 'section' }, h('h3', {}, 'Why this score'),
       t.reason_codes?.length ? reasonList(t.reason_codes)

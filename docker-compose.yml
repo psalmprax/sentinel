@@ -8,6 +8,7 @@
 x-core-env: &core-env
   DATABASE_URL: ${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}
   NATS_URL: ${NATS_URL:-nats://nats:4222}
+  NATS_JETSTREAM: ${NATS_JETSTREAM:-true}
   REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
   SENTINEL_API_KEY: ${SENTINEL_API_KEY:-sentinel-dev-key}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -92,6 +93,7 @@ services:
       PORT: "8081"
       DATABASE_URL: ${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}
       NATS_URL: ${NATS_URL:-nats://nats:4222}
+      NATS_JETSTREAM: ${NATS_JETSTREAM:-true}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SENTINEL_API_KEY: ${SENTINEL_API_KEY:-sentinel-dev-key}
       ENV: ${ENV:-production}
@@ -126,7 +128,9 @@ services:
   nats:
     image: nats:2.10-alpine
     restart: unless-stopped
-    command: ["-js", "-m", "8222"]
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - natsdata:/data
     ports:
       - "127.0.0.1:4223:4222"
       - "127.0.0.1:8223:8222"
@@ -156,6 +160,7 @@ volumes:
   pgdata:
   redisdata:
   attachments:
+  natsdata:
 
 networks:
   sentinel-mesh:
