@@ -3,14 +3,39 @@ kind: Ingress
 metadata:
   name: sentinel-ingress
   annotations:
-    nginx.ingress.kubernetes.io/rewrite-target: /
+    # Paths are passed through unchanged (no rewrite): the services own /v1, /ws, /docs.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"   # WebSocket live feed
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
 spec:
+  ingressClassName: nginx
   rules:
   - host: sentinel.local
     http:
       paths:
-      - path: /api
+      - path: /v1
         pathType: Prefix
+        backend:
+          service:
+            name: backend-service
+            port:
+              number: 8000
+      - path: /ws
+        pathType: Prefix
+        backend:
+          service:
+            name: backend-service
+            port:
+              number: 8000
+      - path: /docs
+        pathType: Prefix
+        backend:
+          service:
+            name: backend-service
+            port:
+              number: 8000
+      - path: /openapi.json
+        pathType: Exact
         backend:
           service:
             name: backend-service

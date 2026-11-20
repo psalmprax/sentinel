@@ -1,0 +1,116 @@
+import { api } from '../../shared/api.js';
+import { state } from '../state.js';
+import {
+  ACTION_LABEL, busy, clear, confirmDialog, debounce, emptyState, errorState, fmt, h, humanize, icon, money,
+  openDrawer, relativeTime, riskBadge, riskRail, skeletonRows, toast,
+} from '../ui.js';
+
+const PAGE = 25;
+const LEVELS = [['', 'All levels'], ['CRITICAL', 'Critical'], ['HIGH', 'High'], ['MEDIUM', 'Medium'], ['LOW', 'Low']];
+
+/** Shared detail panel, also used by the score tester. */
+export function transactionPanel(t) {
+  const freezeBtn = h('button', { class: 'btn danger sm', type: 'button' }, icon('lock'), `Freeze ${t.sender_id}`);
+  freezeBtn.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: `Freeze account ${t.sender_id}?`,
+      description: 'Every new transaction from this account will be blocked at the edge and in the core until it is unfrozen.',
+      confirmLabel: 'Freeze account',
+      danger: true,
+    });
+    if (!ok) return;
+    await busy(freezeBtn, async () => {
+      try {
+        await api(`/v1/account/${encodeURIComponent(t.sender_id)}/freeze`, {
+          method: 'POST', query: { reason: `Frozen from console after reviewing ${t.transaction_id}` },
+        });
+        toast(`${t.sender_id} frozen`);
+      } catch (err) {
+        toast(err.message, { error: true });
+      }
+    });
+  });
+
+  const investigateBtn = h('button', { class: 'btn sm', type: 'button' }, 'Open AI investigation');
+  investigateBtn.addEventListener('click', () => busy(investigateBtn, async () => {
+    try {
+      const report = await api(`/v1/investigate/${encodeURIComponent(t.transaction_id)}`);
+      toast('Investigation added to the queue');
+      if (report.id) window.location.hash = `#/investigations?status=pending&id=${report.id}`;
+    } catch (err) {
+      toast(err.message, { error: true });
+    }
+  }));
+
+  const facts = [
+    ['Amount', money(t.amount, t.currency)], ['Channel', t.channel || '—'], ['Location', t.location || '—'],
+    ['Sender', t.sender_id], ['Receiver', t.receiver_id], ['Decision', ACTION_LABEL[t.recommended_action] || t.recommended_action],
+  ];
+  return h('div', {},
+    h('div', { class: 'section' }, riskRail(t.risk_score, state.thresholds)),
+    h('dl', { class: 'facts', style: { margin: 0 } }, facts.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
+    h('div', { class: 'section' }, h('h3', {}, 'Rules that fired'),
+      (t.flags || []).length ? h('div', {}, t.flags.map((f) => h('span', { class: 'chip' }, humanize(f))))
+        : h('p', { style: { color: 'var(--muted)' } }, 'No rules fired. The transaction matched the baseline.')),
+    h('div', { class: 'section' }, h('h3', {}, 'Engine analysis'), h('p', { class: 'narrative' }, t.analysis || '—')),
+    h('div', { class: 'section', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, investigateBtn, freezeBtn));
+}
+
+export async function render(view, ctx) {
+  let offset = 0;
+  let level = ctx.params.get('level') || '';
+  let q = ctx.params.get('q') || '';
+
+  ctx.setHeader('Transactions', 'Every transaction scored by the core, newest first', [
+    h('a', { class: 'btn primary', href: '#/score' }, icon('bolt'), 'Score a transaction'),
+  ]);
+
+  const levelSelect = h('select', { class: 'select', style: { width: 'auto' }, 'aria-label': 'Risk level' },
+    LEVELS.map(([v, l]) => h('option', { value: v, selected: v === level }, l)));
+  const searchInput = h('input', { class: 'input', type: 'search', value: q, placeholder: 'Transaction or account ID', 'aria-label': 'Search transactions' });
+  const tablePane = h('section', { class: 'pane' });
+  clear(view, h('div', { class: 'toolbar' }, searchInput, levelSelect), tablePane);
+
+  levelSelect.addEventListener('change', () => { level = levelSelect.value; offset = 0; sync(); load(); });
+  searchInput.addEventListener('input', debounce(() => { q = searchInput.value.trim(); offset = 0; sync(); load(); }, 300));
+  const sync = () => ctx.replaceParams({ level, q });
+
+  async function load() {
+    clear(tablePane, skeletonRows(8));
+    try {
+      const data = await api('/v1/admin/transactions', { query: { limit: PAGE, offset, risk_level: level, q } });
+      if (!data.items.length) {
+        clear(tablePane, emptyState(q || level ? 'No matching transactions' : 'No transactions yet',
+          q || level ? 'Clear the search or level filter.' : 'Scored transactions will be listed here.'));
+        return;
+      }
+      const rows = data.items.map((t) => {
+        const tr = h('tr', { class: 'clickable', tabindex: 0 },
+          h('td', {}, h('span', { class: 'id' }, t.transaction_id), h('span', { class: 'sub' }, relativeTime(t.scored_at))),
+          h('td', { class: 'truncate' }, t.sender_id, h('span', { class: 'sub' }, `to ${t.receiver_id}`)),
+          h('td', { class: 'num' }, money(t.amount, t.currency)),
+          h('td', {}, t.channel),
+          h('td', {}, riskRail(t.risk_score, state.thresholds, { compact: true })),
+          h('td', {}, riskBadge(t.risk_level)),
+          h('td', {}, ACTION_LABEL[t.recommended_action] || t.recommended_action));
+        const open = () => openDrawer({ title: t.transaction_id, subtitle: `Scored ${relativeTime(t.scored_at)}`, body: transactionPanel(t) });
+        tr.addEventListener('click', open);
+        tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+        return tr;
+      });
+      const prev = h('button', { class: 'btn sm', disabled: offset === 0, onclick: () => { offset = Math.max(0, offset - PAGE); load(); } }, 'Previous');
+      const next = h('button', { class: 'btn sm', disabled: offset + PAGE >= data.total, onclick: () => { offset += PAGE; load(); } }, 'Next');
+      clear(tablePane,
+        h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
+          h('thead', {}, h('tr', {}, ['Transaction', 'Parties', 'Amount', 'Channel', 'Score', 'Level', 'Decision']
+            .map((c, i) => h('th', { class: i === 2 ? 'num' : undefined, scope: 'col' }, c)))),
+          h('tbody', {}, rows))),
+        h('div', { class: 'pager' },
+          h('span', {}, `${fmt.int(offset + 1)}–${fmt.int(Math.min(offset + PAGE, data.total))} of ${fmt.int(data.total)}`),
+          h('span', { style: { display: 'flex', gap: '8px' } }, prev, next)));
+    } catch (err) {
+      clear(tablePane, errorState(err, load));
+    }
+  }
+  await load();
+}

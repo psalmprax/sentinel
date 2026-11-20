@@ -18,28 +18,52 @@ class SentinelBroker:
             self.nats_url = raw_url
             
         self.nc = None
+        self._last_attempt = 0.0
+        self._retry_interval = float(os.getenv("NATS_RETRY_INTERVAL", "30"))
+        self._connect_task = None
+
+    async def _open(self):
+        """Open a connection that reconnects forever once established.
+
+        nats-py applies ``max_reconnect_attempts=-1`` to the *initial* connect too,
+        which would hang forever when the server is down, so the first attempt is
+        bounded with ``wait_for``.
+        """
+        async def _on_error(exc):
+            self.logger.debug("NATS client error: %s", exc)
+
+        return await asyncio.wait_for(
+            nats.connect(
+                self.nats_url,
+                connect_timeout=2,
+                reconnect_time_wait=2,
+                max_reconnect_attempts=-1,
+                error_cb=_on_error,
+            ),
+            timeout=5,
+        )
 
     async def connect(self):
-        """Standard connection attempt (legacy support)."""
+        """Single, bounded connection attempt (rate-limited so callers never stall)."""
+        now = time.monotonic()
+        if self._last_attempt and now - self._last_attempt < self._retry_interval:
+            return
+        self._last_attempt = now
         try:
             self.logger.info(f"Connecting to NATS at {self.nats_url}...")
-            self.nc = await nats.connect(self.nats_url, connect_timeout=5, max_reconnect_attempts=5)
+            self.nc = await self._open()
             self.logger.info(f"Successfully connected to NATS at {self.nats_url}")
         except Exception as e:
-            self.logger.error(f"Failed to connect to NATS at {self.nats_url}: {str(e)}")
+            self.logger.warning(f"NATS unavailable at {self.nats_url} ({type(e).__name__}); events will be dropped until it recovers")
 
     async def start_background_connector(self):
         """Starts a background task to maintain NATS connection."""
         while True:
-            if not self.is_connected():
+            if not self.is_connected() and (self.nc is None or self.nc.is_closed):
                 try:
                     self.logger.info(f"Background: Attempting to connect to NATS at {self.nats_url}...")
-                    self.nc = await nats.connect(
-                        self.nats_url, 
-                        connect_timeout=2,
-                        reconnect_time_wait=2,
-                        max_reconnect_attempts=-1 # Infinite reconnects
-                    )
+                    self._last_attempt = time.monotonic()
+                    self.nc = await self._open()
                     self.logger.info(f"Background: Successfully connected to NATS at {self.nats_url}")
                 except Exception as e:
                     self.logger.warning(f"Background: NATS connection failed, retrying in 5s: {str(e)}")
@@ -63,10 +87,15 @@ class SentinelBroker:
         - {bank_code}.transactions - Bank-specific (internal)
         - federation.query - Cross-bank queries
         """
-        if not self.nc:
-            await self.connect()
-        
-        if self.nc:
+        if not self.is_connected():
+            # Never block the request path on the broker: reconnect in the background
+            # and drop this event (the system of record is the database).
+            if self._connect_task is None or self._connect_task.done():
+                self._connect_task = asyncio.create_task(self.connect())
+            self.logger.debug(f"NATS not connected; dropped event on {subject}")
+            return
+
+        if self.is_connected():
             try:
                 # Enrich data with production metadata
                 enriched_data = {
@@ -87,10 +116,11 @@ class SentinelBroker:
         """
         Subscribe to NATS subject for receiving federation events.
         """
-        if not self.nc:
+        if not self.is_connected():
+            self._last_attempt = 0.0  # Subscriptions are worth an immediate attempt
             await self.connect()
-        
-        if self.nc:
+
+        if self.is_connected():
             try:
                 await self.nc.subscribe(subject, cb=callback)
                 self.logger.info(f"Subscribed to {subject}")

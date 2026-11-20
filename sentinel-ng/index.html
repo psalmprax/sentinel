@@ -16,8 +16,8 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800;900&display=swap"
     rel="stylesheet" />
-  <link rel="icon" type="image/svg+xml"
-    href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛡️</text></svg>" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <meta name="theme-color" content="#0a0e1a" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 
@@ -29,7 +29,7 @@
         <span class="brand-icon">🛡️</span>
         <span class="brand-text">Sentinel<span class="brand-accent">NG</span></span>
       </a>
-      <button class="nav-toggle" id="navToggle" aria-label="Toggle navigation">
+      <button class="nav-toggle" id="navToggle" aria-label="Toggle navigation" aria-expanded="false" aria-controls="navLinks">
         <span></span><span></span><span></span>
       </button>
       <ul class="nav-links" id="navLinks">
@@ -40,6 +40,7 @@
         <li><a href="#monitor" class="nav-link">Monitor</a></li>
         <li><a href="#governance" class="nav-link">Governance</a></li>
         <li><a href="#impact" class="nav-link">Impact</a></li>
+        <li><a href="/admin.html" class="nav-link nav-cta">Analyst console</a></li>
       </ul>
     </div>
   </nav>
@@ -637,19 +638,19 @@
               Live Feed
             </div>
           </div>
-          <div class="monitor-terminal" id="monitorTerminal">
-            <div class="terminal-line system-msg">Initializing SentinelNG Core v1.0.0...</div>
-            <div class="terminal-line system-msg">Connecting to transaction mesh...</div>
-            <div class="terminal-line system-msg">Ready. Monitoring ecosystem traffic.</div>
+          <div class="monitor-terminal" id="monitorTerminal" role="log" aria-live="polite" aria-label="Scoring log">
+            <div class="terminal-line system-msg">SentinelNG Core monitor ready.</div>
+            <div class="terminal-line system-msg">Press "Simulate transaction" to send a synthetic transfer through the live engine.</div>
           </div>
           <div class="monitor-controls">
             <button id="simulateBtn" class="monitor-btn">
-              Simulate Transaction
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              Simulate transaction
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M5 12h14M12 5l7 7-7 7" />
               </svg>
             </button>
-            <button id="clearBtn" class="monitor-btn outline">Clear Log</button>
+            <button id="clearBtn" class="monitor-btn outline">Clear log</button>
+            <a href="/admin.html#/overview" class="monitor-btn outline">Open the analyst console</a>
           </div>
         </div>
       </div>
@@ -743,7 +744,7 @@
           <span>Sentinel<span class="brand-accent">NG</span></span>
         </div>
         <p class="footer-text">AI-Powered National Fraud Prevention Strategy for Nigeria's Financial Ecosystem</p>
-        <p class="footer-copy">&copy; 2026 SentinelNG — Executive Strategy Dashboard</p>
+        <p class="footer-copy">&copy; 2026 SentinelNG. <a href="/admin.html">Analyst console</a></p>
       </div>
     </div>
   </footer>

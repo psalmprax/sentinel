@@ -48,7 +48,7 @@ spec:
           periodSeconds: 20
         readinessProbe:
           httpGet:
-            path: /ready
+            path: /v1/ready   # the core exposes readiness under /v1
             port: 8000
           initialDelaySeconds: 5
           periodSeconds: 10

@@ -1705,3 +1705,29 @@ body {
 .comparison-table tr:hover td {
   background: rgba(255, 255, 255, 0.04);
 }
+
+/* ---- Accessibility & console entry point ---- */
+:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+.nav-link.nav-cta {
+  border: 1px solid var(--border-glow);
+  color: var(--accent-cyan);
+  padding: 6px 14px;
+  border-radius: var(--radius-full);
+}
+.nav-link.nav-cta:hover { background: var(--accent-cyan-dim); }
+a.monitor-btn { text-decoration: none; display: inline-flex; align-items: center; }
+.footer-copy a { color: var(--accent-cyan); }
+.monitor-terminal .terminal-line a { color: var(--accent-cyan); }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

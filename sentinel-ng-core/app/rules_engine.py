@@ -1,0 +1,176 @@
+"""Runtime-configurable risk rules.
+
+Rules live in the ``systemrule`` table so analysts can tune the engine from the
+console without a deployment. Values are stored as strings and parsed here with
+type and range validation. Reads are cached for a few seconds and the cache is
+invalidated on every update, so changes apply on the next scored transaction.
+"""
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Dict, Optional, Union
+
+from sqlmodel import Session, select
+
+from .models import SystemRule
+
+Number = Union[int, float]
+
+
+@dataclass(frozen=True)
+class RuleSpec:
+    key: str
+    default: Any
+    kind: type
+    description: str
+    category: str
+    minimum: Optional[Number] = None
+    maximum: Optional[Number] = None
+    unit: str = ""
+
+
+# Defaults reproduce the engine's historical hard-coded behaviour exactly.
+RULE_SPECS: Dict[str, RuleSpec] = {
+    spec.key: spec
+    for spec in [
+        RuleSpec("high_amount_threshold", 1_000_000, float,
+                 "Amount at or above which HIGH_VALUE_TRANSACTION (+40) is raised", "scoring", 0, 1e12, "NGN"),
+        RuleSpec("medium_amount_threshold", 500_000, float,
+                 "Amount above which SUBSTANTIAL_AMOUNT (+20) is raised", "scoring", 0, 1e12, "NGN"),
+        RuleSpec("review_threshold_score", 30, float,
+                 "Score at or above which a transaction is sent to manual review", "scoring", 0, 100, "pts"),
+        RuleSpec("mfa_threshold_score", 50, float,
+                 "Score at or above which step-up MFA is required", "scoring", 0, 100, "pts"),
+        RuleSpec("auto_freeze_score", 80, float,
+                 "Score at or above which the action is ACCOUNT_FREEZE", "scoring", 0, 100, "pts"),
+        RuleSpec("auto_freeze_enabled", False, bool,
+                 "Automatically freeze the sender profile when a transaction reaches the freeze threshold",
+                 "scoring"),
+        RuleSpec("alert_publish_score", 20, float,
+                 "Score above which a risk event is published to the streaming bus", "scoring", 0, 100, "pts"),
+        RuleSpec("velocity_window_hours", 24, int,
+                 "Look-back window for per-sender transaction velocity", "velocity", 1, 720, "h"),
+        RuleSpec("max_transactions_per_window", 10, int,
+                 "Transactions per sender inside the window before VELOCITY_LIMIT_EXCEEDED (+25)",
+                 "velocity", 1, 100_000, "txns"),
+        RuleSpec("kyc_watchlist_enabled", True, bool,
+                 "Enable KYC/AML watchlist screening on all transactions", "kyc"),
+        RuleSpec("notification_sms_enabled", True, bool,
+                 "Send SMS notifications for high-risk events", "notification"),
+        RuleSpec("notification_email_enabled", True, bool,
+                 "Send email notifications for high-risk events", "notification"),
+    ]
+}
+
+# Backwards-compatible shape consumed by the admin seeding code.
+DEFAULT_RULES = [
+    {
+        "rule_key": spec.key,
+        "rule_value": str(spec.default).lower() if spec.kind is bool else str(spec.default),
+        "description": spec.description,
+        "category": spec.category,
+    }
+    for spec in RULE_SPECS.values()
+]
+
+_TRUE = {"true", "1", "yes", "on"}
+_FALSE = {"false", "0", "no", "off"}
+
+
+def parse_value(key: str, raw: Any) -> Any:
+    """Parse and validate ``raw`` for rule ``key``. Raises ``ValueError``."""
+    spec = RULE_SPECS.get(key)
+    if spec is None:
+        # Unknown/custom rules are stored verbatim.
+        return str(raw)
+    text = str(raw).strip()
+    if spec.kind is bool:
+        low = text.lower()
+        if low in _TRUE:
+            return True
+        if low in _FALSE:
+            return False
+        raise ValueError(f"'{key}' expects true/false, got '{raw}'")
+    try:
+        value = spec.kind(float(text)) if spec.kind is int else spec.kind(text)
+    except (TypeError, ValueError):
+        raise ValueError(f"'{key}' expects a number, got '{raw}'")
+    if spec.kind is int and float(text) != int(float(text)):
+        raise ValueError(f"'{key}' expects a whole number, got '{raw}'")
+    if spec.minimum is not None and value < spec.minimum:
+        raise ValueError(f"'{key}' must be >= {spec.minimum}")
+    if spec.maximum is not None and value > spec.maximum:
+        raise ValueError(f"'{key}' must be <= {spec.maximum}")
+    return value
+
+
+def serialize_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def defaults() -> Dict[str, Any]:
+    return {key: spec.default for key, spec in RULE_SPECS.items()}
+
+
+def validate_cross_field(rules: Dict[str, Any]) -> None:
+    """Thresholds must be ordered so every risk band is reachable."""
+    if not rules["review_threshold_score"] <= rules["mfa_threshold_score"] <= rules["auto_freeze_score"]:
+        raise ValueError(
+            "Score thresholds must stay in order: review "
+            f"({rules['review_threshold_score']:g}) <= step-up MFA ({rules['mfa_threshold_score']:g}) "
+            f"<= freeze ({rules['auto_freeze_score']:g})"
+        )
+    if rules["medium_amount_threshold"] > rules["high_amount_threshold"]:
+        raise ValueError(
+            f"Medium amount threshold ({rules['medium_amount_threshold']:,.0f}) cannot be above the "
+            f"high amount threshold ({rules['high_amount_threshold']:,.0f})"
+        )
+
+
+class RulesProvider:
+    """Thread-safe, TTL-cached view of the active rule set."""
+
+    def __init__(self, ttl_seconds: float = 5.0):
+        self.ttl = ttl_seconds
+        self._lock = threading.Lock()
+        self._cache: Optional[Dict[str, Any]] = None
+        self._loaded_at = 0.0
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._cache = None
+
+    def seed(self, session: Session) -> None:
+        """Insert any rule that is missing (never overwrites tuned values)."""
+        existing = {r.rule_key for r in session.exec(select(SystemRule)).all()}
+        missing = [r for r in DEFAULT_RULES if r["rule_key"] not in existing]
+        for rule in missing:
+            session.add(SystemRule(**rule))
+        if missing:
+            session.commit()
+
+    def get(self, session: Optional[Session] = None) -> Dict[str, Any]:
+        with self._lock:
+            if self._cache is not None and time.monotonic() - self._loaded_at < self.ttl:
+                return dict(self._cache)
+        rules = defaults()
+        if session is not None:
+            try:
+                for row in session.exec(select(SystemRule)).all():
+                    try:
+                        rules[row.rule_key] = parse_value(row.rule_key, row.rule_value)
+                    except ValueError:
+                        pass  # Keep the safe default if a stored value is corrupt
+            except Exception:
+                return rules  # Table missing / DB hiccup: fail safe with defaults
+            with self._lock:
+                self._cache = dict(rules)
+                self._loaded_at = time.monotonic()
+        return rules
+
+
+rules_provider = RulesProvider()

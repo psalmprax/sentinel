@@ -1,10 +1,11 @@
-from typing import List, Tuple, Set, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
+
 from .models import Transaction, RiskLevel, Action
+from .rules_engine import defaults as rule_defaults
 from .ussd_adapter import ussd_adapter
 from .voice_biometrics import voice_scorer
 from .cross_border_adapter import cross_border_adapter
 from .crypto_monitor import crypto_scorer
-from .ato_scorer import ato_scorer
 from .merchant_risk_scorer import merchant_risk_scorer
 from .deepfake_video_detector import video_detector
 from .chaos_mesh_defender import chaos_defender
@@ -15,15 +16,16 @@ class Scorer:
         self.mule_accounts = mule_accounts if mule_accounts is not None else {"ACC001", "ACC999"}
         self.blacklisted_locations = blacklisted_locations if blacklisted_locations is not None else {"LAGOS_OFFSHORE_IP", "PROXIED_VPN_01"}
         
-    def calculate_risk(self, txn: Transaction) -> Tuple[float, List[str]]:
+    def calculate_risk(self, txn: Transaction, rules: Optional[Dict[str, Any]] = None) -> Tuple[float, List[str]]:
+        rules = rules or rule_defaults()
         score = 0.0
         flags = []
 
-        # 1. Amount Threshold Check (Anomaly)
-        if txn.amount >= 1_000_000:
+        # 1. Amount Threshold Check (Anomaly) - thresholds are analyst-tunable
+        if txn.amount >= rules["high_amount_threshold"]:
             score += 40
             flags.append("HIGH_VALUE_TRANSACTION")
-        elif txn.amount > 500_000:
+        elif txn.amount > rules["medium_amount_threshold"]:
             score += 20
             flags.append("SUBSTANTIAL_AMOUNT")
 
@@ -117,12 +119,13 @@ class Scorer:
         score = min(score, 100)
         return score, flags
 
-    def get_recommendation(self, score: float) -> Tuple[RiskLevel, Action]:
-        if score >= 80:
+    def get_recommendation(self, score: float, rules: Optional[Dict[str, Any]] = None) -> Tuple[RiskLevel, Action]:
+        rules = rules or rule_defaults()
+        if score >= rules["auto_freeze_score"]:
             return RiskLevel.CRITICAL, Action.FREEZE
-        if score >= 50:
+        if score >= rules["mfa_threshold_score"]:
             return RiskLevel.HIGH, Action.MFA
-        if score >= 30:
+        if score >= rules["review_threshold_score"]:
             return RiskLevel.MEDIUM, Action.REVIEW
         return RiskLevel.LOW, Action.APPROVE
 
@@ -130,7 +133,7 @@ class Scorer:
         if not flags:
             return "Transaction parameters within normal baseline bounds."
         
-        analysis = f"Elevated risk detected ({score}%). "
+        analysis = f"Elevated risk detected ({score:g}%). "
         if "KNOWN_MULE_NETWORK_LINK" in flags:
             analysis += "Target account identified in Nigeria's unified mule monitoring mesh. "
         if "SOCIAL_ENGINEERING_MARKER" in flags:
@@ -149,6 +152,10 @@ class Scorer:
             analysis += "International wire targeting a high-risk AML jurisdiction. "
         if "POTENTIAL_AML_LAYERING_PATTERN" in flags:
             analysis += "Suspicious routing detected through multiple intermediary nodes. "
+        if "VELOCITY_LIMIT_EXCEEDED" in flags:
+            analysis += "Sender exceeded the configured transaction velocity window. "
+        if "ACCOUNT_LOCKED" in flags:
+            analysis += "Sender account is frozen; transaction must be blocked. "
         if "SANCTIONED_WALLET_MATCH" in flags:
             analysis += "Critical: Target blockchain address linked to sanctioned entity. "
             

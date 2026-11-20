@@ -1,7 +1,8 @@
 import os
 import ipaddress
 from typing import List, Optional, Callable
-from fastapi import Request, HTTPException, status
+from fastapi import Request, status
+from fastapi.responses import JSONResponse
 
 
 class IPAllowlist:
@@ -41,7 +42,9 @@ class IPAllowlist:
         if not self.allowlist and not self.denylist:
             return True
         
-        if ip in ["unknown", "127.0.0.1", "testclient", "::1"]:
+        # Loopback (sidecars, health probes, test client) is always permitted.
+        # "unknown" is deliberately NOT allowed: the list must fail closed.
+        if ip in ("127.0.0.1", "::1", "testclient"):
             return True
         try:
             ip_obj = ipaddress.ip_address(ip)
@@ -69,12 +72,18 @@ class IPAllowlist:
         return False
     
     def get_client_ip(self, request: Request) -> str:
+        """Resolve the caller IP without trusting client-supplied headers.
+
+        Forwarded headers are only honoured when ``TRUSTED_PROXY_HOPS`` > 0. The
+        entry *appended by our own proxy* is used (counting from the right), so a
+        client cannot spoof its way past the list by sending X-Forwarded-For.
+        """
+        hops = int(os.getenv("TRUSTED_PROXY_HOPS", "0") or 0)
         forwarded = request.headers.get("X-Forwarded-For")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-        real_ip = request.headers.get("X-Real-IP")
-        if real_ip:
-            return real_ip
+        if hops > 0 and forwarded:
+            chain = [p.strip() for p in forwarded.split(",") if p.strip()]
+            if chain:
+                return chain[-min(hops, len(chain))]
         return request.client.host if request.client else "unknown"
 
 
@@ -88,9 +97,10 @@ async def ip_allowlist_middleware(request: Request, call_next: Callable):
     client_ip = ip_allowlist.get_client_ip(request)
     
     if not ip_allowlist.is_allowed(client_ip):
-        raise HTTPException(
+        # Exceptions raised in middleware bypass FastAPI handlers (-> 500), so respond directly.
+        return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"IP address {client_ip} is not allowed"
+            content={"detail": f"IP address {client_ip} is not allowed"},
         )
     
     return await call_next(request)

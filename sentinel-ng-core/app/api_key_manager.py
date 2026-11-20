@@ -1,9 +1,12 @@
-import secrets
 import hashlib
-import os
-from datetime import datetime
-from typing import Optional, List
-from sqlmodel import SQLModel, Field
+import hmac
+import secrets
+from datetime import datetime, timedelta
+from typing import List, Optional
+
+from sqlmodel import Field, Session, SQLModel, select
+
+from .database import engine
 
 
 class APIKey(SQLModel, table=True):
@@ -23,158 +26,123 @@ class APIKey(SQLModel, table=True):
 
 
 class APIKeyManager:
-    """API Key Management with rotation support."""
-    
-    def __init__(self):
-        self.db_url = os.getenv("DATABASE_URL", "sqlite:///sentinel.db")
-    
+    """Managed API keys with scopes, expiry, revocation and rotation.
+
+    Only a SHA-256 hash of each key is stored; the plaintext is returned exactly
+    once, at creation or rotation time.
+    """
+
     @staticmethod
     def hash_key(key: str) -> str:
         return hashlib.sha256(key.encode()).hexdigest()
-    
+
+    @staticmethod
+    def _serialize(k: "APIKey") -> dict:
+        return {
+            "key_id": k.key_id,
+            "name": k.name,
+            "tenant_id": k.tenant_id,
+            "scopes": [s for s in k.scopes.split(",") if s],
+            "rate_limit": k.rate_limit,
+            "is_active": k.is_active,
+            "expires_at": k.expires_at,
+            "last_used_at": k.last_used_at,
+            "created_at": k.created_at,
+        }
+
     def create_key(
         self,
         name: str,
         tenant_id: Optional[str] = None,
-        scopes: List[str] = None,
+        scopes: Optional[List[str]] = None,
         rate_limit: int = 100,
-        expires_days: Optional[int] = None
+        expires_days: Optional[int] = None,
     ) -> dict:
-        from sqlmodel import create_engine, Session
-        engine = create_engine(self.db_url, echo=False)
-        
         key_id = f"sk_{secrets.token_hex(8)}"
         full_key = f"{key_id}_{secrets.token_hex(24)}"
-        
-        expires_at = None
-        if expires_days:
-            from datetime import timedelta
-            expires_at = (datetime.utcnow() + timedelta(days=expires_days)).isoformat()
-        
+        scopes = [s.strip() for s in (scopes or ["read"]) if s and s.strip()] or ["read"]
+        expires_at = (
+            (datetime.utcnow() + timedelta(days=expires_days)).isoformat() if expires_days else None
+        )
         api_key = APIKey(
             key_id=key_id,
             key_hash=self.hash_key(full_key),
             name=name,
             tenant_id=tenant_id,
-            scopes=",".join(scopes) if scopes else "read",
+            scopes=",".join(scopes),
             rate_limit=rate_limit,
-            expires_at=expires_at
+            expires_at=expires_at,
         )
-        
         with Session(engine) as session:
             session.add(api_key)
             session.commit()
-        
         return {
             "key_id": key_id,
             "key": full_key,
             "name": name,
-            "scopes": scopes or ["read"],
+            "tenant_id": tenant_id,
+            "scopes": scopes,
             "rate_limit": rate_limit,
-            "expires_at": expires_at
+            "expires_at": expires_at,
         }
-    
+
     def verify_key(self, key: str) -> Optional[dict]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
-        
-        if not key.startswith("sk_"):
+        # Format: sk_<16 hex>_<48 hex>
+        if not key or not key.startswith("sk_") or key.count("_") < 2:
             return None
-        
-        parts = key.split("_", 1)
-        if len(parts) != 2:
-            return None
-        
-        key_id, key_part = parts
-        full_key_hash = self.hash_key(f"{key_id}_{key_part}")
-        
+        key_id = "_".join(key.split("_", 2)[:2])
         with Session(engine) as session:
-            api_key = session.exec(
-                select(APIKey).where(APIKey.key_id == key_id)
-            ).first()
-            
-            if not api_key:
+            api_key = session.exec(select(APIKey).where(APIKey.key_id == key_id)).first()
+            if not api_key or not api_key.is_active:
                 return None
-            
-            if not api_key.is_active:
+            if api_key.expires_at and datetime.fromisoformat(api_key.expires_at) < datetime.utcnow():
                 return None
-            
-            if api_key.expires_at:
-                if datetime.fromisoformat(api_key.expires_at) < datetime.utcnow():
-                    return None
-            
-            if api_key.key_hash != full_key_hash:
+            if not hmac.compare_digest(api_key.key_hash, self.hash_key(key)):
                 return None
-            
             api_key.last_used_at = datetime.utcnow().isoformat()
+            session.add(api_key)
             session.commit()
-            
             return {
                 "key_id": api_key.key_id,
                 "name": api_key.name,
                 "tenant_id": api_key.tenant_id,
                 "scopes": api_key.scopes.split(","),
-                "rate_limit": api_key.rate_limit
+                "rate_limit": api_key.rate_limit,
             }
-    
+
     def revoke_key(self, key_id: str) -> bool:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
-        
         with Session(engine) as session:
-            api_key = session.exec(
-                select(APIKey).where(APIKey.key_id == key_id)
-            ).first()
-            
-            if api_key:
-                api_key.is_active = False
-                session.commit()
-                return True
-        
-        return False
-    
+            api_key = session.exec(select(APIKey).where(APIKey.key_id == key_id)).first()
+            if not api_key:
+                return False
+            api_key.is_active = False
+            session.add(api_key)
+            session.commit()
+            return True
+
     def list_keys(self, tenant_id: Optional[str] = None) -> List[dict]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
-        
         with Session(engine) as session:
-            query = select(APIKey)
+            query = select(APIKey).order_by(APIKey.created_at.desc())
             if tenant_id:
                 query = query.where(APIKey.tenant_id == tenant_id)
-            
-            keys = session.exec(query).all()
-            
-            return [
-                {
-                    "key_id": k.key_id,
-                    "name": k.name,
-                    "scopes": k.scopes.split(","),
-                    "is_active": k.is_active,
-                    "expires_at": k.expires_at,
-                    "last_used_at": k.last_used_at,
-                    "created_at": k.created_at
-                }
-                for k in keys
-            ]
-    
+            return [self._serialize(k) for k in session.exec(query).all()]
+
     def rotate_key(self, key_id: str) -> Optional[dict]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
-        
+        """Issue a replacement key with the same settings and revoke the old one."""
         with Session(engine) as session:
-            api_key = session.exec(
-                select(APIKey).where(APIKey.key_id == key_id)
-            ).first()
-            
-            if not api_key:
+            old = session.exec(select(APIKey).where(APIKey.key_id == key_id)).first()
+            if not old or not old.is_active:
                 return None
-        
-        return self.create_key(
-            name=api_key.name,
-            tenant_id=api_key.tenant_id,
-            scopes=api_key.scopes.split(","),
-            rate_limit=api_key.rate_limit
-        )
+            settings = dict(
+                name=old.name,
+                tenant_id=old.tenant_id,
+                scopes=old.scopes.split(","),
+                rate_limit=old.rate_limit,
+            )
+        new_key = self.create_key(**settings)
+        self.revoke_key(key_id)
+        new_key["rotated_from"] = key_id
+        return new_key
 
 
 api_key_manager = APIKeyManager()

@@ -4,6 +4,67 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.2.0] - 2026-11-20
+
+Hardening release plus a rebuilt analyst console. Story IDs refer to `docs/USER_STORIES.md`.
+
+### Added
+- **Analyst console** (`/admin.html`), rebuilt from scratch: sign-in with a personal API key; overview KPIs, hourly volume, risk mix, top rules and a live WebSocket feed; investigation queue with an evidence pane, reverse/dismiss with notes and confirmation; transaction search with a detail drawer; score tester with presets; case management; typed rule editor with validation; API key management (create, rotate, revoke, show once); audit log. Responsive and keyboard accessible.
+- Rules engine (`app/rules_engine.py`): typed, range-checked, cached rules that actually drive scoring, plus cross-field ordering checks and `POST /v1/admin/rules/reset`.
+- Velocity detection (`VELOCITY_LIMIT_EXCEEDED`) and optional auto-freeze at the freeze threshold.
+- Console endpoints: `GET /v1/admin/overview`, `GET /v1/admin/transactions`, `GET /v1/admin/accounts/frozen`, `WS /ws/dashboard`.
+- Rule-based investigation narratives when no LLM is configured or the LLM fails.
+- Audit entries for case decisions, rule changes, freezes and unfreezes, exports, and API key create, rotate and revoke.
+- `docs/USER_STORIES.md`: personas, epics, more than 70 stories with acceptance criteria and traceability.
+- Go edge: pure, unit-tested risk engine (`risk.go`, `risk_test.go`), helper tests (`netutil_test.go`), graceful shutdown, `/ready` with a database check, `latency_ms` in responses.
+- 31 new backend tests (`tests/test_console_api.py`).
+
+### Fixed (core)
+- The admin console never rendered: it relied on Tailwind, which wasn't installed, and it wasn't included in the Vite build.
+- `GET /v1/cases/stats/summary` was shadowed by `/{case_id}`, and its `.count()` call crashed.
+- Managed API keys were never accepted for authentication, and rotation left the old key active.
+- Rule changes in the UI had no effect on scoring.
+- A resolved investigation could be resolved again, which could trigger a double reversal.
+- A duplicate `transaction_id` returned `500`; it now returns `409`.
+- Invalid enum values on case and audit routes returned `500`; they now return `422`.
+- Every score waited up to 5 seconds when NATS was down; the initial NATS connect could hang forever.
+- The `/ws/alerts/{account_id}` handler referenced an undefined `notifier`, and the socket was unauthenticated.
+- Worker alerts were sent to the receiver instead of the account holder, through a WebSocket manager the API process didn't own.
+- The Gemini call awaited the synchronous client, so every LLM narrative failed.
+- `graphql_schema.py` was a syntax error, and its resolvers built ORM objects instead of GraphQL types.
+- `api_gateway.py` had missing typing imports; `telemetry.py` crashed on import without optional packages.
+- Request payloads bypassed validation (table models aren't validated), which allowed negative amounts.
+- `bleach.clean` corrupted identifiers by HTML-encoding `&`.
+- Dashboard metrics were never recorded and the endpoint returned `500` without Redis.
+- Several services created a new database engine per call; all now share one pooled engine.
+- The IP allowlist trusted spoofable `X-Forwarded-For`, allowed an "unknown" client, and returned `500` instead of `403`.
+- Insider-risk scores were random; they are now deterministic, and the `RESTRICED` typo is fixed.
+
+### Fixed (Go edge)
+- The rate limit was 5 requests per minute per IP, and behind the gateway every client shared one IP.
+- `REDIS_URL` in URL form was passed as a host address, so BotShield silently never worked.
+- Analyst freezes in the core were ignored at the edge.
+- Thresholds flagged almost all real traffic: anything over ₦5,000, or an ATM withdrawal over ₦2,000. Defaults now match the core and can be set with `EDGE_*` environment variables.
+- Merchant daily volume never reset.
+- IPv6 clients all shared one BotShield bucket.
+- Location matching was case-sensitive and non-deterministic because of map iteration order.
+- Actions now use the core vocabulary (`APPROVE`, `MANUAL_REVIEW`, `MFA_REQUIRED`, `ACCOUNT_FREEZE`); previously the edge used `PASS`, `MONITOR` and `BLOCK`.
+- The 37 MB compiled binary is no longer committed.
+
+### Security
+- The gateway no longer injects the master API key, which had left the gateway effectively unauthenticated.
+- Constant-time key comparison in the core and the edge; BotShield now counts authentication failures.
+- CSP and security headers on the UI; CORS restricted to explicit methods and headers.
+- Chaos-injection endpoints are disabled when `ENV=production` unless `ALLOW_CHAOS=true`.
+
+### Infrastructure
+- `docker-compose.yml`: health-checked start order, a Redis URL for the edge, persistent volumes, infrastructure ports bound to localhost, and `.env.example`.
+- k8s: backend readiness probe pointed at a non-existent `/ready`; the ingress rewrote every API path to `/`.
+- Dockerfiles: non-root users and health checks; the edge runs `go vet` and `go test` during the build and enables CGO for SQLite.
+- Vite multi-page build with a same-origin dev proxy; the hard-coded `:8010` and the API key were removed from the frontend.
+
+---
+
 ## [2.0.0] - 2026-03-05
 
 ### Changed — Port Remapping (Avoids conflicts with NSP, Viral Forge, AfroAgric)

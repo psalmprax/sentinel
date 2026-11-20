@@ -9,7 +9,7 @@ import hashlib
 import hmac
 import json
 import logging
-from typing import Optional, Dict
+from typing import Optional, Dict, List, Tuple
 from datetime import datetime, timedelta
 from functools import wraps
 from enum import Enum

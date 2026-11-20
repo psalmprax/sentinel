@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlmodel import Session, select
-from typing import List, Dict, Any
+from typing import Any, Dict, Optional
 from .database import get_session
 from .models import InvestigationReport, Transaction, SystemRule
 from .security import verify_api_key
@@ -12,6 +12,17 @@ import uuid
 import time
 from .redis_cache import cache
 from .broker import SentinelBroker
+from . import analytics
+from .audit import AuditAction, audit_logger
+from .models import AccountProfile, AccountStatus, RiskAssessment, RiskLevel
+from .rules_engine import (
+    DEFAULT_RULES,
+    RULE_SPECS,
+    parse_value,
+    rules_provider,
+    serialize_value,
+    validate_cross_field,
+)
 
 router = APIRouter(
     prefix="/v1/admin",
@@ -19,94 +30,164 @@ router = APIRouter(
     dependencies=[Depends(verify_api_key)]
 )
 
-# ──────────────────────── Default Rules ────────────────────────
-DEFAULT_RULES = [
-    {"rule_key": "high_amount_threshold", "rule_value": "500000", "description": "Transaction amount (NGN) above which the risk score gets a major boost", "category": "scoring"},
-    {"rule_key": "medium_amount_threshold", "rule_value": "100000", "description": "Transaction amount (NGN) above which the risk score gets a minor boost", "category": "scoring"},
-    {"rule_key": "velocity_window_hours", "rule_value": "24", "description": "Time window (hours) for tracking transaction velocity per account", "category": "velocity"},
-    {"rule_key": "max_transactions_per_window", "rule_value": "10", "description": "Max transactions per velocity window before flagging", "category": "velocity"},
-    {"rule_key": "auto_freeze_score", "rule_value": "95", "description": "Risk score above which the account is automatically frozen", "category": "scoring"},
-    {"rule_key": "mfa_threshold_score", "rule_value": "60", "description": "Risk score above which MFA is required", "category": "scoring"},
-    {"rule_key": "kyc_watchlist_enabled", "rule_value": "true", "description": "Enable KYC/AML watchlist screening on all transactions", "category": "kyc"},
-    {"rule_key": "notification_sms_enabled", "rule_value": "true", "description": "Enable SMS notifications for high-risk events", "category": "notification"},
-    {"rule_key": "notification_email_enabled", "rule_value": "true", "description": "Enable Email notifications for high-risk events", "category": "notification"},
-]
+# ──────────────────────── Rules (see rules_engine.py) ────────────────────────
+
+RESOLVABLE_ACTIONS = {"REVERSE", "DISMISS"}
+RESOLVED_STATES = {"REVERSED_BY_ANALYST", "DISMISSED_BY_ANALYST"}
+
 
 def seed_default_rules(session: Session):
-    """Seeds default rules if the table is empty."""
-    existing = session.exec(select(SystemRule)).all()
-    if not existing:
-        for rule_data in DEFAULT_RULES:
-            session.add(SystemRule(**rule_data))
-        session.commit()
+    """Insert any default rule that is missing (never overwrites tuned values)."""
+    rules_provider.seed(session)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    return forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "")
+
+
+# ──────────────────────── Console Overview & Feeds ────────────────────────
+
+@router.get("/overview")
+async def console_overview(hours: int = Query(24, ge=1, le=24 * 30), session: Session = Depends(get_session)):
+    """KPIs, risk distribution, hourly volume and top flags for the analyst console."""
+    return analytics.overview(session, hours=hours)
+
+
+@router.get("/transactions")
+async def list_scored_transactions(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    risk_level: Optional[str] = None,
+    q: Optional[str] = Query(None, max_length=128),
+    session: Session = Depends(get_session),
+):
+    """Recently scored transactions with their assessments (newest first)."""
+    if risk_level and risk_level.upper() not in {lvl.value for lvl in RiskLevel}:
+        raise HTTPException(422, f"Invalid risk_level '{risk_level}'")
+    return analytics.recent_transactions(session, limit=limit, offset=offset, risk_level=risk_level, search=q)
+
+
+@router.get("/accounts/frozen")
+async def list_frozen_accounts(session: Session = Depends(get_session)):
+    rows = session.exec(select(AccountProfile).where(AccountProfile.status == AccountStatus.FROZEN)).all()
+    return {"accounts": [{"account_id": r.account_id, "status": r.status.value if hasattr(r.status, "value") else r.status,
+                          "last_activity": r.last_activity} for r in rows]}
+
 
 # ──────────────────────── Case Management ────────────────────────
 
 @router.get("/cases")
-async def get_investigation_cases(session: Session = Depends(get_session)):
+async def get_investigation_cases(
+    status: Optional[str] = Query(None, description="pending | reversed | dismissed"),
+    limit: int = Query(100, ge=1, le=500),
+    session: Session = Depends(get_session),
+):
     """
-    Fetches all investigation reports along with their original transaction details 
-    for the human analysts to review.
+    Investigation reports with their original transaction details for analyst review.
     """
-    statement = select(InvestigationReport).order_by(InvestigationReport.id.desc()).limit(50)
-    reports = session.exec(statement).all()
-    
+    statement = select(InvestigationReport).order_by(InvestigationReport.id.desc())
+    if status == "pending":
+        statement = statement.where(InvestigationReport.status.not_in(list(RESOLVED_STATES)))
+    elif status == "reversed":
+        statement = statement.where(InvestigationReport.status == "REVERSED_BY_ANALYST")
+    elif status == "dismissed":
+        statement = statement.where(InvestigationReport.status == "DISMISSED_BY_ANALYST")
+    elif status:
+        raise HTTPException(422, "status must be one of: pending, reversed, dismissed")
+    reports = session.exec(statement.limit(limit)).all()
+
+    tx_ids = {r.transaction_id for r in reports}
+    txns = {t.transaction_id: t for t in session.exec(select(Transaction).where(Transaction.transaction_id.in_(tx_ids))).all()} if tx_ids else {}
+    assessments = {}
+    if tx_ids:
+        for a in session.exec(select(RiskAssessment).where(RiskAssessment.transaction_id.in_(tx_ids)).order_by(RiskAssessment.id)).all():
+            assessments[a.transaction_id] = a
+
     cases = []
     for rep in reports:
-        txn = session.get(Transaction, rep.transaction_id)
+        txn = txns.get(rep.transaction_id)
+        a = assessments.get(rep.transaction_id)
         cases.append({
             "investigation_id": rep.id,
             "transaction_id": rep.transaction_id,
             "status": rep.status,
+            "is_resolved": rep.status in RESOLVED_STATES,
             "narrative": rep.narrative,
             "liability_assignment": rep.liability_assignment,
-            "transaction_amount": txn.amount if txn else "Unknown",
-            "transaction_currency": txn.currency if txn else "Unknown",
-            "sender": txn.sender_id if txn else "Unknown",
-            "receiver": txn.receiver_id if txn else "Unknown"
+            "transaction_amount": txn.amount if txn else None,
+            "transaction_currency": txn.currency if txn else None,
+            "channel": txn.channel if txn else None,
+            "location": txn.location if txn else None,
+            "sender": txn.sender_id if txn else None,
+            "receiver": txn.receiver_id if txn else None,
+            "risk_score": a.risk_score if a else None,
+            "risk_level": (a.risk_level.value if hasattr(a.risk_level, "value") else a.risk_level) if a else None,
+            "flags": [f for f in (a.flags or "").split(",") if f] if a else [],
         })
-        
+
     return {"cases": cases}
 
 @router.post("/cases/{investigation_id}/resolve")
-async def resolve_case(investigation_id: int, action: str, resolution_notes: str, session: Session = Depends(get_session)):
+async def resolve_case(
+    investigation_id: int,
+    request: Request,
+    action: str = Query(..., description="REVERSE or DISMISS"),
+    resolution_notes: str = Query("", max_length=2000),
+    analyst_id: Optional[str] = Query(None, max_length=128),
+    session: Session = Depends(get_session),
+):
     """
-    Allows a human analyst to mark a case as resolved. 
-    If action == 'REVERSE', it triggers the Core Banking Adapter.
+    Resolve an AI-flagged investigation. ``REVERSE`` triggers the core-banking
+    reversal; ``DISMISS`` marks a false positive. Each case can be resolved once.
     """
+    action = action.upper()
+    if action not in RESOLVABLE_ACTIONS:
+        raise HTTPException(422, "action must be REVERSE or DISMISS")
+
     report = session.get(InvestigationReport, investigation_id)
     if not report:
         raise HTTPException(status_code=404, detail="Investigation report not found")
-        
+    if report.status in RESOLVED_STATES:
+        # Guard against double reversals from double-clicks or retries.
+        raise HTTPException(status_code=409, detail=f"Investigation already resolved ({report.status})")
+
     core_response = None
-    if action.upper() == "REVERSE":
+    if action == "REVERSE":
         core_response = await core_adapter.reverse_transaction(
-            report.transaction_id, 
-            reason=resolution_notes
+            report.transaction_id,
+            reason=resolution_notes or "Analyst confirmed fraud",
         )
         report.status = "REVERSED_BY_ANALYST"
     else:
         report.status = "DISMISSED_BY_ANALYST"
-        
+
     session.add(report)
     session.commit()
 
+    audit_logger.log(
+        AuditAction.CASE_RESOLVE,
+        actor_id=analyst_id,
+        actor_ip=_client_ip(request),
+        resource_type="investigation",
+        resource_id=str(investigation_id),
+        details={"action": action, "notes": resolution_notes, "transaction_id": report.transaction_id},
+    )
+
     # ── Self-Improving Feedback Loop ──
-    # Feed the analyst's decision back into the ML retraining buffer.
     # REVERSE = confirmed fraud (label 1), DISMISS = false positive (label 0)
     try:
         from .realtime_trainer import realtime_trainer
         from .feature_engineering import feature_extractor
-        from .ml_pipeline import FEATURE_NAMES
 
         txn = session.get(Transaction, report.transaction_id)
         if txn:
             features = feature_extractor.extract_all_features(
-                amount=txn.amount, currency=txn.currency, channel=getattr(txn, 'channel', 'WEB'),
-                timestamp=str(txn.timestamp) if hasattr(txn, 'timestamp') else "2024-01-01T12:00:00Z",
+                amount=txn.amount, currency=txn.currency, channel=txn.channel or "WEB",
+                timestamp=str(txn.timestamp or "2024-01-01T12:00:00Z"),
                 sender_id=txn.sender_id, receiver_id=txn.receiver_id,
             )
-            is_fraud = action.upper() == "REVERSE"
+            is_fraud = action == "REVERSE"
             realtime_trainer.add_labeled_sample(features, is_fraud)
             feedback_status = {"fed_to_trainer": True, "label": "FRAUD" if is_fraud else "LEGIT",
                                "buffer_size": len(realtime_trainer.training_buffer)}
@@ -114,10 +195,10 @@ async def resolve_case(investigation_id: int, action: str, resolution_notes: str
             feedback_status = {"fed_to_trainer": False, "reason": "Transaction not found"}
     except Exception as e:
         feedback_status = {"fed_to_trainer": False, "error": str(e)}
-    
+
     return {
-        "status": "success", 
-        "investigation_id": investigation_id, 
+        "status": "success",
+        "investigation_id": investigation_id,
         "new_status": report.status,
         "core_banking": core_response,
         "ml_feedback": feedback_status,
@@ -125,35 +206,102 @@ async def resolve_case(investigation_id: int, action: str, resolution_notes: str
 
 # ──────────────────────── Rule Configuration ────────────────────────
 
+def _rule_payload(r: SystemRule) -> Dict[str, Any]:
+    spec = RULE_SPECS.get(r.rule_key)
+    kind = "text"
+    if spec is not None:
+        kind = "boolean" if spec.kind is bool else ("integer" if spec.kind is int else "number")
+    return {
+        "rule_key": r.rule_key,
+        "rule_value": r.rule_value,
+        "description": r.description,
+        "category": r.category,
+        "type": kind,
+        "min": spec.minimum if spec else None,
+        "max": spec.maximum if spec else None,
+        "unit": spec.unit if spec else "",
+        "default": serialize_value(spec.default) if spec else None,
+    }
+
+
 @router.get("/rules")
 async def get_system_rules(session: Session = Depends(get_session)):
-    """Returns all configurable system rules for the risk engine."""
+    """Returns all configurable system rules for the risk engine, with type metadata."""
     seed_default_rules(session)
     rules = session.exec(select(SystemRule)).all()
-    return {"rules": [{"rule_key": r.rule_key, "rule_value": r.rule_value, "description": r.description, "category": r.category} for r in rules]}
+    spec_order = {key: i for i, key in enumerate(RULE_SPECS)}
+    rules = sorted(rules, key=lambda r: (r.category, spec_order.get(r.rule_key, len(spec_order)), r.rule_key))
+    return {"rules": [_rule_payload(r) for r in rules]}
+
 
 @router.put("/rules/{rule_key}")
-async def update_system_rule(rule_key: str, new_value: str, session: Session = Depends(get_session)):
-    """Updates a specific rule's value. Used by the Admin UI to tune risk thresholds."""
+async def update_system_rule(
+    rule_key: str,
+    request: Request,
+    new_value: Optional[str] = Query(None, max_length=256),
+    body: Optional[Dict[str, Any]] = Body(None),
+    analyst_id: Optional[str] = Query(None, max_length=128),
+    session: Session = Depends(get_session),
+):
+    """Update a rule. Accepts ``?new_value=`` (legacy) or JSON ``{"value": ...}``. Takes effect within seconds."""
+    seed_default_rules(session)
+    raw = new_value if new_value is not None else (body or {}).get("value")
+    if raw is None:
+        raise HTTPException(422, "Provide new_value query parameter or JSON body {'value': ...}")
     rule = session.get(SystemRule, rule_key)
     if not rule:
         raise HTTPException(status_code=404, detail=f"Rule '{rule_key}' not found")
-    
-    rule.rule_value = new_value
+
+    try:
+        parsed = parse_value(rule_key, raw)
+        if rule_key in RULE_SPECS:
+            proposed = rules_provider.get(session)
+            proposed[rule_key] = parsed
+            validate_cross_field(proposed)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    old_value = rule.rule_value
+    rule.rule_value = serialize_value(parsed)
     session.add(rule)
     session.commit()
-    
-    return {"status": "success", "rule_key": rule_key, "new_value": new_value}
+    rules_provider.invalidate()
+
+    audit_logger.log(
+        AuditAction.RULE_UPDATE,
+        actor_id=analyst_id,
+        actor_ip=_client_ip(request),
+        resource_type="rule",
+        resource_id=rule_key,
+        details={"old": old_value, "new": rule.rule_value},
+    )
+    return {"status": "success", "rule_key": rule_key, "new_value": rule.rule_value, "previous_value": old_value}
+
+
+@router.post("/rules/reset")
+async def reset_system_rules(request: Request, session: Session = Depends(get_session)):
+    """Restore every built-in rule to its default value."""
+    seed_default_rules(session)
+    for default in DEFAULT_RULES:
+        rule = session.get(SystemRule, default["rule_key"])
+        if rule:
+            rule.rule_value = default["rule_value"]
+            session.add(rule)
+    session.commit()
+    rules_provider.invalidate()
+    audit_logger.log(AuditAction.RULE_UPDATE, actor_ip=_client_ip(request), resource_type="rule",
+                     resource_id="*", details={"reset": True})
+    return {"status": "success"}
 
 # ──────────────────────── CBN-F-102 Regulatory Reporting ────────────────────────
 
 @router.get("/reports/cbn")
-async def generate_cbn_report(session: Session = Depends(get_session)):
+async def generate_cbn_report(request: Request, session: Session = Depends(get_session)):
     """
     Generates a CBN-F-102 Anti-Money Laundering compliance report as a downloadable CSV.
     """
     csv_content = generate_cbn_f102_csv(session)
-    
+    audit_logger.log(AuditAction.EXPORT, actor_ip=_client_ip(request), resource_type="report", resource_id="CBN-F-102")
     return StreamingResponse(
         io.StringIO(csv_content),
         media_type="text/csv",

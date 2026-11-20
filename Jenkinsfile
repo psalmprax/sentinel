@@ -10,7 +10,7 @@ pipeline {
     stages {
         stage('Initialize') {
             steps {
-                echo "Initializing SentinelNG v2.0.0 Deployment Pipeline..."
+                echo "Initializing SentinelNG v2.2.0 Deployment Pipeline..."
                 echo "Target: ${DOCKER_REGISTRY}/${APP_NAME}"
             }
         }
@@ -106,7 +106,7 @@ pipeline {
                             -e REDIS_URL=redis://localhost:6379/0 \
                             -e SENTINEL_API_KEY=2348000000101 \
                             ${DOCKER_REGISTRY}/backend:test \
-                            python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py -v --tb=short
+                            python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py tests/test_console_api.py tests/test_api.py -v --tb=short
                     """
                 }
                 echo "Unit Tests: PASSED"
@@ -234,7 +234,7 @@ pipeline {
                         export REDIS_URL="${REDIS_URL:-redis://redis:6379/0}"
                         export SCORING_RATE_LIMIT="${SCORING_RATE_LIMIT:-100/minute}"
                         export ENV="production"
-                        export CORS_ALLOWED_ORIGINS="*"
+                        export CORS_ALLOWED_ORIGINS="${CORS_ALLOWED_ORIGINS:-http://staging:8010}"
                         export JWT_TTL_HOURS="24"
                         export MODEL_DIR="/opt/sentinel/models"
                         export THREEDS_ENABLED="true"
@@ -247,15 +247,13 @@ pipeline {
                             rm -rf nginx.conf
                         fi
                         
-                        # Generate dynamic nginx.conf from template
-                        echo "Generating dynamic nginx.conf..."
-                        envsubst '${SENTINEL_API_KEY}' < nginx.conf.template > nginx.conf
-                        
+                        # The gateway no longer injects the API key: analysts sign in to the
+                        # console with their own key, so nginx.conf is used as committed.
                         ls -la nginx.conf
                         docker-compose up -d --build --force-recreate
                     '''
                 }
-                echo "SentinelNG v2.0.0 is live!"
+                echo "SentinelNG v2.2.0 is live!"
                 echo "  Backend API:  http://staging:8010"
                 echo "  Go Ingestion: http://staging:8011"
                 echo "  NATS:         nats://staging:4223"
@@ -266,7 +264,7 @@ pipeline {
 
     post {
         success {
-            echo "✅ Deployment successful! SentinelNG v2.0.0 protecting Nigeria's finances."
+            echo "✅ Deployment successful! SentinelNG v2.2.0 protecting Nigeria's finances."
         }
         failure {
             echo "❌ Deployment failed. Check logs and secure the perimeter."

@@ -4,8 +4,13 @@ import hashlib
 import re
 from datetime import datetime
 from typing import Optional, List, Dict, Any
-from sqlmodel import SQLModel, Field
+import logging
+from sqlmodel import SQLModel, Field, Session, select
 from enum import Enum
+
+from .database import engine
+
+_log = logging.getLogger("sentinel.audit")
 
 
 class AuditAction(str, Enum):
@@ -23,6 +28,9 @@ class AuditAction(str, Enum):
     TENANT_CREATE = "tenant_create"
     ALERT_ACKNOWLEDGE = "alert_acknowledge"
     FREEZE_ACCOUNT = "freeze_account"
+    UNFREEZE_ACCOUNT = "unfreeze_account"
+    API_KEY_ROTATE = "api_key_rotate"
+    CASE_RESOLVE = "case_resolve"
 
 
 class AuditLog(SQLModel, table=True):
@@ -136,9 +144,6 @@ class DataMasker:
 class AuditLogger:
     """Centralized audit logging for compliance."""
     
-    def __init__(self):
-        self.db_url = os.getenv("DATABASE_URL", "sqlite:///sentinel.db")
-    
     def log(
         self,
         action: AuditAction,
@@ -152,9 +157,6 @@ class AuditLogger:
         request_id: Optional[str] = None
     ):
         try:
-            from sqlmodel import create_engine, Session
-            engine = create_engine(self.db_url, echo=False)
-            
             masked_details = None
             if details:
                 masked_details = json.dumps(DataMasker.mask_dict(details))
@@ -176,7 +178,7 @@ class AuditLogger:
                 session.commit()
                 
         except Exception as e:
-            print(f"Audit logging failed: {e}")
+            _log.error("Audit logging failed: %s", e)
     
     def get_logs(
         self,
@@ -186,9 +188,6 @@ class AuditLogger:
         limit: int = 100
     ) -> List[AuditLog]:
         try:
-            from sqlmodel import create_engine, Session, select
-            engine = create_engine(self.db_url, echo=False)
-            
             with Session(engine) as session:
                 query = select(AuditLog)
                 
@@ -199,11 +198,11 @@ class AuditLogger:
                 if action:
                     query = query.where(AuditLog.action == action.value)
                     
-                query = query.order_by(AuditLog.timestamp.desc()).limit(limit)
-                return session.exec(query).all()
-                
+                query = query.order_by(AuditLog.id.desc()).limit(limit)
+                return list(session.exec(query).all())
+
         except Exception as e:
-            print(f"Audit retrieval failed: {e}")
+            _log.error("Audit retrieval failed: %s", e)
             return []
 
 

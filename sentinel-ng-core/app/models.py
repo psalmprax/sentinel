@@ -1,6 +1,12 @@
-from sqlmodel import SQLModel, Field, Relationship
-from typing import Optional, List
+from datetime import datetime, timezone
 from enum import Enum
+from typing import List, Optional
+
+from sqlmodel import Field, SQLModel
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 class RiskLevel(str, Enum):
     LOW = "LOW"
@@ -30,13 +36,14 @@ class AccountProfile(SQLModel, table=True):
     last_activity: Optional[str] = None
     home_branch: Optional[str] = None
 
-class Transaction(SQLModel, table=True):
-    transaction_id: str = Field(primary_key=True)
-    sender_id: str
-    receiver_id: str
-    amount: float
-    currency: str = "NGN"
-    channel: str  # ATM, POS, WEB, MOBILE
+class TransactionBase(SQLModel):
+    """Validated transaction payload (shared by the request schema and the table)."""
+    transaction_id: str = Field(min_length=1, max_length=128)
+    sender_id: str = Field(min_length=1, max_length=128)
+    receiver_id: str = Field(min_length=1, max_length=128)
+    amount: float = Field(ge=0)
+    currency: str = Field(default="NGN", min_length=3, max_length=8)
+    channel: str = Field(min_length=1, max_length=32)  # ATM, POS, WEB, MOBILE, USSD, SWIFT
     terminal_id: Optional[str] = None
     hardware_imei: Optional[str] = None
     ip_address: Optional[str] = None
@@ -51,14 +58,26 @@ class Transaction(SQLModel, table=True):
     voice_sample_hash: Optional[str] = None
     timestamp: str
 
+
+class Transaction(TransactionBase, table=True):
+    transaction_id: str = Field(primary_key=True, min_length=1, max_length=128)
+    sender_id: str = Field(min_length=1, max_length=128, index=True)
+    receiver_id: str = Field(min_length=1, max_length=128, index=True)
+
+
+class TransactionIn(TransactionBase):
+    """Request body for /v1/score. Table models skip validation, so requests use this."""
+
+
 class RiskAssessment(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     transaction_id: str = Field(foreign_key="transaction.transaction_id")
     risk_score: float = Field(..., ge=0, le=100)
     risk_level: RiskLevel
     recommended_action: Action
-    flags: str # Stored as comma-separated string for simplicity in SQLite
+    flags: str  # Comma-separated for portability across SQLite/PostgreSQL
     analysis: str
+    created_at: Optional[str] = Field(default_factory=utc_now_iso)
 
 class InvestigationReport(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)

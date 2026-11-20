@@ -2,6 +2,11 @@ import os
 import pytest
 import warnings
 
+# Hermetic test configuration (set before the app is imported).
+os.environ.setdefault("SENTINEL_API_KEY", "2348000000101")
+os.environ.setdefault("NATS_URL", "nats://127.0.0.1:4299")
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
+
 # Disable CrewAI telemetry and tracing globally before any imports
 os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
 os.environ["OTEL_SDK_DISABLED"] = "true"
@@ -53,6 +58,9 @@ def setup_database():
     from sqlmodel import SQLModel
     
     # Force drop and recreate for clean slate in test env
+    from app.rules_engine import rules_provider
+
     SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)
+    rules_provider.invalidate()
     yield
