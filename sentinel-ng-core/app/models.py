@@ -78,6 +78,13 @@ class RiskAssessment(SQLModel, table=True):
     flags: str  # Comma-separated for portability across SQLite/PostgreSQL
     analysis: str
     created_at: Optional[str] = Field(default_factory=utc_now_iso)
+    # Explainability: JSON list of {code, points, description}
+    reasons: Optional[str] = None
+    # Probability from the ML model (0-1) when the model is enabled
+    ml_score: Optional[float] = None
+    # Shadow-mode decision for the candidate rule set (never enforced)
+    shadow_score: Optional[float] = None
+    shadow_level: Optional[str] = None
 
 class InvestigationReport(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -85,6 +92,13 @@ class InvestigationReport(SQLModel, table=True):
     narrative: str
     liability_assignment: str
     status: str
+    # Workflow: ownership and the CBN response-time SLA
+    assigned_to: Optional[str] = None
+    created_at: Optional[str] = Field(default_factory=utc_now_iso)
+    sla_due_at: Optional[str] = None
+    resolved_at: Optional[str] = None
+    resolved_by: Optional[str] = None
+    resolution_notes: Optional[str] = None
 
 class SystemRule(SQLModel, table=True):
     """Dynamic risk engine configuration - adjustable without code deployment."""

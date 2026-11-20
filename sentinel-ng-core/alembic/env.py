@@ -1,0 +1,44 @@
+"""Alembic environment: targets the full SQLModel metadata of the application."""
+import importlib
+import pkgutil
+from logging.config import fileConfig
+
+from alembic import context
+from sqlmodel import SQLModel
+
+import app
+from app.database import DATABASE_URL, engine
+
+# Import every module so all table models register on SQLModel.metadata.
+for module in pkgutil.iter_modules(app.__path__):
+    try:
+        importlib.import_module(f"app.{module.name}")
+    except Exception:  # optional modules (e.g. agent frameworks) may be absent
+        pass
+
+config = context.config
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
+config.set_main_option("sqlalchemy.url", DATABASE_URL)
+target_metadata = SQLModel.metadata
+
+
+def run_migrations_offline() -> None:
+    context.configure(url=DATABASE_URL, target_metadata=target_metadata, literal_binds=True,
+                      render_as_batch=DATABASE_URL.startswith("sqlite"))
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def run_migrations_online() -> None:
+    with engine.connect() as connection:
+        context.configure(connection=connection, target_metadata=target_metadata,
+                          render_as_batch=DATABASE_URL.startswith("sqlite"), compare_type=True)
+        with context.begin_transaction():
+            context.run_migrations()
+
+
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    run_migrations_online()

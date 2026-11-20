@@ -1,7 +1,10 @@
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlmodel import Session, select
-from typing import Any, Dict, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel
 from .database import get_session
 from .models import InvestigationReport, Transaction, SystemRule
 from .security import verify_api_key
@@ -15,6 +18,8 @@ from .broker import SentinelBroker
 from . import analytics
 from .audit import AuditAction, audit_logger
 from .models import AccountProfile, AccountStatus, RiskAssessment, RiskLevel
+from .decisioning import stored_reasons
+from .security import current_actor
 from .rules_engine import (
     DEFAULT_RULES,
     RULE_SPECS,
@@ -77,9 +82,21 @@ async def list_frozen_accounts(session: Session = Depends(get_session)):
 
 # ──────────────────────── Case Management ────────────────────────
 
+def _sla_state(rep: InvestigationReport, now_iso: str) -> Optional[str]:
+    if rep.status in RESOLVED_STATES:
+        if rep.sla_due_at and rep.resolved_at:
+            return "met" if rep.resolved_at <= rep.sla_due_at else "missed"
+        return None
+    if not rep.sla_due_at:
+        return None
+    return "breached" if now_iso > rep.sla_due_at else "running"
+
+
 @router.get("/cases")
 async def get_investigation_cases(
+    request: Request,
     status: Optional[str] = Query(None, description="pending | reversed | dismissed"),
+    assigned: Optional[str] = Query(None, description="me | unassigned | <analyst name>"),
     limit: int = Query(100, ge=1, le=500),
     session: Session = Depends(get_session),
 ):
@@ -95,7 +112,15 @@ async def get_investigation_cases(
         statement = statement.where(InvestigationReport.status == "DISMISSED_BY_ANALYST")
     elif status:
         raise HTTPException(422, "status must be one of: pending, reversed, dismissed")
+    if assigned == "unassigned":
+        statement = statement.where(InvestigationReport.assigned_to.is_(None))
+    elif assigned == "me":
+        me = current_actor(request, request.query_params.get("analyst_id"))
+        statement = statement.where(InvestigationReport.assigned_to == me)
+    elif assigned:
+        statement = statement.where(InvestigationReport.assigned_to == assigned)
     reports = session.exec(statement.limit(limit)).all()
+    now_iso = datetime.now(timezone.utc).isoformat()
 
     tx_ids = {r.transaction_id for r in reports}
     txns = {t.transaction_id: t for t in session.exec(select(Transaction).where(Transaction.transaction_id.in_(tx_ids))).all()} if tx_ids else {}
@@ -124,6 +149,14 @@ async def get_investigation_cases(
             "risk_score": a.risk_score if a else None,
             "risk_level": (a.risk_level.value if hasattr(a.risk_level, "value") else a.risk_level) if a else None,
             "flags": [f for f in (a.flags or "").split(",") if f] if a else [],
+            "reason_codes": stored_reasons(a)[:8] if a else [],
+            "assigned_to": rep.assigned_to,
+            "created_at": rep.created_at,
+            "sla_due_at": rep.sla_due_at,
+            "sla_state": _sla_state(rep, now_iso),
+            "resolved_at": rep.resolved_at,
+            "resolved_by": rep.resolved_by,
+            "resolution_notes": rep.resolution_notes,
         })
 
     return {"cases": cases}
@@ -153,6 +186,7 @@ async def resolve_case(
         raise HTTPException(status_code=409, detail=f"Investigation already resolved ({report.status})")
 
     core_response = None
+    actor = current_actor(request, analyst_id)
     if action == "REVERSE":
         core_response = await core_adapter.reverse_transaction(
             report.transaction_id,
@@ -161,13 +195,18 @@ async def resolve_case(
         report.status = "REVERSED_BY_ANALYST"
     else:
         report.status = "DISMISSED_BY_ANALYST"
+    report.resolved_at = datetime.now(timezone.utc).isoformat()
+    report.resolved_by = actor
+    report.resolution_notes = resolution_notes or None
+    if not report.assigned_to:
+        report.assigned_to = actor
 
     session.add(report)
     session.commit()
 
     audit_logger.log(
         AuditAction.CASE_RESOLVE,
-        actor_id=analyst_id,
+        actor_id=actor,
         actor_ip=_client_ip(request),
         resource_type="investigation",
         resource_id=str(investigation_id),
@@ -204,6 +243,54 @@ async def resolve_case(
         "ml_feedback": feedback_status,
     }
 
+@router.post("/cases/{investigation_id}/assign")
+async def assign_investigation(
+    investigation_id: int,
+    request: Request,
+    analyst: Optional[str] = Query(None, max_length=128, description="Analyst to assign; omit to claim it yourself"),
+    analyst_id: Optional[str] = Query(None, max_length=128),
+    session: Session = Depends(get_session),
+):
+    """Assign an investigation to an analyst, or claim it. Empty string unassigns."""
+    report = session.get(InvestigationReport, investigation_id)
+    if not report:
+        raise HTTPException(404, "Investigation report not found")
+    if report.status in RESOLVED_STATES:
+        raise HTTPException(409, "Resolved investigations cannot be reassigned")
+    actor = current_actor(request, analyst_id)
+    target = actor if analyst is None else (analyst.strip() or None)
+    previous = report.assigned_to
+    report.assigned_to = target
+    session.add(report)
+    session.commit()
+    audit_logger.log(AuditAction.UPDATE, actor_id=actor, actor_ip=_client_ip(request), resource_type="investigation",
+                     resource_id=str(investigation_id), details={"assigned_to": target, "previous": previous})
+    return {"investigation_id": investigation_id, "assigned_to": target}
+
+
+class BulkResolveRequest(BaseModel):
+    investigation_ids: List[int]
+    action: str
+    resolution_notes: str = ""
+    analyst_id: Optional[str] = None
+
+
+@router.post("/cases/bulk-resolve")
+async def bulk_resolve(body: BulkResolveRequest, request: Request, session: Session = Depends(get_session)):
+    """Dismiss (or reverse) several investigations at once. Already-resolved ones are skipped."""
+    if not body.investigation_ids or len(body.investigation_ids) > 200:
+        raise HTTPException(422, "Provide between 1 and 200 investigation_ids")
+    results = []
+    for inv_id in body.investigation_ids:
+        try:
+            outcome = await resolve_case(inv_id, request, action=body.action, resolution_notes=body.resolution_notes,
+                                         analyst_id=body.analyst_id, session=session)
+            results.append({"investigation_id": inv_id, "status": outcome["new_status"]})
+        except HTTPException as exc:
+            results.append({"investigation_id": inv_id, "error": exc.detail, "code": exc.status_code})
+    return {"resolved": sum(1 for r in results if "status" in r), "results": results}
+
+
 # ──────────────────────── Rule Configuration ────────────────────────
 
 def _rule_payload(r: SystemRule) -> Dict[str, Any]:
@@ -228,7 +315,7 @@ def _rule_payload(r: SystemRule) -> Dict[str, Any]:
 async def get_system_rules(session: Session = Depends(get_session)):
     """Returns all configurable system rules for the risk engine, with type metadata."""
     seed_default_rules(session)
-    rules = session.exec(select(SystemRule)).all()
+    rules = [r for r in session.exec(select(SystemRule)).all() if r.category != "shadow"]
     spec_order = {key: i for i, key in enumerate(RULE_SPECS)}
     rules = sorted(rules, key=lambda r: (r.category, spec_order.get(r.rule_key, len(spec_order)), r.rule_key))
     return {"rules": [_rule_payload(r) for r in rules]}

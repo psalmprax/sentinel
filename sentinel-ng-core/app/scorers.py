@@ -17,32 +17,44 @@ class Scorer:
         self.blacklisted_locations = blacklisted_locations if blacklisted_locations is not None else {"LAGOS_OFFSHORE_IP", "PROXIED_VPN_01"}
         
     def calculate_risk(self, txn: Transaction, rules: Optional[Dict[str, Any]] = None) -> Tuple[float, List[str]]:
+        score, flags, _ = self.calculate_risk_explained(txn, rules)
+        return score, flags
+
+    def calculate_risk_explained(
+        self, txn: Transaction, rules: Optional[Dict[str, Any]] = None
+    ) -> Tuple[float, List[str], List[Dict[str, Any]]]:
+        """Score a transaction and return per-signal contributions (reason codes)."""
         rules = rules or rule_defaults()
         score = 0.0
-        flags = []
+        flags: List[str] = []
+        reasons: List[Dict[str, Any]] = []
+
+        def contribute(points: float, new_flags: List[str]) -> None:
+            nonlocal score
+            if not new_flags and not points:
+                return
+            score += points
+            flags.extend(new_flags)
+            code = new_flags[0] if new_flags else "ADAPTER_SIGNAL"
+            reasons.append({"code": code, "points": round(float(points), 2), "related": list(new_flags[1:])})
 
         # 1. Amount Threshold Check (Anomaly) - thresholds are analyst-tunable
         if txn.amount >= rules["high_amount_threshold"]:
-            score += 40
-            flags.append("HIGH_VALUE_TRANSACTION")
+            contribute(40, ["HIGH_VALUE_TRANSACTION"])
         elif txn.amount > rules["medium_amount_threshold"]:
-            score += 20
-            flags.append("SUBSTANTIAL_AMOUNT")
+            contribute(20, ["SUBSTANTIAL_AMOUNT"])
 
         # 2. Velocity / Pattern (Simplified Mock) - Case insensitive
         if txn.description and ("urgent" in txn.description.lower() or "immediately" in txn.description.lower()):
-            score += 30
-            flags.append("SOCIAL_ENGINEERING_MARKER")
+            contribute(30, ["SOCIAL_ENGINEERING_MARKER"])
 
         # 3. Location Risk
         if txn.location in self.blacklisted_locations:
-            score += 50
-            flags.append("BLACKLISTED_IP_GEOGRAPHY")
+            contribute(50, ["BLACKLISTED_IP_GEOGRAPHY"])
 
         # 4. Intelligence Mesh (Mule Check)
         if txn.receiver_id in self.mule_accounts:
-            score += 60
-            flags.append("KNOWN_MULE_NETWORK_LINK")
+            contribute(60, ["KNOWN_MULE_NETWORK_LINK"])
 
         # 5. USSD Specific Ingestion (Phase 7)
         if txn.channel == "USSD" or txn.ussd_imsi:
@@ -53,11 +65,9 @@ class Scorer:
                 "command": txn.description
             })
             if ussd_result["decision"] == "BLOCK":
-                score += 80
-                flags.extend(ussd_result["flags"])
+                contribute(80, list(ussd_result["flags"]))
             elif ussd_result["risk_score"] > 0:
-                score += ussd_result["risk_score"]
-                flags.extend(ussd_result["flags"])
+                contribute(ussd_result["risk_score"], list(ussd_result["flags"]))
 
         # 6. Voice Biometrics (Phase 7)
         if txn.voice_sample_hash:
@@ -65,19 +75,16 @@ class Scorer:
                 "voiceprint_hash": txn.voice_sample_hash
             })
             if voice_result["recommendation"] == "BLOCK_VOICE_AUTH":
-                score += 70
-                flags.extend(voice_result["flags"])
+                contribute(70, list(voice_result["flags"]))
             elif voice_result["risk_score"] > 0:
-                score += voice_result["risk_score"]
-                flags.extend(voice_result["flags"])
+                contribute(voice_result["risk_score"], list(voice_result["flags"]))
 
         # 7. Cross-border & AML (Phase 8)
         # Check channel or presence of wire metadata
         if txn.channel == "SWIFT" or txn.location in {"OFFSHORE", "INTERNATIONAL"}:
             cb_result = cross_border_adapter.score_wire_transfer(txn.model_dump())
             if cb_result["risk_score"] > 0:
-                score += cb_result["risk_score"]
-                flags.extend(cb_result["flags"])
+                contribute(cb_result["risk_score"], list(cb_result["flags"]))
 
         # 8. Crypto/VASP Risk (Phase 8)
         if txn.description and ("bit" in txn.description.lower() or "crypto" in txn.description.lower()):
@@ -87,8 +94,7 @@ class Scorer:
                 "vasp_jurisdiction": "UNKNOWN"
             })
             if crypto_result["risk_score"] > 0:
-                score += crypto_result["risk_score"]
-                flags.extend(crypto_result["flags"])
+                contribute(crypto_result["risk_score"], list(crypto_result["flags"]))
 
         # 9. Merchant Risk & Terminals (Phase 9)
         if txn.terminal_id:
@@ -98,8 +104,7 @@ class Scorer:
                 "mcc": "5411"
             })
             if m_result["risk_score"] > 0:
-                score += m_result["risk_score"]
-                flags.extend(m_result["flags"])
+                contribute(m_result["risk_score"], list(m_result["flags"]))
 
         # 10. Deepfake Video & Liveness (Phase 10)
         if txn.channel == "MOBILE_ONBOARDING":
@@ -108,16 +113,18 @@ class Scorer:
                 "blink_rate_bpm": 12
             })
             if v_result["risk_score"] > 0:
-                score += v_result["risk_score"]
-                flags.extend(v_result["flags"])
+                contribute(v_result["risk_score"], list(v_result["flags"]))
 
         # 11. Chaos Mesh Resilience (Phase 10)
         # Apply 'Safe-Fail' logic if the system is under stress
-        score = chaos_defender.get_resilient_score(score, {"txn_id": txn.transaction_id})
+        resilient = chaos_defender.get_resilient_score(score, {"txn_id": txn.transaction_id})
+        if resilient != score:
+            reasons.append({"code": "SAFE_FAIL_ADJUSTMENT", "points": round(resilient - score, 2), "related": []})
+            score = resilient
 
         # Cap score at 100
         score = min(score, 100)
-        return score, flags
+        return score, flags, reasons
 
     def get_recommendation(self, score: float, rules: Optional[Dict[str, Any]] = None) -> Tuple[RiskLevel, Action]:
         rules = rules or rule_defaults()

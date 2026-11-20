@@ -53,6 +53,23 @@ RULE_SPECS: Dict[str, RuleSpec] = {
         RuleSpec("max_transactions_per_window", 10, int,
                  "Transactions per sender inside the window before VELOCITY_LIMIT_EXCEEDED (+25)",
                  "velocity", 1, 100_000, "txns"),
+        RuleSpec("profile_anomaly_enabled", True, bool,
+                 "Compare each transaction with the sender's own history (amount spikes, first-time beneficiaries, new channels)",
+                 "behaviour"),
+        RuleSpec("mule_fan_in_threshold", 8, int,
+                 "Distinct senders paying one receiver inside the window before MULE_FAN_IN_PATTERN (+25)",
+                 "behaviour", 2, 10_000, "senders"),
+        RuleSpec("fan_in_window_hours", 24, int,
+                 "Look-back window for receiver fan-in (mule collection accounts)", "behaviour", 1, 720, "h"),
+        RuleSpec("ml_enabled", False, bool,
+                 "Blend the trained ML model's fraud probability into every score", "model"),
+        RuleSpec("ml_blend_weight", 0.3, float,
+                 "Share of the final score taken from the ML model when it is enabled", "model", 0, 1, "ratio"),
+        RuleSpec("auto_alert_score", 50, float,
+                 "Score at or above which an investigation is opened in the queue automatically", "workflow", 0, 100, "pts"),
+        RuleSpec("investigation_sla_minutes", 30, int,
+                 "Time allowed to decide an investigation (CBN expects a response within 30 minutes)",
+                 "workflow", 1, 10_080, "min"),
         RuleSpec("kyc_watchlist_enabled", True, bool,
                  "Enable KYC/AML watchlist screening on all transactions", "kyc"),
         RuleSpec("notification_sms_enabled", True, bool,
@@ -161,6 +178,8 @@ class RulesProvider:
         if session is not None:
             try:
                 for row in session.exec(select(SystemRule)).all():
+                    if row.category == SHADOW_CATEGORY:
+                        continue
                     try:
                         rules[row.rule_key] = parse_value(row.rule_key, row.rule_value)
                     except ValueError:
@@ -171,6 +190,45 @@ class RulesProvider:
                 self._cache = dict(rules)
                 self._loaded_at = time.monotonic()
         return rules
+
+
+SHADOW_CATEGORY = "shadow"
+SHADOW_KEY = "shadow_ruleset"
+
+
+def get_shadow_overrides(session: Session) -> Dict[str, Any]:
+    """Candidate rule overrides evaluated silently on live traffic ({} when off)."""
+    import json
+
+    row = session.get(SystemRule, SHADOW_KEY)
+    if not row or not row.rule_value:
+        return {}
+    try:
+        data = json.loads(row.rule_value)
+        return {k: parse_value(k, v) for k, v in data.items() if k in RULE_SPECS}
+    except (ValueError, TypeError):
+        return {}
+
+
+def set_shadow_overrides(session: Session, overrides: Dict[str, Any], started_by: Optional[str] = None) -> Dict[str, Any]:
+    import json
+    from datetime import datetime, timezone
+
+    parsed = {k: parse_value(k, v) for k, v in overrides.items()}
+    unknown = [k for k in overrides if k not in RULE_SPECS]
+    if unknown:
+        raise ValueError(f"Unknown rules: {', '.join(unknown)}")
+    if parsed:
+        candidate = {**defaults(), **rules_provider.get(session), **parsed}
+        validate_cross_field(candidate)
+    row = session.get(SystemRule, SHADOW_KEY) or SystemRule(
+        rule_key=SHADOW_KEY, rule_value="", description="Candidate rules running in shadow mode", category=SHADOW_CATEGORY)
+    row.rule_value = json.dumps({k: serialize_value(v) for k, v in parsed.items()}) if parsed else ""
+    row.description = (f"Shadow mode started {datetime.now(timezone.utc).isoformat()} by {started_by or 'unknown'}"
+                       if parsed else "Shadow mode off")
+    session.add(row)
+    session.commit()
+    return parsed
 
 
 rules_provider = RulesProvider()

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func
 from sqlmodel import Session, select
 
+from .decisioning import stored_reasons
 from .models import (
     AccountProfile,
     AccountStatus,
@@ -86,6 +87,14 @@ def overview(session: Session, hours: int = 24) -> Dict[str, Any]:
         status for status in session.exec(select(InvestigationReport.status)).all()
     )
     pending = sum(c for s, c in investigations.items() if s not in RESOLVED_INVESTIGATION_STATES)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    sla_breached = session.exec(
+        select(func.count()).select_from(InvestigationReport).where(
+            InvestigationReport.status.not_in(list(RESOLVED_INVESTIGATION_STATES)),
+            InvestigationReport.sla_due_at.is_not(None),
+            InvestigationReport.sla_due_at < now_iso,
+        )
+    ).one()
 
     frozen = session.exec(
         select(func.count()).select_from(AccountProfile).where(AccountProfile.status == AccountStatus.FROZEN)
@@ -110,6 +119,7 @@ def overview(session: Session, hours: int = 24) -> Dict[str, Any]:
         "investigations": {
             "total": sum(investigations.values()),
             "pending": pending,
+            "sla_breached": sla_breached,
             "reversed": investigations.get("REVERSED_BY_ANALYST", 0),
             "dismissed": investigations.get("DISMISSED_BY_ANALYST", 0),
         },
@@ -155,6 +165,8 @@ def recent_transactions(
             "flags": [f for f in (assessment.flags or "").split(",") if f],
             "analysis": assessment.analysis,
             "scored_at": assessment.created_at,
+            "reason_codes": stored_reasons(assessment),
+            "ml_score": assessment.ml_score,
         })
     return {"total": total, "items": items, "limit": limit, "offset": offset}
 

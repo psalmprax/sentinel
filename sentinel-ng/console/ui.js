@@ -54,6 +54,13 @@ const ICONS = {
   copy: 'M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
   lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4',
   home: 'M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z',
+  inbox: 'M22 12h-6l-2 3h-4l-2-3H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z',
+  network: 'M12 5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM5 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM19 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM12 5v6M12 11l-6 6M12 11l6 6',
+  shieldList: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM9 10h6M9 14h4',
+  pulse: 'M22 12h-4l-3 9L9 3l-3 9H2',
+  upload: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12',
+  user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+  check: 'M20 6 9 17l-5-5',
 };
 export function icon(name) {
   return s('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8',
@@ -160,7 +167,10 @@ export function riskRail(score, thresholds, { compact = false } = {}) {
   return h('div', { class: `risk-rail${compact ? ' compact' : ''}`, role: 'img', 'aria-label': label, title: label },
     h('div', { class: 'track' }, bands.map(([cls, from, to]) =>
       h('span', { class: `band ${cls}`, style: { width: `${Math.max(0, to - from)}%` } }))),
-    showMarker ? h('div', { class: 'marker', style: { left: `${value}%` } }, h('b', {}, Math.round(value)), h('i')) : null,
+    showMarker ? h('div', { class: 'marker', style: { left: `${value}%` } },
+      // Keep the number inside the track at the extremes
+      h('b', { style: { transform: value > 96 ? 'translateX(-35%)' : value < 4 ? 'translateX(35%)' : 'none' } }, Math.round(value)),
+      h('i')) : null,
     h('div', { class: 'ticks', 'aria-hidden': 'true' },
       [t.review, t.mfa, t.freeze].map((v) => h('span', { style: { left: `${v}%` } }, v))));
 }
@@ -320,4 +330,34 @@ export async function copyText(text) {
   } catch {
     toast('Copy failed. Select the text and copy it manually.', { error: true });
   }
+}
+
+/* ---------- Explainability ---------- */
+/** Reason codes as a ranked list of contributions. */
+export function reasonList(reasons, { limit = 8 } = {}) {
+  const items = (reasons || []).filter((r) => r.points !== 0).slice(0, limit);
+  if (!items.length) return h('p', { style: { color: 'var(--muted)' } }, 'No signals fired. The transaction matched the baseline.');
+  const max = Math.max(...items.map((r) => Math.abs(r.points)), 1);
+  return h('ul', { class: 'reasons' }, items.map((r) => h('li', { class: r.points < 0 ? 'neg' : '' },
+    h('span', { class: 'pts' }, `${r.points > 0 ? '+' : ''}${Math.round(r.points)}`),
+    h('div', {},
+      h('strong', {}, humanize(r.code)),
+      h('span', { class: 'why' }, r.description || ''),
+      h('span', { class: 'bar' }, h('i', { style: { width: `${(Math.abs(r.points) / max) * 100}%` } }))))));
+}
+
+/** SLA state for an investigation. */
+export function slaBadge(item) {
+  if (!item?.sla_state) return null;
+  if (item.sla_state === 'running') {
+    const mins = Math.round((new Date(item.sla_due_at) - Date.now()) / 60000);
+    return h('span', { class: `sla ${mins <= 5 ? 'soon' : ''}`, title: `Decide by ${new Date(item.sla_due_at).toLocaleTimeString()}` },
+      mins <= 0 ? 'Due now' : `${mins} min left`);
+  }
+  const label = { breached: 'SLA breached', met: 'Within SLA', missed: 'SLA missed' }[item.sla_state];
+  return h('span', { class: `sla ${item.sla_state}` }, label);
+}
+
+export function entityLink(accountId) {
+  return h('a', { href: `#/entity?id=${encodeURIComponent(accountId)}`, class: 'entity-link', title: 'Open entity profile' }, accountId);
 }

@@ -209,7 +209,7 @@ const naira = new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN
 const randomId = (prefix) => `${prefix}_${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
 
 async function simulateTransaction() {
-  if (!credentials.key) {
+  if (!credentials.signedIn) {
     addTerminalLine('No API key on this device.', 'risk-medium');
     addConsoleHint();
     return;
@@ -272,4 +272,4 @@ clearBtn.addEventListener('click', () => {
   addTerminalLine('Log cleared. Monitoring active.');
 });
 
-if (!credentials.key) addConsoleHint();
+if (!credentials.signedIn) addConsoleHint();

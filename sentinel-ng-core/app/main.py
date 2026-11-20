@@ -5,13 +5,15 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, Dict, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
 
 import re
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from prometheus_fastapi_instrumentator import Instrumentator
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -38,7 +40,6 @@ from app.models import (  # noqa: E402
     TransactionIn,
 )
 
-from . import analytics  # noqa: E402
 from .admin import router as admin_router  # noqa: E402
 from .api_key_routes import router as api_key_router  # noqa: E402
 from .ato_scorer import ato_scorer  # noqa: E402
@@ -60,16 +61,26 @@ from .merchant_risk_scorer import merchant_risk_scorer  # noqa: E402
 from .metrics import metrics_service  # noqa: E402
 from .metrics_routes import router as metrics_router  # noqa: E402
 from .nibss_adapter import BVNVerificationResult, FraudCheckResult, bvn_verifier, fraud_db, nip_adapter  # noqa: E402
-from .rules_engine import rules_provider  # noqa: E402
+from .decisioning import decision_engine  # noqa: E402
+from .rules_engine import get_shadow_overrides, rules_provider  # noqa: E402
 from .sar_generator import sar_generator  # noqa: E402
 from .scorers import Scorer  # noqa: E402
-from .security import SentinelAuth, SentinelInsider, authenticate_key, verify_api_key  # noqa: E402
+from .insights import router as insights_router  # noqa: E402
+from .lists_routes import router as lists_router  # noqa: E402
+from .security import (  # noqa: E402
+    SentinelAuth,
+    SentinelInsider,
+    authenticate,
+    has_scope,
+    oidc,
+    verify_api_key,
+)
 from .tenant_api import router as tenant_router  # noqa: E402
 from .ussd_adapter import ussd_adapter  # noqa: E402
 from .voice_biometrics import voice_scorer  # noqa: E402
 from .websockets import DASHBOARD_CHANNEL, notifier  # noqa: E402
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 SERVICE_SOURCE = "sentinel-ng-core"
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -119,12 +130,21 @@ async def _subscribe_when_connected() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
-    from .migrations import run_migrations
+    # Schema: "auto" (create tables + additive migrations, good for dev) or
+    # "alembic" (production: run `alembic upgrade head` as a deploy step).
+    if os.getenv("SENTINEL_SCHEMA_MANAGEMENT", "auto").lower() != "alembic":
+        init_db()
+        from .migrations import run_migrations
 
-    run_migrations()
+        run_migrations()
     with Session(engine) as session:
         rules_provider.seed(session)
+
+    if OTEL_ENABLED:
+        from .telemetry import init_telemetry
+
+        init_telemetry()
+        logger.info("OpenTelemetry tracing enabled -> %s", os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
 
     background = [
         asyncio.create_task(broker.start_background_connector()),
@@ -174,6 +194,26 @@ async def global_exception_handler(request: Request, exc: Exception):
             "detail": "An unexpected error occurred. Quote the error_id when contacting support.",
         },
     )
+
+
+OTEL_ENABLED = bool(os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")) and os.getenv("OTEL_ENABLED", "true").lower() == "true"
+
+
+@app.middleware("http")
+async def tracing_middleware(request: Request, call_next):
+    """One OpenTelemetry span per API request when an OTLP endpoint is configured."""
+    if not OTEL_ENABLED or not request.url.path.startswith(("/v1/", "/ws/")):
+        return await call_next(request)
+    from opentelemetry import trace
+
+    tracer = trace.get_tracer("sentinel-ng-core")
+    route = request.url.path
+    with tracer.start_as_current_span(f"{request.method} {route}") as span:
+        span.set_attribute("http.method", request.method)
+        span.set_attribute("http.target", route)
+        response = await call_next(request)
+        span.set_attribute("http.status_code", response.status_code)
+        return response
 
 
 @app.middleware("http")
@@ -253,6 +293,8 @@ async def health_check():
 
 # ─────────────────────────────── Routers ───────────────────────────────
 
+# Insights first: its static paths (/rules/shadow, /rules/simulate) must win over /rules/{rule_key}.
+app.include_router(insights_router)
 app.include_router(admin_router)
 app.include_router(claims_router)
 app.include_router(tenant_router)
@@ -260,13 +302,29 @@ app.include_router(api_key_router)
 app.include_router(metrics_router)
 app.include_router(cases_router)
 app.include_router(audit_router)
+app.include_router(lists_router)
+
+
+@app.get("/v1/auth/config", tags=["Auth"])
+async def auth_config():
+    """Public sign-in configuration for the console (SSO on/off and the IdP endpoints)."""
+    return {"sso": oidc.public_config(), "api_keys": True}
+
+
+@app.get("/v1/auth/whoami", dependencies=[Depends(get_api_key)], tags=["Auth"])
+async def whoami(request: Request):
+    """The authenticated principal and its effective permissions."""
+    principal = getattr(request.state, "principal", {}) or {}
+    return {"name": principal.get("name"), "kind": principal.get("kind"), "scopes": principal.get("scopes", []),
+            "tenant_id": principal.get("tenant_id"), "email": principal.get("email")}
 
 
 # ─────────────────────────────── WebSockets ───────────────────────────────
 
-async def _authorize_socket(websocket: WebSocket, key: Optional[str]) -> bool:
+async def _authorize_socket(websocket: WebSocket, key: Optional[str], token: Optional[str] = None) -> bool:
     supplied = key or websocket.headers.get("x-sentinel-key")
-    if authenticate_key(supplied):
+    principal = authenticate(supplied, token)
+    if principal and (has_scope(principal, "read") or has_scope(principal, "score")):
         return True
     await websocket.close(code=4401, reason="Unauthorized")
     return False
@@ -288,16 +346,17 @@ async def _hold_socket(channel: str, websocket: WebSocket) -> None:
 
 
 @app.websocket("/ws/alerts/{account_id}")
-async def websocket_endpoint(websocket: WebSocket, account_id: str, key: Optional[str] = None):
-    """Real-time alerts for one account (mobile app / customer channel). Auth: ?key= or X-Sentinel-Key."""
-    if await _authorize_socket(websocket, key):
+async def websocket_endpoint(websocket: WebSocket, account_id: str, key: Optional[str] = None,
+                             token: Optional[str] = None):
+    """Real-time alerts for one account (mobile app / customer channel). Auth: ?key=, ?token= or X-Sentinel-Key."""
+    if await _authorize_socket(websocket, key, token):
         await _hold_socket(account_id, websocket)
 
 
 @app.websocket("/ws/dashboard")
-async def dashboard_socket(websocket: WebSocket, key: Optional[str] = None):
+async def dashboard_socket(websocket: WebSocket, key: Optional[str] = None, token: Optional[str] = None):
     """Live risk feed for the analyst console."""
-    if await _authorize_socket(websocket, key):
+    if await _authorize_socket(websocket, key, token):
         await _hold_socket(DASHBOARD_CHANNEL, websocket)
 
 
@@ -356,10 +415,60 @@ def _sanitize(value: Optional[str]) -> Optional[str]:
     return _TAG_RE.sub("", value).strip() if value else value
 
 
-@app.post("/v1/score", response_model=RiskAssessment, dependencies=[Depends(get_api_key)], tags=["Scoring"])
+class ScoreResponse(BaseModel):
+    """Assessment plus explainability and workflow context."""
+    id: Optional[int] = None
+    transaction_id: str
+    risk_score: float
+    risk_level: RiskLevel
+    recommended_action: Action
+    flags: str
+    analysis: str
+    created_at: Optional[str] = None
+    ml_score: Optional[float] = None
+    reason_codes: List[Dict[str, Any]] = []
+    investigation_id: Optional[int] = None
+    shadow: Optional[Dict[str, Any]] = None
+
+
+def _open_investigation(session: Session, txn: Transaction, assessment: Dict[str, Any],
+                        reasons: List[Dict[str, Any]], rules: Dict[str, Any]) -> InvestigationReport:
+    """Create (or return) the queue item for a transaction, with its response SLA."""
+    from sqlmodel import select
+
+    existing = session.exec(
+        select(InvestigationReport).where(InvestigationReport.transaction_id == txn.transaction_id)
+    ).first()
+    if existing:
+        return existing
+    now = datetime.now(timezone.utc)
+    report = InvestigationReport(
+        transaction_id=txn.transaction_id,
+        narrative=investigator.rule_based_narrative(
+            txn.transaction_id, assessment["risk_score"], [r["code"] for r in reasons if r["points"] > 0]),
+        liability_assignment="PENDING_ANALYST_REVIEW",
+        status="OPEN",
+        created_at=now.isoformat(),
+        sla_due_at=(now + timedelta(minutes=int(rules["investigation_sla_minutes"]))).isoformat(),
+    )
+    session.add(report)
+    session.commit()
+    session.refresh(report)
+    report_id = report.id
+    session.expunge(report)
+    report.id = report_id
+    return report
+
+
+@app.post("/v1/score", response_model=ScoreResponse, dependencies=[Depends(get_api_key)], tags=["Scoring"])
 @limiter.limit(SCORING_RATE_LIMIT)
 async def score_transaction(request: Request, payload: TransactionIn, session: Session = Depends(get_session)):
-    """Score a transaction in real time and persist the transaction plus its assessment."""
+    """Score a transaction in real time.
+
+    Returns the decision with reason codes (each signal's contribution), opens an
+    investigation with an SLA when the score crosses ``auto_alert_score``, and
+    evaluates the shadow rule set if one is running.
+    """
     txn = Transaction(**payload.model_dump())
     for field in ("sender_id", "receiver_id", "location", "description"):
         setattr(txn, field, _sanitize(getattr(txn, field)))
@@ -367,9 +476,14 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
         raise HTTPException(status_code=422, detail="sender_id and receiver_id must contain visible characters")
 
     rules = rules_provider.get(session)
+    overrides = get_shadow_overrides(session)
+    shadow_rules = {**rules, **overrides} if overrides else None
 
-    # Velocity is measured on history *before* this transaction is written.
-    recent_count = analytics.count_recent_for_sender(session, txn.sender_id, rules["velocity_window_hours"])
+    if session.get(Transaction, txn.transaction_id):
+        raise HTTPException(status_code=409, detail=f"Transaction '{txn.transaction_id}' has already been scored")
+
+    # Decide on history *before* this transaction is written.
+    decision = decision_engine.decide(session, txn, rules, shadow_rules)
 
     session.add(txn)
     try:
@@ -378,64 +492,73 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
         session.rollback()
         raise HTTPException(status_code=409, detail=f"Transaction '{txn.transaction_id}' has already been scored")
     session.refresh(txn)
+    txn_data = txn.model_dump()
+    txn_id, sender_id, receiver_id, txn_amount = txn.transaction_id, txn.sender_id, txn.receiver_id, txn.amount
 
-    sender_profile = session.get(AccountProfile, txn.sender_id)
-    if sender_profile and sender_profile.status == AccountStatus.FROZEN:
-        score, flags = 100.0, ["ACCOUNT_LOCKED"]
-        level, action = RiskLevel.CRITICAL, Action.FREEZE
-    else:
-        score, flags = scorer.calculate_risk(txn, rules)
-        if recent_count >= rules["max_transactions_per_window"]:
-            score = min(score + 25, 100)
-            flags.append("VELOCITY_LIMIT_EXCEEDED")
-        level, action = scorer.get_recommendation(score, rules)
-
+    flags = decision.flags
     assessment = RiskAssessment(
         transaction_id=txn.transaction_id,
-        risk_score=score,
-        risk_level=level,
-        recommended_action=action,
+        risk_score=decision.score,
+        risk_level=decision.level,
+        recommended_action=decision.action,
         flags=",".join(flags),
-        analysis=scorer.analyze_behavior(txn, score, flags),
+        analysis=scorer.analyze_behavior(txn, decision.score, flags),
+        reasons=json.dumps(decision.reasons),
+        ml_score=decision.ml_score,
+        shadow_score=decision.shadow["score"] if decision.shadow else None,
+        shadow_level=decision.shadow["level"] if decision.shadow else None,
     )
     session.add(assessment)
     session.commit()
     session.refresh(assessment)
+    # Snapshot now: later commits (freeze, investigation) expire ORM attributes.
+    assessment_data = assessment.model_dump()
 
-    if action == Action.FREEZE and rules["auto_freeze_enabled"] and "ACCOUNT_LOCKED" not in flags:
+    if decision.action == Action.FREEZE and rules["auto_freeze_enabled"] and "ACCOUNT_LOCKED" not in flags:
         _set_account_status(session, txn.sender_id, AccountStatus.FROZEN)
         audit_logger.log(AuditAction.FREEZE_ACCOUNT, actor_id="risk-engine", resource_type="account",
-                         resource_id=txn.sender_id, details={"transaction_id": txn.transaction_id, "score": score})
+                         resource_id=txn.sender_id, details={"transaction_id": txn.transaction_id, "score": decision.score})
 
-    metrics_service.record_transaction(score, action.value)
+    investigation_id = None
+    if decision.score >= rules["auto_alert_score"]:
+        investigation_id = _open_investigation(session, txn, assessment_data, decision.reasons, rules).id
+
+    metrics_service.record_transaction(decision.score, decision.action.value)
 
     event = {
-        **assessment.model_dump(),
-        "sender_id": txn.sender_id,
-        "receiver_id": txn.receiver_id,
-        "amount": txn.amount,
-        "currency": txn.currency,
-        "channel": txn.channel,
-        "location": txn.location,
+        **{k: v for k, v in assessment_data.items() if k != "reasons"},
+        "reason_codes": decision.reasons[:5],
+        "sender_id": sender_id,
+        "receiver_id": receiver_id,
+        "amount": txn_amount,
+        "currency": txn_data["currency"],
+        "channel": txn_data["channel"],
+        "location": txn_data["location"],
+        "investigation_id": investigation_id,
     }
-    if score > rules["alert_publish_score"]:
+    if decision.score > rules["alert_publish_score"]:
         await broker.publish_event("sentinel.risk.alert", event)
     await notifier.broadcast_to_account(DASHBOARD_CHANNEL, {"type": "TRANSACTION_SCORED", **event})
 
     # Regulatory kill-switch: auto-report critical cases to NIBSS.
-    if score >= 90:
-        logger.warning("CRITICAL RISK (%s) - auto-reporting %s to NIBSS", score, txn.transaction_id)
+    if decision.score >= 90:
+        logger.warning("CRITICAL RISK (%s) - auto-reporting %s to NIBSS", decision.score, txn_id)
         try:
             await fraud_db.report_suspicious_activity(
-                transaction_id=txn.transaction_id,
-                amount=txn.amount,
-                parties={"sender": txn.sender_id, "receiver": txn.receiver_id},
-                suspicion_reason=f"Automated SentinelNG Critical Alert: {assessment.analysis}",
+                transaction_id=txn_id,
+                amount=txn_amount,
+                parties={"sender": sender_id, "receiver": receiver_id},
+                suspicion_reason=f"Automated SentinelNG Critical Alert: {assessment_data['analysis']}",
             )
         except Exception as exc:  # A reporting outage must not fail the scoring call
             logger.error("NIBSS auto-report failed for %s: %s", txn.transaction_id, exc)
 
-    return assessment
+    return ScoreResponse(
+        **{k: v for k, v in assessment_data.items() if k not in ("reasons", "shadow_score", "shadow_level")},
+        reason_codes=decision.reasons,
+        investigation_id=investigation_id,
+        shadow=decision.shadow,
+    )
 
 
 @app.get("/v1/investigate/{txn_id}", response_model=InvestigationReport, dependencies=[Depends(get_api_key)],
@@ -446,7 +569,11 @@ async def investigate_transaction(
     flags: Optional[str] = None,
     session: Session = Depends(get_session),
 ):
-    """Generate an AI investigation narrative. Uses the stored assessment when score/flags are omitted."""
+    """Generate (or refresh) the AI investigation narrative for a transaction.
+
+    Uses the stored assessment when score/flags are omitted. If the transaction
+    already has a queue item, its narrative is updated instead of creating a duplicate.
+    """
     from sqlmodel import select
 
     stored = session.exec(
@@ -459,22 +586,32 @@ async def investigate_transaction(
     flag_list = [f for f in flags.split(",") if f]
 
     narrative = await investigator.generate_narrative(txn_id, score, flag_list)
-    report = InvestigationReport(
-        transaction_id=txn_id,
-        narrative=narrative,
-        liability_assignment="DETERMINED_BY_AI",
-        status="COMPLETED",
-    )
 
-    # Only persist when the transaction exists (FK integrity on PostgreSQL).
-    if session.get(Transaction, txn_id):
-        session.add(report)
-        session.commit()
-        session.refresh(report)
-        await broker.publish_event("sentinel.investigation.completed", report.model_dump())
-        await notifier.broadcast_to_account(
-            DASHBOARD_CHANNEL, {"type": "INVESTIGATION_COMPLETED", "transaction_id": txn_id, "investigation_id": report.id}
+    if not session.get(Transaction, txn_id):
+        # Unknown transaction: return the narrative without persisting (FK integrity).
+        return InvestigationReport(transaction_id=txn_id, narrative=narrative,
+                                   liability_assignment="DETERMINED_BY_AI", status="COMPLETED")
+
+    report = session.exec(select(InvestigationReport).where(InvestigationReport.transaction_id == txn_id)).first()
+    if report:
+        report.narrative = narrative
+        if report.liability_assignment == "PENDING_ANALYST_REVIEW":
+            report.liability_assignment = "DETERMINED_BY_AI"
+    else:
+        now = datetime.now(timezone.utc)
+        rules = rules_provider.get(session)
+        report = InvestigationReport(
+            transaction_id=txn_id, narrative=narrative, liability_assignment="DETERMINED_BY_AI", status="COMPLETED",
+            created_at=now.isoformat(),
+            sla_due_at=(now + timedelta(minutes=int(rules["investigation_sla_minutes"]))).isoformat(),
         )
+    session.add(report)
+    session.commit()
+    session.refresh(report)
+    await broker.publish_event("sentinel.investigation.completed", report.model_dump())
+    await notifier.broadcast_to_account(
+        DASHBOARD_CHANNEL, {"type": "INVESTIGATION_COMPLETED", "transaction_id": txn_id, "investigation_id": report.id}
+    )
     return report
 
 

@@ -1,10 +1,13 @@
 import { api } from '../../shared/api.js';
 import { refreshThresholds, state } from '../state.js';
-import { busy, clear, confirmDialog, errorState, h, humanize, icon, riskRail, skeletonRows, toast } from '../ui.js';
+import { busy, clear, confirmDialog, errorState, field, h, humanize, icon, riskRail, skeletonRows, toast } from '../ui.js';
 
 const GROUPS = {
   scoring: ['Scoring thresholds', 'Amounts and scores that decide when to review, step up or freeze.'],
+  workflow: ['Investigation workflow', 'When cases open automatically and how long analysts have to decide.'],
+  behaviour: ['Customer behaviour', 'Signals measured against each customer\'s own history and against mule patterns.'],
   velocity: ['Velocity', 'How many transactions a sender may make before it counts as unusual.'],
+  model: ['Machine-learning model', 'Blend the trained model into the rule score.'],
   kyc: ['KYC and AML screening', null],
   notification: ['Customer notifications', null],
 };
@@ -31,7 +34,7 @@ function ruleRow(rule, onSaved) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save.click(); });
   }
 
-  const save = h('button', { class: 'btn sm primary', type: 'button', disabled: true }, 'Save');
+  const save = h('button', { class: 'btn sm primary', type: 'button', disabled: true, hidden: !state.can('write') }, 'Save');
   const error = h('p', { class: 'error', role: 'alert', hidden: true });
   const row = h('div', { class: 'rule' },
     h('div', {}, h('h3', {}, humanize(rule.rule_key)), h('p', {}, rule.description || ''),
@@ -64,12 +67,15 @@ function ruleRow(rule, onSaved) {
 }
 
 export async function render(view, ctx) {
-  const resetBtn = h('button', { class: 'btn' }, icon('refresh'), 'Restore defaults');
-  ctx.setHeader('Rules', 'Tune the risk engine. Changes apply to new transactions without a deployment.', [resetBtn]);
+  const resetBtn = h('button', { class: 'btn', hidden: !state.can('admin') }, icon('refresh'), 'Restore defaults');
+  ctx.setHeader('Rules & lab', 'Test changes on history, run them silently on live traffic, then publish.', [resetBtn]);
 
   const preview = h('section', { class: 'pane', style: { marginBottom: '20px' } });
+  const lab = h('div', { class: 'lab-grid' });
+  const perf = h('section', { class: 'pane', style: { marginBottom: '20px' } });
   const groups = h('div', {});
-  clear(view, preview, groups);
+  clear(view, preview, lab, perf, groups);
+  let allRules = [];
 
   resetBtn.addEventListener('click', async () => {
     const ok = await confirmDialog({
@@ -100,7 +106,10 @@ export async function render(view, ctx) {
     clear(groups, skeletonRows(8));
     try {
       const [{ rules }] = await Promise.all([api('/v1/admin/rules'), refreshThresholds()]);
+      allRules = rules;
       renderPreview();
+      renderLab();
+      renderPerformance();
       const byCategory = {};
       rules.forEach((r) => (byCategory[r.category] ||= []).push(r));
       const order = [...Object.keys(GROUPS), ...Object.keys(byCategory).filter((c) => !GROUPS[c])];
@@ -114,5 +123,126 @@ export async function render(view, ctx) {
       clear(groups, errorState(err, load));
     }
   }
+  /* ---------- Rule lab: backtest + shadow mode ---------- */
+  function ruleSelect() {
+    return h('select', { class: 'select', name: 'rule' }, allRules.filter((r) => r.type !== 'boolean')
+      .map((r) => h('option', { value: r.rule_key, 'data-current': r.rule_value }, humanize(r.rule_key))));
+  }
+
+  function compareTable(cur, prop) {
+    const row = (label, a, b, lowerIsBetter = true, fmtv = (v) => (v === null || v === undefined ? '—' : String(v))) => {
+      let cls = '';
+      if (typeof a === 'number' && typeof b === 'number' && a !== b) cls = (b > a) === lowerIsBetter ? 'delta-up' : 'delta-down';
+      return h('tr', {}, h('td', {}, label), h('td', {}, fmtv(a)), h('td', { class: cls }, fmtv(b)));
+    };
+    const pct = (v) => (v === null || v === undefined ? '—' : `${v}%`);
+    return h('table', { class: 'compare' },
+      h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Today'), h('th', {}, 'Proposed'))),
+      h('tbody', {},
+        row('Alerts', cur.alerts, prop.alerts),
+        row('Alert rate', cur.alert_rate, prop.alert_rate, true, pct),
+        row('Confirmed fraud caught', cur.confirmed_fraud_caught, prop.confirmed_fraud_caught, false),
+        row('Known false positives', cur.known_false_positives, prop.known_false_positives),
+        row('Precision', cur.precision, prop.precision, false, pct),
+        ...['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((l) => row(humanize(l), cur.by_level[l], prop.by_level[l], l === 'LOW' ? false : true))));
+  }
+
+  async function renderLab() {
+    // Backtest
+    const sel = ruleSelect();
+    const value = h('input', { class: 'input', name: 'value', inputmode: 'decimal' });
+    const days = h('select', { class: 'select', name: 'days' }, [7, 30, 90].map((d) => h('option', { value: d }, `Last ${d} days`)));
+    const syncValue = () => { value.value = sel.selectedOptions[0]?.dataset.current || ''; };
+    sel.addEventListener('change', syncValue);
+    syncValue();
+    const run = h('button', { class: 'btn primary', type: 'button' }, 'Run backtest');
+    const shadowBtn = h('button', { class: 'btn', type: 'button', hidden: !state.can('write') }, 'Run in shadow mode');
+    const out = h('div', { style: { marginTop: '14px' } });
+    run.addEventListener('click', () => busy(run, async () => {
+      try {
+        const r = await api('/v1/admin/rules/simulate', { method: 'POST', body: { overrides: { [sel.value]: value.value }, days: Number(days.value) } });
+        clear(out,
+          h('p', { style: { marginBottom: '8px' } }, r.current.transactions
+            ? `Replayed ${r.current.transactions} transactions. ${r.delta.alerts === 0 ? 'Alert volume unchanged.' : `${Math.abs(r.delta.alerts)} ${r.delta.alerts > 0 ? 'more' : 'fewer'} alerts.`}`
+            : 'No scored transactions in this period yet.'),
+          compareTable(r.current, r.proposed),
+          h('p', { style: { color: 'var(--muted)', fontSize: 'var(--step--1)', marginTop: '8px' } }, r.method));
+      } catch (err) {
+        clear(out, h('p', { class: 'callout', role: 'alert' }, err.message));
+      }
+    }));
+    shadowBtn.addEventListener('click', () => busy(shadowBtn, async () => {
+      try {
+        await api('/v1/admin/rules/shadow', { method: 'PUT', body: { overrides: { [sel.value]: value.value } } });
+        toast('Shadow mode started. Live decisions are unchanged.');
+        renderLab();
+      } catch (err) { toast(err.message, { error: true }); }
+    }));
+
+    // Shadow status
+    const shadowPane = h('section', { class: 'pane' });
+    clear(lab,
+      h('section', { class: 'pane' },
+        h('div', { class: 'pane-head' }, h('h2', {}, 'Backtest a change'), h('span', { class: 'meta' }, 'Nothing is changed until you save')),
+        h('div', { class: 'pane-body' },
+          h('div', { class: 'hint-row' }, field('Rule', sel), field('Proposed value', value), field('History', days)),
+          h('div', { style: { display: 'flex', gap: '8px', marginTop: '12px' } }, run, shadowBtn), out)),
+      shadowPane);
+    try {
+      const sh = await api('/v1/admin/rules/shadow');
+      if (!sh.active) {
+        clear(shadowPane, h('div', { class: 'pane-head' }, h('h2', {}, 'Shadow mode')),
+          h('div', { class: 'pane-body' }, h('p', { style: { color: 'var(--muted)' } },
+            'Off. Start it from a backtest to score live traffic with the candidate rules alongside the real ones, without affecting customers.')));
+        return;
+      }
+      const promote = h('button', { class: 'btn primary', type: 'button', hidden: !state.can('admin') }, 'Publish to live');
+      const stop = h('button', { class: 'btn', type: 'button', hidden: !state.can('write') }, 'Stop');
+      promote.addEventListener('click', async () => {
+        if (!(await confirmDialog({ title: 'Publish the shadow rules?', description: 'They replace the live values immediately and shadow mode stops.', confirmLabel: 'Publish to live' }))) return;
+        await busy(promote, async () => {
+          try { await api('/v1/admin/rules/shadow/promote', { method: 'POST' }); toast('Shadow rules are now live'); await refreshThresholds(); load(); } catch (err) { toast(err.message, { error: true }); }
+        });
+      });
+      stop.addEventListener('click', () => busy(stop, async () => {
+        try { await api('/v1/admin/rules/shadow', { method: 'PUT', body: { overrides: {} } }); toast('Shadow mode stopped'); renderLab(); } catch (err) { toast(err.message, { error: true }); }
+      }));
+      const levels = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+      clear(shadowPane,
+        h('div', { class: 'pane-head' }, h('h2', {}, 'Shadow mode is running'), h('span', { class: 'status pending' }, 'Live decisions unchanged')),
+        h('div', { class: 'pane-body', style: { display: 'grid', gap: '12px' } },
+          h('div', {}, Object.entries(sh.overrides).map(([k, v]) => h('span', { class: 'chip' }, `${humanize(k)}: ${v}`))),
+          h('p', {}, sh.evaluated
+            ? `${sh.evaluated} transactions evaluated. Shadow agrees with live ${sh.agreement_rate}% of the time; it would raise ${sh.shadow_alerts} alerts against ${sh.live_alerts} live.`
+            : 'Waiting for the first transactions.'),
+          sh.evaluated ? h('table', { class: 'compare' },
+            h('thead', {}, h('tr', {}, h('th', {}, 'Live \u2193 / Shadow \u2192'), levels.map((l) => h('th', {}, humanize(l))))),
+            h('tbody', {}, levels.map((live) => h('tr', {}, h('td', {}, humanize(live)),
+              levels.map((sl) => h('td', { style: live === sl ? { fontWeight: 700 } : {} }, (sh.matrix[live] || {})[sl] || 0)))))) : null,
+          h('div', { style: { display: 'flex', gap: '8px' } }, promote, stop)));
+    } catch (err) {
+      clear(shadowPane, errorState(err));
+    }
+  }
+
+  async function renderPerformance() {
+    clear(perf, h('div', { class: 'pane-head' }, h('h2', {}, 'How each signal performs'), h('span', { class: 'meta' }, 'Last 30 days, measured against analyst decisions')), skeletonRows(3));
+    try {
+      const { rules } = await api('/v1/admin/rules/performance', { query: { days: 30 } });
+      const body = rules.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
+        h('thead', {}, h('tr', {}, ['Signal', 'Fired', 'Avg points', 'Confirmed fraud', 'False positives', 'Precision', ''].map((c, i) => h('th', { class: i > 0 && i < 6 ? 'num' : undefined }, c)))),
+        h('tbody', {}, rules.slice(0, 15).map((r) => h('tr', {},
+          h('td', {}, h('span', { class: 'id' }, humanize(r.code)), h('span', { class: 'sub' }, r.description)),
+          h('td', { class: 'num' }, r.hits), h('td', { class: 'num' }, r.avg_points),
+          h('td', { class: 'num' }, r.confirmed_fraud), h('td', { class: 'num' }, r.false_positives),
+          h('td', { class: 'num' }, h('span', { class: 'precision' }, r.precision === null ? '—' : `${r.precision}%`)),
+          h('td', {}, r.recommendation ? h('span', { class: `status ${r.recommendation.startsWith('Strong') ? 'dismissed' : 'reversed'}` }, r.recommendation) : null))))))
+        : h('div', { class: 'pane-body' }, h('p', { style: { color: 'var(--muted)' } }, 'No signals have fired in the last 30 days.'));
+      clear(perf, perf.firstChild, body);
+    } catch (err) {
+      clear(perf, errorState(err));
+    }
+  }
+
   await load();
 }

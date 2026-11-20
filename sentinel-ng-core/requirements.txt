@@ -37,3 +37,6 @@ langchain-google-genai
 langchain-openai
 langchain-anthropic
 mcp
+alembic>=1.13
+PyJWT[crypto]>=2.8
+python-multipart>=0.0.9

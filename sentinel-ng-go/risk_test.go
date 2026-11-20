@@ -164,3 +164,14 @@ func TestRiskConfigFromEnv(t *testing.T) {
 		t.Errorf("invalid override should be ignored, got %v", cfg.MFAScore)
 	}
 }
+
+func TestListMatches(t *testing.T) {
+	blocked := ScoreTransaction(baseTxn(), ProfileFacts{ListMatch: "block", ListValue: "ACC_B"}, MerchantFacts{}, DefaultRiskConfig())
+	if blocked.Score != 100 || blocked.Action != ActionFreeze || blocked.Flags[0] != "BLOCKLIST_MATCH" {
+		t.Fatalf("block list not enforced: %+v", blocked)
+	}
+	watched := ScoreTransaction(baseTxn(), ProfileFacts{ListMatch: "watch"}, MerchantFacts{}, DefaultRiskConfig())
+	if watched.Score != 15 || !hasFlag(watched, "WATCHLIST_MATCH") {
+		t.Fatalf("watch list not applied: %+v", watched)
+	}
+}

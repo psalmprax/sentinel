@@ -26,3 +26,9 @@ async def get_audit_logs(
         except ValueError:
             raise HTTPException(422, f"Unknown action '{action}'. Allowed: {[a.value for a in AuditAction]}")
     return audit_logger.get_logs(tenant_id=tenant_id, actor_id=actor_id, action=parsed, limit=limit)
+
+
+@router.get("/verify")
+async def verify_audit_chain():
+    """Recompute the audit hash chain and report the first tampered entry, if any."""
+    return audit_logger.verify_chain()

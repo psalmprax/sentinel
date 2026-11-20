@@ -7,6 +7,7 @@
  */
 
 const KEY_STORAGE = 'sentinel.apiKey';
+const TOKEN_STORAGE = 'sentinel.ssoToken';
 const BASE_STORAGE = 'sentinel.apiBase';
 
 const envBase = (import.meta.env && import.meta.env.VITE_API_BASE) || '';
@@ -34,7 +35,25 @@ const memory = {};
 
 export const credentials = {
   get key() {
-    return read(KEY_STORAGE) || memory[KEY_STORAGE] || devKey || '';
+    return read(KEY_STORAGE) || memory[KEY_STORAGE] || (this.token ? '' : devKey) || '';
+  },
+  /** SSO access token (JWT). Kept for the browser session only. */
+  get token() {
+    const token = read(TOKEN_STORAGE) || memory[TOKEN_STORAGE] || '';
+    if (!token) return '';
+    try {
+      const { exp } = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+      if (exp && exp * 1000 < Date.now()) return '';
+    } catch { /* opaque token: let the server decide */ }
+    return token;
+  },
+  get signedIn() {
+    return Boolean(this.key || this.token);
+  },
+  saveToken(token, base = '') {
+    write(KEY_STORAGE, '', false);
+    write(TOKEN_STORAGE, token, false);
+    write(BASE_STORAGE, base.replace(/\/$/, ''), false);
   },
   get base() {
     return (read(BASE_STORAGE) || memory[BASE_STORAGE] || envBase || '').replace(/\/$/, '');
@@ -45,8 +64,10 @@ export const credentials = {
   },
   clear() {
     write(KEY_STORAGE, '', false);
+    write(TOKEN_STORAGE, '', false);
     write(BASE_STORAGE, '', false);
     delete memory[KEY_STORAGE];
+    delete memory[TOKEN_STORAGE];
     delete memory[BASE_STORAGE];
   },
 };
@@ -87,15 +108,20 @@ export async function api(path, opts = {}) {
     }
   }
 
-  const headers = { 'X-Sentinel-Key': opts.key ?? credentials.key };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const headers = {};
+  const key = opts.key ?? credentials.key;
+  const token = opts.key ? '' : credentials.token;
+  if (token) headers.Authorization = `Bearer ${token}`;
+  else if (key) headers['X-Sentinel-Key'] = key;
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+  if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json';
 
   let response;
   try {
     response = await fetch(url, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
       signal,
     });
   } catch (err) {
@@ -132,7 +158,8 @@ export function socketUrl(path) {
   const base = credentials.base || window.location.origin;
   const url = new URL(base + path, window.location.origin);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-  url.searchParams.set('key', credentials.key);
+  if (credentials.token) url.searchParams.set('token', credentials.token);
+  else url.searchParams.set('key', credentials.key);
   return url.toString();
 }
 
@@ -147,7 +174,7 @@ export function liveSocket(path, { onMessage, onStatus }) {
   let pingTimer;
 
   const connect = () => {
-    if (closed || !credentials.key) return;
+    if (closed || !credentials.signedIn) return;
     ws = new WebSocket(socketUrl(path));
     ws.onopen = () => {
       attempt = 0;

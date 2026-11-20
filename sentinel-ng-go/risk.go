@@ -104,6 +104,8 @@ type TxnFacts struct {
 // ProfileFacts is the sender's behavioural baseline *before* this transaction.
 type ProfileFacts struct {
 	Status                string
+	ListMatch             string // "block" or "watch" from the core's lists
+	ListValue             string
 	TotalDepositVolume    float64
 	TotalWithdrawalVolume float64
 	LastKnownIMEI         string
@@ -160,11 +162,25 @@ func ScoreTransaction(t TxnFacts, p ProfileFacts, m MerchantFacts, cfg RiskConfi
 		}
 	}
 
+	// Block-listed parties are stopped like frozen accounts.
+	if p.ListMatch == "block" {
+		return RiskResult{
+			Score:    100,
+			Flags:    []string{"BLOCKLIST_MATCH"},
+			Level:    LevelCritical,
+			Action:   ActionFreeze,
+			Analysis: prefix + "Transaction rejected; " + p.ListValue + " is on a block list.",
+		}
+	}
+
 	score := 0.0
 	flags := make([]string, 0, 8)
 	add := func(points float64, flag string) {
 		score += points
 		flags = append(flags, flag)
+	}
+	if p.ListMatch == "watch" {
+		add(15, "WATCHLIST_MATCH")
 	}
 
 	// Account & merchant state

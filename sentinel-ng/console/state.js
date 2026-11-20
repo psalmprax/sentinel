@@ -1,11 +1,30 @@
 import { api } from '../shared/api.js';
 
 /** Shared, lazily loaded console state. */
+const IMPLIED = { admin: ['admin', 'write', 'read'], write: ['write', 'read'], read: ['read'], score: ['score'] };
+
 export const state = {
   thresholds: { review: 30, mfa: 50, freeze: 80 },
   pendingCount: 0,
+  slaBreached: 0,
+  me: null,
   listeners: new Set(),
+  /** Whether the signed-in principal holds a permission (mirrors the server policy). */
+  can(scope) {
+    const scopes = this.me?.scopes || ['*'];
+    if (scopes.includes('*')) return true;
+    return scopes.some((s) => (IMPLIED[s] || [s]).includes(scope));
+  },
 };
+
+export async function refreshWhoami() {
+  try {
+    state.me = await api('/v1/auth/whoami');
+  } catch {
+    state.me = null;
+  }
+  return state.me;
+}
 
 export async function refreshThresholds() {
   try {
@@ -26,6 +45,7 @@ export async function refreshPendingCount() {
   try {
     const { cases } = await api('/v1/admin/cases', { query: { status: 'pending', limit: 500 } });
     state.pendingCount = cases.length;
+    state.slaBreached = cases.filter((c) => c.sla_state === 'breached').length;
   } catch {
     /* ignore */
   }

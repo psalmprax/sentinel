@@ -1,16 +1,21 @@
 import './console.css';
 import { api, credentials, liveSocket } from '../shared/api.js';
-import { onStateChange, refreshPendingCount, refreshThresholds } from './state.js';
+import { completeSso, startSso } from './sso.js';
+import { onStateChange, refreshPendingCount, refreshThresholds, refreshWhoami, state } from './state.js';
 import { clear, closeAllOverlays, field, h, icon, riskRail, shield, toast } from './ui.js';
 
 const ROUTES = {
   overview: { label: 'Overview', icon: 'overview', load: () => import('./views/overview.js') },
   investigations: { label: 'Investigations', icon: 'queue', load: () => import('./views/investigations.js'), badge: true },
   transactions: { label: 'Transactions', icon: 'list', load: () => import('./views/transactions.js') },
-  score: { label: 'Score a transaction', icon: 'bolt', load: () => import('./views/score.js') },
+  score: { label: 'Score a transaction', icon: 'bolt', load: () => import('./views/score.js'), scope: 'score' },
   cases: { label: 'Cases', icon: 'folder', load: () => import('./views/cases.js') },
-  rules: { label: 'Rules', icon: 'sliders', load: () => import('./views/rules.js'), group: 'Administration' },
-  keys: { label: 'API keys', icon: 'key', load: () => import('./views/keys.js') },
+  claims: { label: 'Disputes', icon: 'inbox', load: () => import('./views/claims.js') },
+  entity: { label: 'Entity profile', icon: 'network', load: () => import('./views/entity.js'), hidden: true },
+  rules: { label: 'Rules & lab', icon: 'sliders', load: () => import('./views/rules.js'), group: 'Administration' },
+  lists: { label: 'Lists', icon: 'shieldList', load: () => import('./views/lists.js') },
+  model: { label: 'Model health', icon: 'pulse', load: () => import('./views/model.js') },
+  keys: { label: 'API keys', icon: 'key', load: () => import('./views/keys.js'), scope: 'admin' },
   audit: { label: 'Audit log', icon: 'scroll', load: () => import('./views/audit.js') },
 };
 
@@ -46,6 +51,18 @@ function renderSignIn(message) {
     h('label', { class: 'check' }, persist, 'Keep me signed in on this device'),
     submit);
 
+  // Offer single sign-on when the server has it configured.
+  const ssoSlot = h('div', { hidden: true, style: { display: 'grid', gap: '12px' } });
+  api('/v1/auth/config', { key: '' }).then(({ sso }) => {
+    if (!sso?.enabled) return;
+    const btn = h('button', { class: 'btn primary', type: 'button', style: { minHeight: '42px' } },
+      `Sign in with ${sso.display_name || 'single sign-on'}`);
+    btn.addEventListener('click', () => startSso(sso).catch((err) => { error.textContent = err.message; error.hidden = false; }));
+    clear(ssoSlot, btn, h('p', { class: 'hint', style: { textAlign: 'center' } }, 'or use an API key'));
+    ssoSlot.hidden = false;
+    form.insertBefore(ssoSlot, form.children[2]);
+  }).catch(() => {});
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!name.value.trim() || !key.value.trim()) {
@@ -56,7 +73,7 @@ function renderSignIn(message) {
     submit.disabled = true;
     submit.textContent = 'Checking key…';
     try {
-      await api('/v1/admin/rules', { key: key.value.trim(), base: base.value.trim().replace(/\/$/, '') });
+      await api('/v1/auth/whoami', { key: key.value.trim(), base: base.value.trim().replace(/\/$/, '') });
       credentials.save({ key: key.value.trim(), base: base.value.trim(), persist: persist.checked });
       try { localStorage.setItem(ANALYST_KEY, name.value.trim()); } catch { /* ignore */ }
       boot();
@@ -94,6 +111,7 @@ function buildShell() {
   const navLinks = {};
   const nav = h('nav', { class: 'nav', 'aria-label': 'Console sections' });
   for (const [name, route] of Object.entries(ROUTES)) {
+    if (route.hidden || (route.scope && !state.can(route.scope))) continue;
     if (route.group) nav.append(h('div', { class: 'nav-group' }, route.group));
     const count = route.badge ? h('span', { class: 'count', hidden: true }) : null;
     const link = h('a', { href: `#/${name}` }, icon(route.icon), route.label, count);
@@ -124,7 +142,9 @@ function buildShell() {
       nav,
       h('div', { class: 'rail-foot' },
         h('div', { class: 'conn' }, liveDot, liveText),
-        h('div', {}, `Signed in as ${analystName() || 'analyst'}`),
+        h('div', {}, `Signed in as ${analystName() || state.me?.name || 'analyst'}`,
+          state.me?.scopes ? h('span', { style: { display: 'block', color: 'var(--ink-muted)' } },
+            `Access: ${state.me.scopes.includes('*') ? 'full' : state.me.scopes.join(', ')}`) : null),
         h('a', { href: '/', style: { color: 'var(--ink-muted)' } }, 'Back to the public site'),
         signOut)),
     h('div', { class: 'main' },
@@ -161,8 +181,9 @@ function buildShell() {
 async function route() {
   if (!shell) return;
   const { name, params } = parseHash();
+  const activeNav = name === 'entity' ? 'transactions' : name;
   for (const [key, { link }] of Object.entries(shell.navLinks)) {
-    if (key === name) link.setAttribute('aria-current', 'page');
+    if (key === activeNav) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
   if (typeof cleanup === 'function') cleanup();
@@ -208,9 +229,20 @@ function connectLiveFeed() {
 }
 
 async function boot() {
-  if (!credentials.key) {
+  try {
+    const token = await completeSso();
+    if (token) credentials.saveToken(token, credentials.base);
+  } catch (err) {
+    renderSignIn(err.message);
+    return;
+  }
+  if (!credentials.signedIn) {
     renderSignIn();
     return;
+  }
+  await refreshWhoami();
+  if (state.me?.kind === 'oidc' && state.me.name) {
+    try { localStorage.setItem(ANALYST_KEY, state.me.name); } catch { /* ignore */ }
   }
   shell = buildShell();
   clear(app, shell.el);

@@ -21,8 +21,8 @@ COPY . .
 
 # Run as an unprivileged user
 RUN useradd --create-home --uid 10001 sentinel \
-    && mkdir -p /tmp/sentinel_models \
-    && chown -R sentinel:sentinel /app /tmp/sentinel_models
+    && mkdir -p /tmp/sentinel_models /data/attachments \
+    && chown -R sentinel:sentinel /app /tmp/sentinel_models /data
 USER sentinel
 
 EXPOSE 8000

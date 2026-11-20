@@ -2,13 +2,17 @@
 Tenant-Aware API Endpoints
 Multi-bank scoring and case management with tenant isolation.
 """
-from fastapi import APIRouter, Depends, HTTPException
-from sqlmodel import Session, select
+from datetime import datetime
 from typing import List, Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from sqlmodel import Session, select
+
+from .audit import AuditAction, audit_logger
 from .database import get_session
 from .tenant_service import TenantContext, get_current_bank
 from .multi_tenant import (
-    Bank, TenantTransaction, TenantRiskAssessment, 
+    Bank, BankAPIKey, TenantTransaction, TenantRiskAssessment, 
     InterBankAlert, InterBankCaseReferral
 )
 from .scorers import Scorer
@@ -24,43 +28,99 @@ router = APIRouter(prefix="/v1/tenant", tags=["Tenant APIs"])
 # BANK MANAGEMENT (Super Admin)
 # ============================================================================
 
-@router.post("/banks")
+async def require_platform_admin(
+    request: Request,
+    x_sentinel_key: Optional[str] = Header(None, alias="X-Sentinel-Key"),
+    authorization: Optional[str] = Header(None),
+) -> dict:
+    """Platform operators (master key, admin-scoped key or SSO admin) manage the federation."""
+    from .security import authenticate, has_scope
+
+    bearer = authorization.split(" ", 1)[1] if authorization and authorization.lower().startswith("bearer ") else None
+    principal = authenticate(x_sentinel_key, bearer)
+    if not principal or not has_scope(principal, "admin"):
+        raise HTTPException(status_code=403, detail="Platform administrator credentials required")
+    request.state.principal = principal
+    return principal
+
+
+@router.post("/banks", status_code=201)
 async def register_bank(
-    bank_code: str,
-    bank_name: str,
+    bank_code: str = Query(..., min_length=3, max_length=10, pattern=r"^[0-9A-Za-z]+$"),
+    bank_name: str = Query(..., min_length=2, max_length=120),
     bank_type: str = "COMMERCIAL",
+    activate: bool = Query(False, description="Activate immediately instead of PENDING_APPROVAL"),
     session: Session = Depends(get_session),
-    tenant: TenantContext = Depends(get_current_bank)
+    admin: dict = Depends(require_platform_admin),
 ):
     """
-    Register a new bank in the federation. (Super admin only)
+    Register a bank (tenant) and issue its first API key. Platform admin only.
+
+    The key is returned once; only its hash is stored.
     """
-    # Check if bank code already exists
-    existing = session.exec(select(Bank).where(Bank.bank_code == bank_code)).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="Bank code already exists")
-    
+    from .multi_tenant import BankStatus, BankType
     from .tenant_service import generate_api_key
-    _, key_hash = generate_api_key()
-    
+
+    if session.exec(select(Bank).where(Bank.bank_code == bank_code)).first():
+        raise HTTPException(status_code=409, detail="Bank code already exists")
+    try:
+        btype = BankType(bank_type.upper())
+    except ValueError:
+        raise HTTPException(422, f"bank_type must be one of {[t.value for t in BankType]}")
+
+    full_key, key_hash = generate_api_key()
     bank = Bank(
         bank_code=bank_code,
         bank_name=bank_name,
-        bank_type=bank_type,
+        bank_type=btype,
         api_key_hash=key_hash,
-        status="PENDING_APPROVAL"
+        status=BankStatus.ACTIVE if activate else BankStatus.PENDING_APPROVAL,
+        approved_at=datetime.utcnow().isoformat() if activate else None,
+        nats_subject_prefix=bank_code.lower(),
     )
     session.add(bank)
     session.commit()
     session.refresh(bank)
-    
+    session.add(BankAPIKey(bank_id=bank.id, key_prefix=full_key[:8], key_hash=key_hash, key_name="primary"))
+    session.commit()
+
+    audit_logger.log(AuditAction.TENANT_CREATE, actor_id=admin.get("name"), resource_type="bank",
+                     resource_id=bank_code, details={"bank_name": bank_name, "activated": activate})
     return {
         "bank_id": bank.id,
         "bank_code": bank.bank_code,
         "bank_name": bank.bank_name,
         "status": bank.status,
-        "message": "Bank registered. API key generated."
+        "api_key": full_key,
+        "message": "Store this key now; it will not be shown again.",
     }
+
+
+@router.patch("/banks/{bank_code}/status")
+async def set_bank_status(
+    bank_code: str,
+    status: str = Query(..., description="ACTIVE | SUSPENDED | PENDING_APPROVAL"),
+    session: Session = Depends(get_session),
+    admin: dict = Depends(require_platform_admin),
+):
+    """Approve, suspend or re-activate a bank. Platform admin only."""
+    from .multi_tenant import BankStatus
+
+    bank = session.exec(select(Bank).where(Bank.bank_code == bank_code)).first()
+    if not bank:
+        raise HTTPException(404, "Bank not found")
+    try:
+        bank.status = BankStatus(status.upper())
+    except ValueError:
+        raise HTTPException(422, f"status must be one of {[s.value for s in BankStatus]}")
+    if bank.status == BankStatus.ACTIVE and not bank.approved_at:
+        bank.approved_at = datetime.utcnow().isoformat()
+    bank.updated_at = datetime.utcnow().isoformat()
+    session.add(bank)
+    session.commit()
+    audit_logger.log(AuditAction.UPDATE, actor_id=admin.get("name"), resource_type="bank", resource_id=bank_code,
+                     details={"status": bank.status.value if hasattr(bank.status, "value") else bank.status})
+    return {"bank_code": bank_code, "status": bank.status}
 
 
 @router.get("/banks")
@@ -336,5 +396,3 @@ async def get_case_referrals(
     ]}
 
 
-# Import datetime
-from datetime import datetime

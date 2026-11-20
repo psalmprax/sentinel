@@ -106,7 +106,7 @@ pipeline {
                             -e REDIS_URL=redis://localhost:6379/0 \
                             -e SENTINEL_API_KEY=2348000000101 \
                             ${DOCKER_REGISTRY}/backend:test \
-                            python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py tests/test_console_api.py tests/test_api.py -v --tb=short
+                            python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py tests/test_console_api.py tests/test_platform_v23.py tests/test_api.py -v --tb=short
                     """
                 }
                 echo "Unit Tests: PASSED"

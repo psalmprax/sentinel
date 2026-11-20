@@ -17,8 +17,9 @@ function kpis(data) {
     item('Transactions scored', fmt.int(t.total), `${fmt.int(t.total_all_time)} all time`),
     item('High or critical', fmt.int(t.elevated), `${fmt.pct(t.elevated_rate)} of volume`, t.elevated > 0),
     item('Value at risk', money(t.value_at_risk), 'High and critical only'),
-    item('Awaiting decision', fmt.int(data.investigations.pending), `${fmt.int(data.investigations.reversed)} reversed so far`,
-      data.investigations.pending > 0),
+    item('Awaiting decision', fmt.int(data.investigations.pending),
+      data.investigations.sla_breached ? `${fmt.int(data.investigations.sla_breached)} past the response SLA` : 'All within SLA',
+      data.investigations.sla_breached > 0),
     item('Frozen accounts', fmt.int(data.accounts.frozen), `Average score ${fmt.score(t.average_score)}`));
 }
 

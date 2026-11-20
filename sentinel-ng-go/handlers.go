@@ -77,6 +77,10 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 	// Freezes applied by analysts in the core console are honoured at the edge.
 	// (Checked outside the transaction: a missing core table must not abort it.)
 	frozenInCore := coreAccountFrozen(DB, txn.SenderID)
+	listMatch, listValue := coreListMatch(DB,
+		[]string{txn.SenderID, txn.ReceiverID},
+		[]string{txn.DeviceFingerprint, txn.HardwareIMEI},
+		[]string{txn.IPAddress})
 
 	var result RiskResult
 	var assessment RiskAssessment
@@ -132,7 +136,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 				Description: txn.Description, MandateID: txn.MandateID,
 			},
 			ProfileFacts{
-				Status: effectiveStatus, TotalDepositVolume: profile.TotalDepositVolume,
+				Status: effectiveStatus, ListMatch: listMatch, ListValue: listValue, TotalDepositVolume: profile.TotalDepositVolume,
 				TotalWithdrawalVolume: profile.TotalWithdrawalVolume, LastKnownIMEI: profile.LastKnownIMEI,
 				LastKnownIP: profile.LastKnownIP, LastKnownDeviceID: profile.LastKnownDeviceID,
 			},

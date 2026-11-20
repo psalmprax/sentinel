@@ -133,7 +133,8 @@ docker compose up -d --build
 ### 6. Tests
 
 ```bash
-cd sentinel-ng-core && pytest -q        # 143 tests (core API, console API, scorers, load)
+cd sentinel-ng-core && pytest -q        # 168 tests (core, console, platform 2.3, scorers, load)
+cd sentinel-ng-core && alembic check    # schema matches migrations
 cd sentinel-ng-go && go test ./...      # edge risk engine (also runs in the Docker build)
 ```
 
@@ -326,6 +327,13 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `EDGE_RATE_LIMIT_PER_MINUTE` | Go edge: requests per client per minute | `600` |
 | `EDGE_CRITICAL_AMOUNT` / `EDGE_HIGH_AMOUNT` / `EDGE_ELEVATED_AMOUNT` | Go edge amount bands (NGN) | `1000000` / `500000` / `100000` |
 | `TRUSTED_PROXIES` | Go edge: CIDRs allowed to set `X-Real-IP` | — |
+| `OIDC_ISSUER` / `OIDC_AUDIENCE` | Enable SSO: expected token issuer and audience | — |
+| `OIDC_JWKS_URL` or `OIDC_PUBLIC_KEY` | Where token signing keys come from | `<issuer>/.well-known/jwks.json` |
+| `OIDC_CLIENT_ID` / `OIDC_AUTHORIZE_URL` / `OIDC_TOKEN_URL` | Console PKCE sign-in endpoints | — |
+| `OIDC_ROLES_CLAIM` / `OIDC_ROLE_SCOPES` | Claim holding roles; JSON role→scopes map | `roles` / `sentinel-*` roles |
+| `SENTINEL_SCHEMA_MANAGEMENT` | `auto` (create + additive migrations) or `alembic` | `auto` |
+| `ATTACHMENT_DIR` / `MAX_ATTACHMENT_MB` | Case evidence storage and size limit | `/tmp/sentinel_attachments` / `10` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Enable OpenTelemetry request tracing | — |
 | `ENV` | Environment (development/production) | `development` |
 | `MODEL_DIR` | ML model persistence directory | `/tmp/sentinel_models` |
 | `PAYSIM_CSV_PATH` | Path to PaySim CSV dataset | `/tmp/paysim/PS_*.csv` |
@@ -442,6 +450,7 @@ sentinel/
 | [PCI-DSS](docs/PCI_DSS.md) | PCI-DSS v4.0 compliance mapping |
 | [Roadmap](docs/ROADMAP.md) | 12-month strategic plan (87→95) |
 | [User Stories](docs/USER_STORIES.md) | Personas, epics, stories and acceptance criteria |
+| [Competitive Analysis](docs/COMPETITIVE_ANALYSIS.md) | SentinelNG vs Featurespace, Feedzai, Actimize, BioCatch, Sardine, Unit21/Flagright, SEON |
 | [Changelog](docs/CHANGELOG.md) | Version history |
 
 ---

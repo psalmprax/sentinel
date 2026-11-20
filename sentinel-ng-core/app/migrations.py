@@ -18,6 +18,21 @@ ADDITIVE_COLUMNS = [
     ("transaction", "branch_id", "VARCHAR(20)"),
     ("transaction", "branch_city", "VARCHAR(100)"),
     ("riskassessment", "created_at", "VARCHAR(40)"),
+    ("riskassessment", "reasons", "TEXT"),
+    ("riskassessment", "ml_score", "FLOAT"),
+    ("riskassessment", "shadow_score", "FLOAT"),
+    ("riskassessment", "shadow_level", "VARCHAR(16)"),
+    ("investigationreport", "assigned_to", "VARCHAR(128)"),
+    ("investigationreport", "created_at", "VARCHAR(40)"),
+    ("investigationreport", "sla_due_at", "VARCHAR(40)"),
+    ("investigationreport", "resolved_at", "VARCHAR(40)"),
+    ("investigationreport", "resolved_by", "VARCHAR(128)"),
+    ("investigationreport", "resolution_notes", "TEXT"),
+    ("audit_log", "prev_hash", "VARCHAR(64)"),
+    ("case_attachment", "content_type", "VARCHAR(100)"),
+    ("case_attachment", "size_bytes", "INTEGER"),
+    ("case_attachment", "sha256", "VARCHAR(64)"),
+    ("audit_log", "entry_hash", "VARCHAR(64)"),
 ]
 
 # (index name, table, column) - created if missing; speeds up velocity and search.
@@ -26,6 +41,7 @@ INDEXES = [
     ("ix_transaction_receiver_id", "transaction", "receiver_id"),
     ("ix_riskassessment_transaction_id", "riskassessment", "transaction_id"),
     ("ix_riskassessment_created_at", "riskassessment", "created_at"),
+    ("ix_listentry_value", "listentry", "value"),
 ]
 
 

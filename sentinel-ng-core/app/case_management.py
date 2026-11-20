@@ -63,13 +63,16 @@ class CaseComment(SQLModel, table=True):
 
 class CaseAttachment(SQLModel, table=True):
     __tablename__ = "case_attachment"
-    
+
     id: Optional[int] = Field(default=None, primary_key=True)
-    case_id: str
+    case_id: str = Field(index=True)
     filename: str
-    file_url: str
+    file_url: str  # storage key (relative path inside ATTACHMENT_DIR)
     uploaded_by: str
     created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    content_type: Optional[str] = None
+    size_bytes: Optional[int] = None
+    sha256: Optional[str] = None
 
 
 class CaseManagementService:
@@ -142,6 +145,14 @@ class CaseManagementService:
             data = self._serialize(case)
             data["comments"] = [
                 {"author": c.author, "content": c.content, "created_at": c.created_at} for c in comments
+            ]
+            attachments = session.exec(
+                select(CaseAttachment).where(CaseAttachment.case_id == case_id).order_by(CaseAttachment.id.desc())
+            ).all()
+            data["attachments"] = [
+                {"id": a.id, "filename": a.filename, "uploaded_by": a.uploaded_by, "created_at": a.created_at,
+                 "content_type": a.content_type, "size_bytes": a.size_bytes, "sha256": a.sha256}
+                for a in attachments
             ]
             return data
 

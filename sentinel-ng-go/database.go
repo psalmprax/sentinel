@@ -92,6 +92,45 @@ func coreAccountFrozen(db *gorm.DB, accountID string) bool {
 	return err == nil && strings.EqualFold(status, StatusFrozen)
 }
 
+// coreListMatch returns the list type ("block", "watch", "allow") of the first
+// active entry in the core's list table matching any of the given account,
+// device or IP values. Empty when nothing matches or the table is absent.
+func coreListMatch(db *gorm.DB, accounts, devices, ips []string) (string, string) {
+	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
+	type hit struct {
+		ListType string
+		Value    string
+	}
+	var hits []hit
+	now := time.Now().UTC().Format(time.RFC3339)
+	err := quiet.Raw(`SELECT list_type, value FROM listentry
+		WHERE is_active = ? AND (expires_at IS NULL OR expires_at > ?)
+		AND ((entity_type = 'account' AND value IN ?) OR (entity_type = 'device' AND value IN ?) OR (entity_type = 'ip' AND value IN ?))`,
+		true, now, nonEmpty(accounts, strings.ToUpper), nonEmpty(devices, strings.ToUpper), nonEmpty(ips, strings.ToLower)).
+		Scan(&hits).Error
+	if err != nil {
+		return "", ""
+	}
+	// Block wins over watch.
+	best, value := "", ""
+	for _, h := range hits {
+		if h.ListType == "block" || (h.ListType == "watch" && best == "") {
+			best, value = h.ListType, h.Value
+		}
+	}
+	return best, value
+}
+
+func nonEmpty(values []string, norm func(string) string) []string {
+	out := []string{"\x00"} // never-matching sentinel keeps IN () valid
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, norm(v))
+		}
+	}
+	return out
+}
+
 // pingDB reports database liveness for the readiness probe.
 func pingDB(ctx context.Context) error {
 	sqlDB, err := DB.DB()

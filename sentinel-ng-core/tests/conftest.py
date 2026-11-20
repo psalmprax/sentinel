@@ -62,5 +62,8 @@ def setup_database():
 
     SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)
+    from app.lists import list_service
+
     rules_provider.invalidate()
+    list_service.invalidate()
     yield

@@ -4,6 +4,50 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.3.0] - 2026-11-21
+
+Closes every open gap from the 2.2 backlog and adds the capabilities identified in `docs/COMPETITIVE_ANALYSIS.md` (Featurespace, Feedzai, NICE Actimize, BioCatch, Sardine, Unit21/Flagright, SEON).
+
+### Added: decisioning
+- **Reason codes** on every score (`reason_codes`: code, points, description), stored and replayable. New `app/decisioning.py` pipeline: hard stops, base rules, velocity, behavioural profile, fan-in, screening, lists, ML blend, decision, shadow.
+- **Behavioural profile** signals: `AMOUNT_SPIKE_VS_PROFILE`, `FIRST_TIME_BENEFICIARY`, `NEW_CHANNEL_FOR_CUSTOMER`.
+- **Mule collection detection**: `MULE_FAN_IN_PATTERN`, which counts only new sender relationships so merchants with repeat customers aren't flagged.
+- **Lists** (block, watch, allow) for accounts, devices, IPs, phones, BVNs and terminals, with expiry and CSV import. Enforced by both the core and the Go edge.
+- **ML blend** behind `ml_enabled` and `ml_blend_weight`; the probability is stored per decision.
+- The KYC/AML watchlist screening rule is now honoured on every score.
+
+### Added: rule lab and governance
+- **Backtesting** (`POST /v1/admin/rules/simulate`) against up to 90 days of history and analyst outcomes.
+- **Shadow mode** (`GET/PUT /v1/admin/rules/shadow`, `POST /v1/admin/rules/shadow/promote`) with an agreement matrix and one-click publish.
+- **Rule performance** (`GET /v1/admin/rules/performance`): precision per signal with recommendations.
+- **Model health** (`GET /v1/admin/model-health`): PSI drift, alert-rate trend and model metadata.
+
+### Added: operations
+- Investigations open automatically at `auto_alert_score` with a **30-minute SLA** (the CBN response rule). Includes assign, claim and release, filters for mine and unassigned, **bulk dismiss**, and an SLA-breach KPI.
+- **Entity 360** (`GET /v1/admin/entities/{id}`) with a two-hop counterparty graph.
+- **Case evidence attachments** with type and size limits, SHA-256 and audit.
+- Console: new **Entity profile**, **Lists**, **Model health** and **Disputes** views; **Rules & lab**; reason-code panels; SLA badges; bulk actions; integrity check in **Audit log**; navigation that follows the user's permissions.
+
+### Added: security and platform
+- **Enforced least privilege**: a central scope policy (`read`, `write`, `score`, `admin`).
+- **OIDC single sign-on** with PKCE in the console, JWKS or pinned-key verification, role-to-scope mapping, and `/v1/auth/config` and `/v1/auth/whoami`. SSO identities can't be overridden in the audit trail.
+- **Hash-chained audit log** with `GET /v1/admin/audit/verify`.
+- Tenant onboarding fixed: platform-admin only, the bank key is returned once, and banks can be approved or suspended.
+- **Alembic** migrations with a baseline (`SENTINEL_SCHEMA_MANAGEMENT=alembic` for production).
+- **OpenTelemetry** request spans when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
+### Fixed
+- USSD session velocity was a random number, so about half of all USSD traffic was flagged. It is now a real 2-minute sliding window.
+- `/v1/score` returned 500 whenever an auto-alert or auto-freeze committed after the assessment (expired ORM state).
+- `PUT /v1/admin/rules/{key}` shadowed the new `/rules/shadow` route; router precedence is now fixed.
+- Claims were unordered when filtered by status, and resolutions recorded "AUTO" instead of the analyst.
+- The background worker created duplicate investigations; it now enriches the existing queue item.
+
+### Tests
+- 25 new tests (`tests/test_platform_v23.py`), 168 in total. The Go edge risk tests now cover list enforcement.
+
+---
+
 ## [2.2.0] - 2026-11-20
 
 Hardening release plus a rebuilt analyst console. Story IDs refer to `docs/USER_STORIES.md`.

@@ -49,6 +49,15 @@ services:
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8010}
       TRUSTED_PROXY_HOPS: "1"
       FORWARDED_ALLOW_IPS: "*"
+      ATTACHMENT_DIR: /data/attachments
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_AUTHORIZE_URL: ${OIDC_AUTHORIZE_URL:-}
+      OIDC_TOKEN_URL: ${OIDC_TOKEN_URL:-}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+    volumes:
+      - attachments:/data/attachments
     depends_on:
       postgres: { condition: service_healthy }
       nats: { condition: service_healthy }
@@ -146,6 +155,7 @@ services:
 volumes:
   pgdata:
   redisdata:
+  attachments:
 
 networks:
   sentinel-mesh:

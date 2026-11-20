@@ -50,9 +50,61 @@ async function createCase(ctx, onCreated, prefill = {}) {
   }
 }
 
+function formatBytes(n) {
+  if (!n && n !== 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
 async function caseDrawer(caseId, ctx, onChange) {
   const body = h('div', {}, skeletonRows(6));
   const drawer = openDrawer({ title: 'Case', subtitle: caseId, body });
+
+  function attachmentsSection(c) {
+    const list = (c.attachments || []).map((a) => {
+      const dl = h('button', { class: 'btn sm ghost', type: 'button' }, icon('download'), 'Download');
+      dl.addEventListener('click', () => busy(dl, async () => {
+        try {
+          const res = await api(`/v1/cases/${encodeURIComponent(caseId)}/attachments/${a.id}`, { raw: true });
+          const url = URL.createObjectURL(await res.blob());
+          const link = h('a', { href: url, download: a.filename });
+          document.body.append(link);
+          link.click();
+          link.remove();
+          URL.revokeObjectURL(url);
+        } catch (err) { toast(err.message, { error: true }); }
+      }));
+      return h('li', {}, h('span', {}, h('strong', {}, a.filename),
+        h('span', { style: { display: 'block', color: 'var(--muted)', fontSize: '12.5px' } },
+          `${formatBytes(a.size_bytes)}, ${a.uploaded_by}, ${relativeTime(a.created_at)}`)), dl);
+    });
+    const input = h('input', { type: 'file', hidden: true,
+      accept: '.pdf,.png,.jpg,.jpeg,.csv,.txt,.eml,.msg,.mp3,.wav,.m4a,.xlsx,.docx,.json' });
+    const zone = h('div', { class: 'dropzone', role: 'button', tabindex: 0 }, 'Drop evidence here or choose a file (max 10 MB)');
+    const upload = async (file) => {
+      if (!file) return;
+      const form = new FormData();
+      form.append('file', file);
+      zone.textContent = `Uploading ${file.name}…`;
+      try {
+        await api(`/v1/cases/${encodeURIComponent(caseId)}/attachments`, { method: 'POST', body: form, query: { uploaded_by: ctx.analyst } });
+        toast(`${file.name} attached`);
+        load();
+      } catch (err) {
+        toast(err.message, { error: true });
+        zone.textContent = 'Drop evidence here or choose a file (max 10 MB)';
+      }
+    };
+    input.addEventListener('change', () => upload(input.files[0]));
+    zone.addEventListener('click', () => input.click());
+    zone.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+    zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); upload(e.dataTransfer.files[0]); });
+    return h('div', { class: 'section' }, h('h3', {}, `Evidence (${list.length})`),
+      list.length ? h('ul', { class: 'files' }, list) : null, zone, input);
+  }
 
   async function load() {
     let c;
@@ -128,6 +180,7 @@ async function caseDrawer(caseId, ctx, onChange) {
       resolved
         ? h('div', { class: 'section' }, h('h3', {}, 'Resolution'), h('p', { class: 'narrative' }, c.resolution || '—'))
         : h('div', { class: 'section decision' }, h('h3', {}, 'Resolve'), resolution, h('div', {}, resolveBtn)),
+      attachmentsSection(c),
       h('div', { class: 'section' }, h('h3', {}, `Notes (${c.comments.length})`),
         c.comments.length ? h('ul', { class: 'comments' }, c.comments.map((m) =>
           h('li', {}, h('p', { class: 'by' }, `${m.author}, ${relativeTime(m.created_at)}`), h('p', {}, m.content))))

@@ -1,9 +1,9 @@
 import { api } from '../../shared/api.js';
-import { clear, emptyState, errorState, h, humanize, icon, relativeTime, skeletonRows } from '../ui.js';
+import { busy, clear, emptyState, errorState, h, humanize, icon, relativeTime, skeletonRows, toast } from '../ui.js';
 
 const ACTIONS = [
-  'case_resolve', 'rule_update', 'freeze_account', 'unfreeze_account', 'export',
-  'api_key_create', 'api_key_revoke', 'api_key_rotate',
+  'case_resolve', 'update', 'rule_update', 'freeze_account', 'unfreeze_account', 'export', 'create', 'delete',
+  'api_key_create', 'api_key_revoke', 'api_key_rotate', 'tenant_create',
 ];
 
 function details(raw) {
@@ -18,13 +18,26 @@ function details(raw) {
 
 export async function render(view, ctx) {
   let action = ctx.params.get('action') || '';
-  ctx.setHeader('Audit log', 'Who changed what, and when. Personal data is masked before it is stored.', [
+  const verify = h('button', { class: 'btn' }, icon('check'), 'Verify integrity');
+  const integrity = h('div', {});
+  verify.addEventListener('click', () => busy(verify, async () => {
+    try {
+      const r = await api('/v1/admin/audit/verify');
+      clear(integrity, h('p', { class: r.valid ? 'status dismissed' : 'callout', role: 'status',
+        style: { display: 'block', padding: '10px 12px', marginBottom: '14px' } },
+      r.valid ? `Intact. ${r.checked} entries verified; each one is hash-linked to the one before it.`
+        : `Tampering detected at entry ${r.broken_at_id}: ${r.reason}. Escalate to your security team.`));
+      if (!r.valid) toast('Audit log integrity check failed', { error: true });
+    } catch (err) { toast(err.message, { error: true }); }
+  }));
+  ctx.setHeader('Audit log', 'Who changed what, and when. Entries are hash-chained, and personal data is masked.', [
+    verify,
     h('button', { class: 'btn', onclick: () => load() }, icon('refresh'), 'Refresh'),
   ]);
   const actionSel = h('select', { class: 'select', style: { width: 'auto' }, 'aria-label': 'Filter by action' },
     h('option', { value: '' }, 'All actions'), ACTIONS.map((a) => h('option', { value: a, selected: a === action }, humanize(a))));
   const pane = h('section', { class: 'pane' });
-  clear(view, h('div', { class: 'toolbar' }, actionSel), pane);
+  clear(view, integrity, h('div', { class: 'toolbar' }, actionSel), pane);
   actionSel.addEventListener('change', () => { action = actionSel.value; ctx.replaceParams({ action }); load(); });
 
   async function load() {

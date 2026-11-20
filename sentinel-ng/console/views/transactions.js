@@ -1,8 +1,8 @@
 import { api } from '../../shared/api.js';
 import { state } from '../state.js';
 import {
-  ACTION_LABEL, busy, clear, confirmDialog, debounce, emptyState, errorState, fmt, h, humanize, icon, money,
-  openDrawer, relativeTime, riskBadge, riskRail, skeletonRows, toast,
+  ACTION_LABEL, busy, clear, confirmDialog, debounce, emptyState, entityLink, errorState, fmt, h, humanize, icon, money,
+  openDrawer, reasonList, relativeTime, riskBadge, riskRail, skeletonRows, toast,
 } from '../ui.js';
 
 const PAGE = 25;
@@ -42,18 +42,46 @@ export function transactionPanel(t) {
     }
   }));
 
+  const blockBtn = h('button', { class: 'btn sm', type: 'button' }, `Block ${t.receiver_id}`);
+  blockBtn.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: `Add ${t.receiver_id} to the block list?`,
+      description: 'Every new payment to or from this account will be stopped at the edge and in the core. You can remove it under Lists.',
+      confirmLabel: 'Block account',
+      danger: true,
+    });
+    if (!ok) return;
+    await busy(blockBtn, async () => {
+      try {
+        await api('/v1/admin/lists/', {
+          method: 'POST',
+          body: { list_type: 'block', entity_type: 'account', value: t.receiver_id, reason: `Blocked after reviewing ${t.transaction_id}` },
+        });
+        toast(`${t.receiver_id} blocked`);
+      } catch (err) {
+        toast(err.message, { error: true });
+      }
+    });
+  });
+
   const facts = [
     ['Amount', money(t.amount, t.currency)], ['Channel', t.channel || '—'], ['Location', t.location || '—'],
-    ['Sender', t.sender_id], ['Receiver', t.receiver_id], ['Decision', ACTION_LABEL[t.recommended_action] || t.recommended_action],
+    ['Sender', entityLink(t.sender_id)], ['Receiver', entityLink(t.receiver_id)],
+    ['Decision', ACTION_LABEL[t.recommended_action] || t.recommended_action],
   ];
+  const canWrite = state.can('write');
   return h('div', {},
     h('div', { class: 'section' }, riskRail(t.risk_score, state.thresholds)),
     h('dl', { class: 'facts', style: { margin: 0 } }, facts.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
-    h('div', { class: 'section' }, h('h3', {}, 'Rules that fired'),
-      (t.flags || []).length ? h('div', {}, t.flags.map((f) => h('span', { class: 'chip' }, humanize(f))))
-        : h('p', { style: { color: 'var(--muted)' } }, 'No rules fired. The transaction matched the baseline.')),
+    h('div', { class: 'section' }, h('h3', {}, 'Why this score'),
+      t.reason_codes?.length ? reasonList(t.reason_codes)
+        : (t.flags || []).length ? h('div', {}, t.flags.map((f) => h('span', { class: 'chip' }, humanize(f))))
+          : h('p', { style: { color: 'var(--muted)' } }, 'No signals fired. The transaction matched the baseline.'),
+      t.ml_score !== null && t.ml_score !== undefined
+        ? h('p', { style: { color: 'var(--muted)', fontSize: 'var(--step--1)', marginTop: '10px' } },
+          `Model fraud probability ${(t.ml_score * 100).toFixed(1)}%`) : null),
     h('div', { class: 'section' }, h('h3', {}, 'Engine analysis'), h('p', { class: 'narrative' }, t.analysis || '—')),
-    h('div', { class: 'section', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, investigateBtn, freezeBtn));
+    canWrite ? h('div', { class: 'section', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, investigateBtn, blockBtn, freezeBtn) : null);
 }
 
 export async function render(view, ctx) {

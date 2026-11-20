@@ -6,7 +6,7 @@ import logging
 from typing import Optional, List, Tuple
 from datetime import datetime
 from sqlmodel import SQLModel, Field
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlmodel import Session, select
 from .database import get_session
 from .security import verify_api_key
@@ -107,12 +107,12 @@ async def submit_claim(
 
 
 @router.get("/")
-async def list_claims(status: Optional[str] = None, session: Session = Depends(get_session)):
-    """Lists all fraud claims, optionally filtered by status."""
+async def list_claims(status: Optional[str] = None, limit: int = 100, session: Session = Depends(get_session)):
+    """Lists fraud claims newest first, optionally filtered by status."""
+    statement = select(FraudClaim)
     if status:
-        statement = select(FraudClaim).where(FraudClaim.status == status.upper())
-    else:
-        statement = select(FraudClaim).order_by(FraudClaim.id.desc()).limit(50)
+        statement = statement.where(FraudClaim.status == status.upper())
+    statement = statement.order_by(FraudClaim.id.desc()).limit(max(1, min(limit, 500)))
 
     claims = session.exec(statement).all()
     return {"claims": claims}
@@ -132,7 +132,8 @@ async def resolve_claim(
     claim_id: int,
     new_status: str,
     resolution_notes: str,
-    assigned_analyst: str = "AUTO",
+    request: Request,
+    assigned_analyst: Optional[str] = None,
     session: Session = Depends(get_session)
 ):
     """
@@ -146,6 +147,9 @@ async def resolve_claim(
     if new_status.upper() not in valid_statuses:
         raise HTTPException(status_code=400, detail=f"Invalid status. Must be one of: {valid_statuses}")
 
+    from .security import current_actor
+
+    assigned_analyst = current_actor(request, assigned_analyst) or "analyst"
     claim.status = new_status.upper()
     claim.resolution_notes = resolution_notes
     claim.assigned_analyst = assigned_analyst

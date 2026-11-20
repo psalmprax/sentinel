@@ -401,3 +401,60 @@ dialog::backdrop { background: rgba(15, 38, 34, 0.45); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- Explainability ---------- */
+.reasons { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.reasons li { display: grid; grid-template-columns: 48px 1fr; gap: 10px; align-items: start; }
+.reasons .pts { font-weight: 700; color: var(--risk-critical); text-align: right; font-size: var(--step-0); line-height: 1.35; }
+.reasons li.neg .pts { color: var(--risk-low); }
+.reasons strong { display: block; font-size: 14px; }
+.reasons .why { display: block; color: var(--muted); font-size: var(--step--1); }
+.reasons .bar { display: block; height: 4px; margin-top: 6px; background: var(--paper); border-radius: 2px; }
+.reasons .bar i { display: block; height: 100%; border-radius: 2px; background: var(--risk-high); }
+.reasons li.neg .bar i { background: var(--risk-low); }
+
+/* ---------- SLA ---------- */
+.sla { display: inline-block; padding: 2px 8px; border-radius: var(--r-sm); font-size: 12px; font-weight: 650; white-space: nowrap;
+  color: var(--muted); background: var(--paper); border: 1px solid var(--rule); }
+.sla.soon { color: #8a6610; background: var(--risk-medium-tint); border-color: #ead7a3; }
+.sla.breached, .sla.missed { color: #fff; background: var(--risk-critical); border-color: var(--risk-critical); }
+.sla.met { color: var(--risk-low); background: var(--risk-low-tint); border-color: #bcdcca; }
+.entity-link { color: inherit; text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: 3px; }
+.entity-link:hover { text-decoration-color: var(--action); color: var(--action); }
+
+.queue .meta-row { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.queue .assignee { color: var(--muted); font-size: 12.5px; }
+.queue .pick { display: flex; align-items: flex-start; gap: 0; }
+.queue .pick input { margin: 16px 0 0 12px; }
+.bulkbar { display: flex; gap: 8px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--rule); background: var(--action-tint); font-size: var(--step--1); }
+
+/* ---------- Entity graph ---------- */
+.graph { width: 100%; height: auto; display: block; background: radial-gradient(circle at 50% 50%, #fafbf9 0, #fff 70%); }
+.graph line { stroke: var(--rule-strong); }
+.graph line.hot { stroke: var(--risk-high); }
+.graph circle { stroke: #fff; stroke-width: 2; cursor: pointer; }
+.graph text { font-size: 11px; fill: var(--text); pointer-events: none; }
+.graph .center text { font-weight: 700; }
+.graph-legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: var(--step--1); padding: 10px 18px; border-top: 1px solid var(--rule); }
+.graph-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.entity-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr); gap: 20px; align-items: start; }
+
+/* ---------- Rule lab ---------- */
+.lab-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-bottom: 20px; }
+.compare { width: 100%; border-collapse: collapse; font-size: 14px; }
+.compare th, .compare td { padding: 8px 10px; border-bottom: 1px solid var(--rule); text-align: right; }
+.compare th:first-child, .compare td:first-child { text-align: left; color: var(--muted); font-weight: 500; }
+.compare thead th { color: var(--muted); font-size: var(--step--1); font-weight: 600; }
+.delta-up { color: var(--risk-critical); font-weight: 650; }
+.delta-down { color: var(--risk-low); font-weight: 650; }
+.precision { display: inline-block; min-width: 46px; text-align: right; font-weight: 650; }
+.hint-row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+.hint-row .field { min-width: 180px; flex: 1; }
+.dropzone { border: 1.5px dashed var(--rule-strong); border-radius: var(--r-md); padding: 14px; text-align: center; color: var(--muted); cursor: pointer; }
+.dropzone:hover, .dropzone.over { border-color: var(--action); color: var(--action); background: var(--action-tint); }
+.files { list-style: none; padding: 0; margin: 0 0 10px; display: grid; gap: 6px; }
+.files li { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; background: var(--paper); border-radius: var(--r-md); font-size: 14px; }
+
+@media (max-width: 1180px) {
+  .entity-grid, .lab-grid { grid-template-columns: 1fr; }
+}

@@ -42,6 +42,8 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | [OBS](#epic-obs-monitoring-and-live-operations) | See what the engine is doing right now | `app/analytics.py`, `/ws/dashboard`, console **Overview** |
 | [ACCESS](#epic-access-authentication-and-access-control) | Only the right systems and people get in | `app/security.py`, `app/api_key_manager.py`, console **API keys** |
 | [AUDIT](#epic-audit-audit-and-regulatory-reporting) | Prove what happened to a regulator | `app/audit.py`, `app/cbn_reporter.py`, `app/sar_generator.py` |
+| [LIST](#epic-list-block-watch-and-allow-lists) | Act on intelligence in seconds | `app/lists.py`, console **Lists**, Go edge |
+| [ENT](#epic-ent-entity-intelligence) | One view of an account and its network | `app/insights.py`, console **Entity profile** |
 | [CHAN](#epic-chan-channel-specific-detection) | Catch channel-specific fraud (USSD, voice, wires, crypto) | `ussd_adapter.py`, `voice_biometrics.py`, `cross_border_adapter.py`, `crypto_monitor.py` |
 | [ID](#epic-id-identity-and-onboarding) | Keep synthetic and stolen identities out | `identity_scorer.py`, `liveness_service.py`, `nibss_adapter.py` |
 | [FED](#epic-fed-inter-bank-federation) | Share intelligence across banks | `tenant_api.py`, `federation_service.py`, `broker.py` |
@@ -117,6 +119,72 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 *Gap:* the NIBSS adapter returns simulated responses until production credentials are configured.
 
+### SCORE-08 Explain every decision with reason codes (Must, Done)
+
+**As** an analyst, a customer-service agent or a regulator, **I want** to see exactly which signals produced a score and by how much, **so that** decisions are explainable and contestable.
+
+- `/v1/score` returns `reason_codes`: `{code, points, description, related}`, sorted by impact. Positive points add risk; negative points (an allow-list) reduce it. The capped sum equals the score.
+- Reason codes are stored with the assessment and drive the console's *Why this score* panel, backtests and shadow mode.
+
+*Tests:* `TestExplainability::test_reason_codes_add_up_to_score`.
+
+### SCORE-09 Compare with the customer's own behaviour (Must, Done)
+
+**As** a fraud operations lead, **I want** each payment compared with what this customer normally does, **so that** account takeover and coached scam payments stand out even when the amount is unremarkable for the bank.
+
+- With at least 5 prior transactions in 90 days, an amount above both mean + 3σ and twice the mean (and above ₦10,000) raises `AMOUNT_SPIKE_VS_PROFILE` (+20), with the multiple in the description.
+- With at least 3 prior transactions, a receiver never paid before raises `FIRST_TIME_BENEFICIARY` (+10), unless allow-listed. A channel never used before raises `NEW_CHANNEL_FOR_CUSTOMER` (+5).
+- All three can be switched off with `profile_anomaly_enabled`.
+
+*Tests:* `TestExplainability::test_behavioural_profile_spike_and_new_beneficiary`.
+
+### SCORE-10 Detect mule collection accounts (Must, Done)
+
+**As** a receiving bank, **I want** accounts suddenly collecting money from many strangers to be flagged, **so that** APP-scam proceeds are stopped before they are layered out.
+
+- When this payment is a new relationship (and not POS), and the number of distinct *new* senders paying the receiver inside `fan_in_window_hours` reaches `mule_fan_in_threshold`, `MULE_FAN_IN_PATTERN` (+25) is raised.
+- Repeat customers of a shop or biller don't count, which prevents merchant false positives.
+
+*Tests:* `TestExplainability::test_mule_fan_in`, `::test_fan_in_ignores_repeat_customers_of_a_shop`.
+
+### SCORE-11 Measure USSD session velocity (Must, Done)
+
+- `USSD_VELOCITY_STORM` is raised on the sixth USSD session from one MSISDN within two minutes, using a real sliding window. (Previously the count was random, so about half of all USSD traffic was flagged.)
+
+*Tests:* `TestExplainability::test_ussd_velocity_is_measured_not_random`.
+
+---
+
+## Epic LIST: block, watch and allow lists
+
+### LIST-01 Act on intelligence immediately (Must, Done)
+
+**As** an analyst, **I want** to block, watch or trust an account, device, IP, phone, BVN or terminal, **so that** new intelligence (for example the NIBSS Person of Interest portal) takes effect within seconds.
+
+- Block-list hits force the freeze action in the core and at the Go edge. Watch-list hits add 15 points. Allow-listed receivers suppress first-payment and fan-in signals and subtract 15.
+- Entries can expire, values are normalised (`+23480…` becomes `080…`), and every change is audited.
+
+*Tests:* `TestLists::test_block_watch_allow`.
+
+### LIST-02 Bulk import (Should, Done)
+
+- Admins import CSV (`type,value,reason,expires_in_days`) with a source label. Bad lines are reported with line numbers and skipped.
+
+*Tests:* `TestLists::test_import_and_remove`.
+
+---
+
+## Epic ENT: entity intelligence
+
+### ENT-01 Entity 360 with a money network (Must, Done)
+
+**As** an analyst, **I want** one page per account with its status, lists, history, signals and two-hop counterparty network, **so that** I can spot a mule ring in one look instead of running queries.
+
+- `GET /v1/admin/entities/{account}` returns a summary, top signals, recent activity and a graph of up to 60 nodes. Each node carries its highest score, list membership and frozen state.
+- Every account ID in the console links to its profile. From the profile an analyst can freeze or unfreeze the account, add it to a list, and click through the graph to neighbouring accounts.
+
+*Tests:* `TestIntelligence::test_entity_360`.
+
 ---
 
 ## Epic RULES: analyst-tunable risk rules
@@ -163,11 +231,34 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 - Given any score shown in the console, then the risk rail marks it on a 0–100 track with ticks at the current thresholds loaded from the Rules API.
 
-### RULES-06 Rule simulation before publishing (Should, Backlog)
+### RULES-06 Backtest a change before publishing it (Must, Done)
 
-**As** a fraud operations lead, **I want** to replay the last 7 days against proposed thresholds, **so that** I know the alert volume a change will create before I save it.
+**As** a fraud operations lead, **I want** to replay recent history against proposed thresholds, **so that** I know the alert volume, fraud caught and false positives a change will produce before I save it.
 
-- Given a proposed rule set, when I run a simulation, then I see the projected alerts per band and the change from the current set.
+- Given a proposed value and a window of 7, 30 or 90 days, when I run **Backtest a change**, then I see today's and the proposed alerts, alert rate, confirmed fraud caught, known false positives, precision and the mix by level, plus up to 25 transactions whose level would change.
+- Outcomes come from analyst decisions: reversed counts as fraud, dismissed as legitimate.
+- Invalid or out-of-order thresholds return `422` without running.
+- Limitation, stated in the response: amount bands and thresholds are recomputed exactly; other signals keep their recorded contribution; the ML adjustment is excluded.
+
+*Tests:* `test_platform_v23.py::TestRuleLab::test_simulation`.
+
+### RULES-07 Shadow mode with one-click promotion (Must, Done)
+
+**As** a fraud operations lead, **I want** to run candidate rules silently on live traffic and publish them when I'm confident, **so that** changes never surprise customers or analysts.
+
+- Starting shadow mode stores the candidate overrides; every new transaction records the shadow score and level next to the live one. Customers and queues see only the live decision.
+- **Shadow mode is running** shows the overrides, the number evaluated, the agreement rate, live against shadow alert counts, and a live-by-shadow level matrix.
+- **Publish to live** (admin) applies the overrides and stops shadow mode; **Stop** (write) discards them. Both are audited. Publishing with nothing running returns `409`.
+
+*Tests:* `TestRuleLab::test_shadow_mode_lifecycle`.
+
+### RULES-08 See how each signal performs (Should, Done)
+
+**As** a fraud operations lead, **I want** each signal's hit count and precision against analyst outcomes, **so that** I can retire noisy rules and trust strong ones.
+
+- `GET /v1/admin/rules/performance` lists hits, average points, confirmed fraud, false positives and precision per signal. With at least 5 labelled outcomes, precision under 20% is marked *Review* and 70% or more is marked *Strong signal*.
+
+*Tests:* `TestRuleLab::test_rule_performance`.
 
 ---
 
@@ -231,9 +322,29 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 - Given a risk event above 50 on the bus, then the worker runs the council and falls back to the single investigator on error, persisting the report only when the transaction exists in the core ledger.
 
-### INV-08 Assign and claim cases (Should, Backlog)
+### INV-08 Assign and claim cases (Should, Done)
 
 **As** a fraud operations lead, **I want** to assign queue items to analysts and see who is working what, **so that** two analysts never work the same case.
+
+- **Assign to me** claims a case; **Release** returns it to the team; an analyst name can be given to assign someone else. Resolved cases cannot be reassigned (`409`). Every change is audited.
+- The queue filters by *Everyone*, *Assigned to me* or *Unassigned*.
+
+*Tests:* `TestInvestigationWorkflow::test_auto_alert_with_sla_and_assignment`.
+
+### INV-09 Respond within the CBN 30-minute window (Must, Done)
+
+**As** a fraud operations lead, **I want** every alert to carry a response deadline, **so that** we meet the CBN's 30-minute fraud response expectation and can prove it.
+
+- A transaction scoring at or above `auto_alert_score` (default 50) opens an investigation immediately, without depending on the message bus, with `sla_due_at = now + investigation_sla_minutes` (default 30).
+- The queue sorts by deadline and shows *N min left*, *Due now* or *SLA breached*. Resolved cases show *Within SLA* or *SLA missed*.
+- The overview's *Awaiting decision* figure reports how many are past the SLA.
+- Asking for an AI narrative on a transaction that already has a queue item updates it instead of creating a duplicate.
+
+*Tests:* `TestInvestigationWorkflow::test_breached_sla`, `::test_bulk_resolve_and_no_duplicate_on_investigate`.
+
+### INV-10 Bulk-dismiss false positives (Should, Done)
+
+- In *Awaiting decision*, analysts with write access can tick several cases and dismiss them in one confirmed action. Each case is resolved, audited and fed back to the model individually; already-resolved or unknown IDs are reported and skipped.
 
 ---
 
@@ -263,9 +374,15 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 - `GET /v1/cases/stats/summary` returns totals. (This route was previously shadowed by `/{case_id}` and always failed.)
 
-### CASE-04 Attach evidence files (Could, Backlog)
+### CASE-04 Attach evidence files (Should, Done)
 
-**As** an analyst, **I want** to attach screenshots, statements and call recordings to a case, **so that** the evidence lives with the investigation. (The `CaseAttachment` table exists; upload and storage are not built.)
+**As** an analyst, **I want** to attach screenshots, statements and call recordings to a case, **so that** the evidence lives with the investigation.
+
+- Drag a file onto the case or choose one. Allowed types are documents, images, email, audio and spreadsheets. The limit is 10 MB (`MAX_ATTACHMENT_MB`).
+- Unsupported types return `415`, oversized files `413`, unknown cases `404`. File names are sanitised, so path traversal is impossible.
+- A SHA-256 hash is stored and the upload is audited. Downloads are always served as attachments.
+
+*Tests:* `TestAttachments::test_upload_download_and_limits`.
 
 ---
 
@@ -370,9 +487,15 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 - Rotating issues a new key with the same settings and revokes the old one immediately. (Previously the old key kept working.) Revoking takes effect on the next request. Both are audited.
 
-### ACCESS-04 Enforce permissions per endpoint (Should, Backlog)
+### ACCESS-04 Enforce permissions per endpoint (Must, Done)
 
-**As** a compliance officer, **I want** a key with only `score` permission to be refused on admin endpoints, **so that** least privilege is enforced. Scopes are stored and returned today but not yet enforced per route.
+**As** a compliance officer, **I want** each credential limited to what it needs, **so that** least privilege is enforced.
+
+- One central policy (`security.required_scope`) maps each request to a scope: `score` for scoring and channel endpoints; `read` for GET; `write` for changes; `admin` for keys, rule reset, shadow promotion, list import, ML and chaos.
+- `admin` implies `write`, which implies `read`; `score` stands alone. Refusals return `403` naming the missing permission.
+- The console hides what you can't use. Read-only analysts can review cases but not decide them, and API keys appear only for admins.
+
+*Tests:* `TestScopes::test_scope_enforcement`.
 
 ### ACCESS-05 Constant-time key checks and brute-force shielding (Must, Done)
 
@@ -385,9 +508,17 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 *Tests:* `TestIpAllowlistHardening`.
 
-### ACCESS-07 SSO for analysts (Should, Backlog)
+### ACCESS-07 Single sign-on for analysts (Must, Done)
 
-**As** a security officer, **I want** analysts to sign in with the bank's identity provider (OIDC or SAML) and MFA, **so that** leavers lose access automatically. An `oauth2.py` provider exists but is not wired to the console.
+**As** a security officer, **I want** analysts to sign in with the bank's identity provider, **so that** MFA and leaver processes apply automatically.
+
+- With `OIDC_ISSUER` set, the console offers **Sign in with …** using Authorization Code with PKCE (no secret in the browser).
+- The API verifies RS or ES-signed JWTs (JWKS or a pinned key), checking issuer, audience and expiry.
+- IdP roles map to scopes: `sentinel-admin`, `sentinel-analyst`, `sentinel-viewer`, `sentinel-integration`. The map can be overridden with `OIDC_ROLE_SCOPES`.
+- Tokens without a SentinelNG role are refused.
+- For SSO users, the audit trail records the IdP identity and ignores any client-supplied analyst name.
+
+*Tests:* `TestSSO`.
 
 ---
 
@@ -409,9 +540,14 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 - `POST /v1/admin/investigation/{id}/sar` produces SAR XML for filing.
 
-### AUDIT-04 Tamper evidence (Could, Backlog)
+### AUDIT-04 Tamper evidence (Should, Done)
 
 **As** a compliance officer, **I want** each audit entry hash-chained to the previous one, **so that** deletion or editing is detectable.
+
+- Each entry stores `prev_hash` and `entry_hash` (SHA-256 over its canonical content).
+- **Verify integrity** in the console (`GET /v1/admin/audit/verify`) recomputes the chain and reports the first edited, deleted or reordered entry.
+
+*Tests:* `TestAuditChain`.
 
 ---
 
@@ -437,7 +573,7 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | ID-02 | As a mobile team, I want a hardware-backed liveness challenge and verification, so that photos and replays can't pass KYC. `/v1/identity/liveness/*`. | Should | Done |
 | ID-03 | As a KYC team, I want onboarding video checked for deepfake signals, so that synthetic faces are rejected. `POST /v1/identity/video/analyze`. | Could | Done (simulated) |
 | ID-04 | As a KYC team, I want BVN verification and NIP name inquiry through NIBSS, so that identities and beneficiaries are confirmed. `/v1/nibss/*`. | Must | Done (simulated) |
-| ID-05 | As a compliance officer, I want parties screened against PEP and sanctions lists, so that we meet AML obligations. `kyc_screening.py`; switchable with the `kyc_watchlist_enabled` rule. | Must | Partial: screening exists but the rule flag is not yet consulted by the scorer |
+| ID-05 | As a compliance officer, I want parties screened against PEP and sanctions lists, so that we meet AML obligations. `kyc_screening.py`, consulted on every score and switched by the `kyc_watchlist_enabled` rule. | Must | Done (lists simulated) |
 
 ---
 
@@ -448,7 +584,7 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | FED-01 | As a federation partner, I want to query whether an account is a known mule across member banks without seeing the other banks' customer data, so that I can stop payments to it. `GET /v1/mesh-query/{receiver_id}`, `GET /v1/tenant/query/{account_id}`. | Must | Done (simulated peers) |
 | FED-02 | As a federation partner, I want to share an alert with one bank or broadcast it to all, so that a fraud wave is contained across the system. `POST /v1/tenant/alerts/share` over NATS subjects `federation.alerts.*`. | Should | Done |
 | FED-03 | As a federation partner, I want to refer a case to another bank and track referrals, so that cross-bank recoveries are coordinated. `/v1/tenant/cases/*`. | Should | Done |
-| FED-04 | As a platform engineer, I want each bank isolated by its own key and bank code, so that tenants never see each other's data. `tenant_service.py`. | Must | Partial: bootstrapping the first bank needs an existing bank key; a super-admin path is missing |
+| FED-04 | As a platform engineer, I want to onboard, approve and suspend banks with platform-admin credentials, each with its own key, so that tenants are isolated. `POST /v1/tenant/banks` returns the bank key once (previously it was generated and thrown away); `PATCH /v1/tenant/banks/{code}/status`. | Must | Done |
 | FED-05 | As a data scientist, I want models trained jointly without pooling raw data (MPC or federated learning), so that every bank benefits. `mpc_federation.py`. | Could | Partial |
 
 ---
@@ -461,7 +597,8 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | ML-02 | As a data scientist, I want an ensemble (XGBoost, random forest, neural network) and an LSTM sequence detector, so that temporal patterns such as dormancy breaks are caught. `/v1/admin/ml/ensemble/*`, `/v1/admin/ml/lstm/score`. | Should | Done |
 | ML-03 | As a data scientist, I want canary A/B tests with automatic rollback, so that a worse model never reaches all traffic. `/v1/admin/ab/*`. | Should | Done |
 | ML-04 | As a data scientist, I want analyst decisions to retrain the model in near real time, so that it adapts to new fraud. See INV-06. `/v1/admin/ml/retrain*`. | Should | Done |
-| ML-05 | As a fraud operations lead, I want the ML score blended into `/v1/score` behind a rule toggle, so that model output drives decisions once validated. | Should | Backlog: ML scoring is available on admin endpoints, but `/v1/score` is rule-based |
+| ML-05 | As a fraud operations lead, I want the ML score blended into `/v1/score` behind a rule toggle, so that model output drives decisions once validated. `ml_enabled` and `ml_blend_weight`; probability stored per decision; shown as an `ML_MODEL_SIGNAL` reason. | Should | Done |
+| ML-06 | As a data scientist, I want score drift (PSI) and the alert-rate trend tracked, so that I know when behaviour or data has shifted. **Model health** view, `GET /v1/admin/model-health`. | Should | Done |
 
 ---
 
@@ -472,7 +609,7 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | CLAIM-01 | As a customer-service agent, I want to log a customer's fraud dispute with type and amount, so that it is investigated within SLA. `POST /v1/claims/`. | Must | Done |
 | CLAIM-02 | As an analyst, I want friendly-fraud propensity calculated for each claim, so that first-party fraud is spotted. `claims.py::check_friendly_fraud_propensity`. | Should | Done |
 | CLAIM-03 | As a card-disputes team, I want the Mastercard, Visa and Verve chargeback lifecycle with representment, so that disputes are recovered. `/v1/admin/chargebacks`. | Should | Done |
-| CLAIM-04 | As an analyst, I want claims in the console next to investigations, so that I don't switch tools. | Could | Backlog |
+| CLAIM-04 | As an analyst, I want disputes in the console next to investigations, so that I don't switch tools. **Disputes** view: log, filter, review and decide; friendly-fraud flagging shown on submission. | Should | Done |
 
 ---
 
@@ -505,13 +642,14 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 - The edge drains in-flight requests for up to 15 seconds and flushes NATS on `SIGTERM`. The core cancels background tasks and closes NATS on shutdown.
 
-### OPS-06 Schema migrations (Must, Partial)
+### OPS-06 Schema migrations (Must, Done)
 
-- Additive columns and indexes (including `riskassessment.created_at` and the sender and receiver indexes used for velocity and search) are applied idempotently at start-up. *Gap:* move to Alembic for versioned, reversible migrations.
+- Alembic is configured against the full model metadata, with a baseline revision (`0001_baseline`). `alembic check` shows no drift.
+- In production, set `SENTINEL_SCHEMA_MANAGEMENT=alembic` and run `alembic upgrade head` as a deploy step. In development the additive start-up migrations still run.
 
-### OPS-07 Distributed tracing (Could, Partial)
+### OPS-07 Distributed tracing (Could, Done)
 
-- `telemetry.py` initialises OpenTelemetry when the exporter packages are present, but it is not yet wired into the app start-up.
+- Setting `OTEL_EXPORTER_OTLP_ENDPOINT` initialises OpenTelemetry at start-up and creates one span per `/v1` and `/ws` request, recording method, path and status.
 
 ---
 
@@ -535,6 +673,7 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | Release | Theme | Stories |
 |---|---|---|
 | **2.2 (this change set)** | Hardening and analyst console | SCORE-02/03/04, RULES-01–05, INV-01–05, CASE-01–03, ACCT-01–04, OBS-01–06, ACCESS-01–03/05/06, AUDIT-01/02, OPS-01–05 |
-| **2.3** | Least privilege and identity | ACCESS-04, ACCESS-07, INV-08, FED-04, ID-05 |
-| **2.4** | Smarter decisions | ML-05, RULES-06, CLAIM-04, CASE-04 |
-| **2.5** | Production integrations | Replace simulated NIBSS, core-banking, biometric and SMS providers; AUDIT-04; OPS-06 (Alembic); OPS-07 |
+| **2.3 (this change set)** | Competitive parity and explainability (see `COMPETITIVE_ANALYSIS.md`) | SCORE-08–11, LIST-01/02, ENT-01, RULES-06–08, INV-08–10, CASE-04, CLAIM-04, ACCESS-04/07, AUDIT-04, ID-05, FED-04, ML-05/06, OPS-06/07 |
+| **2.4** | Scam interception in-session | Session and device SDK (remote-access tools, active call, paste-into-amount), customer scam warnings driven by reason codes |
+| **2.5** | Production integrations | Live NIBSS POI/NIP/BVN, core-banking reversal, SMS and biometric providers; per-customer adaptive models trained on dispositions |
+| **2.6** | Scale and assurance | JetStream ingestion, 5,000 TPS load evidence, external penetration test, PCI DSS / ISO 27001 readiness |

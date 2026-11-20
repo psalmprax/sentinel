@@ -70,7 +70,18 @@ async def process_risk_alert(msg):
             if session.get(Transaction, txn_id) is None:
                 logger.info("Transaction %s not in core ledger; investigation not persisted", txn_id)
             else:
-                session.add(report)
+                from sqlmodel import select
+
+                existing = session.exec(
+                    select(InvestigationReport).where(InvestigationReport.transaction_id == txn_id)
+                ).first()
+                if existing:
+                    # Enrich the queue item the API opened; keep its workflow state and SLA.
+                    existing.narrative = narrative
+                    existing.liability_assignment = assignment
+                    session.add(existing)
+                else:
+                    session.add(report)
                 session.commit()
                 logger.info("Background investigation completed for %s", txn_id)
 
