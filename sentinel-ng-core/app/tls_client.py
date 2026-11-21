@@ -50,6 +50,7 @@ def mtls_client_kwargs(prefix: str) -> dict:
                 p.read_bytes()
             except PermissionError as exc:
                 raise TLSConfigurationError(f"{prefix} mTLS {label} unreadable: {path}") from exc
+        _check_pair(prefix, cert_path, key_path)
         kwargs["cert"] = (cert_path, key_path)
 
     if ca_path:
@@ -58,6 +59,47 @@ def mtls_client_kwargs(prefix: str) -> dict:
         kwargs["verify"] = ca_path
 
     return kwargs
+
+
+EXPIRY_WARNING_DAYS = int(os.getenv("MTLS_EXPIRY_WARNING_DAYS", "30"))
+_checked: dict = {}
+
+
+def _check_pair(prefix: str, cert_path: str, key_path: str) -> None:
+    """The key must belong to the certificate, and the certificate must be in date.
+
+    Checked once per (files, modification time): a mismatched or expired pair otherwise only
+    shows up as a handshake failure at the provider, in the middle of a fraud action.
+    """
+    import logging
+    import ssl
+    from datetime import datetime, timezone
+
+    stamp = (cert_path, key_path, os.path.getmtime(cert_path), os.path.getmtime(key_path))
+    if _checked.get(prefix) == stamp:
+        return
+    try:
+        ssl.create_default_context().load_cert_chain(cert_path, key_path)
+    except (ssl.SSLError, ValueError) as exc:
+        raise TLSConfigurationError(f"{prefix} mTLS private key does not match the certificate (or is encrypted): {exc}") from exc
+    try:
+        from cryptography import x509
+
+        cert = x509.load_pem_x509_certificate(Path(cert_path).read_bytes())
+        not_after = getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after.replace(tzinfo=timezone.utc)
+    except Exception:  # cryptography missing or a non-PEM bundle: the handshake check above still ran
+        not_after = None
+    if not_after is not None:
+        days = (not_after - datetime.now(timezone.utc)).days
+        if days < 0:
+            raise TLSConfigurationError(f"{prefix} mTLS certificate expired on {not_after.date()}")
+        if days <= EXPIRY_WARNING_DAYS:
+            logging.getLogger("sentinel.tls").warning("%s mTLS certificate expires in %d days (%s)", prefix, days,
+                                                      not_after.date())
+    if os.name == "posix" and os.stat(key_path).st_mode & 0o077:
+        logging.getLogger("sentinel.tls").warning("%s mTLS private key %s is readable by group/others", prefix,
+                                                  key_path)
+    _checked[prefix] = stamp
 
 
 def validate_mtls_at_startup(prefix: str) -> None:

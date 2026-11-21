@@ -2,7 +2,7 @@
 
 Revision ID: 0004_v26
 Revises: 0003_v25
-Create Date: 2026-11-21 09:54:00.414174
+Create Date: 2026-11-21 10:44:43.923633
 """
 from typing import Sequence, Union
 
@@ -179,6 +179,9 @@ def upgrade() -> None:
     with op.batch_alter_table('modelversion', schema=None) as batch_op:
         batch_op.add_column(sa.Column('artifact', sa.LargeBinary(), nullable=True))
 
+    with op.batch_alter_table('oauth_access_token', schema=None) as batch_op:
+        batch_op.add_column(sa.Column('refresh_expires_at', sqlmodel.sql.sqltypes.AutoString(), nullable=True))
+
     with op.batch_alter_table('transaction', schema=None) as batch_op:
         batch_op.add_column(sa.Column('crypto_asset', sqlmodel.sql.sqltypes.AutoString(length=16), nullable=True))
         batch_op.add_column(sa.Column('vasp_name', sqlmodel.sql.sqltypes.AutoString(length=128), nullable=True))
@@ -205,6 +208,9 @@ def downgrade() -> None:
         batch_op.drop_column('vasp_jurisdiction')
         batch_op.drop_column('vasp_name')
         batch_op.drop_column('crypto_asset')
+
+    with op.batch_alter_table('oauth_access_token', schema=None) as batch_op:
+        batch_op.drop_column('refresh_expires_at')
 
     with op.batch_alter_table('modelversion', schema=None) as batch_op:
         batch_op.drop_column('artifact')

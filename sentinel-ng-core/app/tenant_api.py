@@ -151,8 +151,9 @@ async def list_banks(
 # TENANT-AWARE TRANSACTION SCORING
 # ============================================================================
 
-@router.post("/score", deprecated=True)
+@router.post("/score")
 async def score_transaction_tenant(
+    request: Request,
     response: Response,
     transaction_id: str,
     sender_id: str,
@@ -166,71 +167,57 @@ async def score_transaction_tenant(
     tenant: TenantContext = Depends(get_current_bank)
 ):
     """
-    Legacy per-bank scoring (base rules only). Deprecated: it does not run the decision
-    pipeline (lists, velocity, consortium, screening, session signals, ML, policy) and
-    cannot hold payments. Use POST /v1/score with a tenant-scoped key, which applies the
-    same isolation to every query.
+    Score a transaction for this bank with the live decision pipeline (the same decision,
+    holds, cases and alerts as POST /v1/score), isolated to the bank: every query and stored
+    row is scoped to its tenant (the bank code).
+
+    The bank's own copy (TenantTransaction / TenantRiskAssessment) is still written so
+    existing per-bank reports keep working, and high-risk results are shared with the
+    federation when the bank participates.
     """
-    response.headers["Deprecation"] = "true"
-    response.headers["Link"] = '</v1/score>; rel="successor-version"'
-    # Create tenant-scoped transaction
-    txn = TenantTransaction(
-        bank_id=tenant.bank_id,
-        transaction_id=transaction_id,
-        sender_id=sender_id,
-        receiver_id=receiver_id,
-        amount=amount,
-        currency=currency,
-        channel=channel,
-        location=location,
-        description=description,
-        timestamp=datetime.now(timezone.utc).isoformat()
+    from .main import score_transaction
+    from .models import TransactionIn
+    from .tenancy import reset_current_tenant, set_current_tenant
+
+    payload = TransactionIn(
+        transaction_id=transaction_id, sender_id=sender_id, receiver_id=receiver_id, amount=amount,
+        currency=currency, channel=channel, location=location, description=description,
+        timestamp=datetime.now(timezone.utc).isoformat(),
     )
-    session.add(txn)
-    session.commit()
-    
-    # Score the transaction
-    scorer = Scorer()
-    score, flags = scorer.calculate_risk(txn)
-    level, action = scorer.get_recommendation(score)
-    analysis = scorer.analyze_behavior(txn, score, flags)
-    
-    # Store risk assessment with tenant isolation
-    assessment = TenantRiskAssessment(
-        bank_id=tenant.bank_id,
-        transaction_id=transaction_id,
-        risk_score=score,
-        risk_level=level.value,
-        recommended_action=action.value,
-        flags=",".join(flags),
-        analysis=analysis
-    )
-    session.add(assessment)
-    session.commit()
-    
-    # If federated and high risk, share with other banks
-    if tenant.is_federated and score > 50:
-        await federation_service.share_alert(
-            session=session,
-            bank_id=tenant.bank_id,
-            alert_type="HIGH_RISK_TRANSACTION",
-            severity="HIGH" if score < 80 else "CRITICAL",
-            account_id=receiver_id,
-            bank_code=tenant.bank_code,
-            description=analysis,
-            transaction_id=transaction_id,
-            amount=amount,
-            target_banks="ALL"
-        )
-    
-    return RiskAssessment(
-        transaction_id=transaction_id,
-        risk_score=score,
-        risk_level=level,
-        recommended_action=action,
-        flags=flags,
-        analysis=analysis
-    )
+    token = set_current_tenant(tenant.bank_code)
+    request.state.principal = {"kind": "bank", "name": tenant.bank_code, "key_id": f"bank:{tenant.bank_code}",
+                               "tenant_id": tenant.bank_code, "scopes": ["score"]}
+    try:
+        decision = await score_transaction(request, response, payload, session)
+    finally:
+        reset_current_tenant(token)
+
+    level = getattr(decision.risk_level, "value", decision.risk_level)
+    action = getattr(decision.recommended_action, "value", decision.recommended_action)
+    if response.headers.get("Idempotent-Replayed") != "true":
+        session.add(TenantTransaction(
+            bank_id=tenant.bank_id, transaction_id=transaction_id, sender_id=sender_id, receiver_id=receiver_id,
+            amount=amount, currency=currency, channel=channel, location=location, description=description,
+            timestamp=payload.timestamp))
+        session.add(TenantRiskAssessment(
+            bank_id=tenant.bank_id, transaction_id=transaction_id, risk_score=decision.risk_score,
+            risk_level=level, recommended_action=action, flags=decision.flags, analysis=decision.analysis))
+        session.commit()
+
+        if tenant.is_federated and decision.risk_score > 50:
+            await federation_service.share_alert(
+                session=session,
+                bank_id=tenant.bank_id,
+                alert_type="HIGH_RISK_TRANSACTION",
+                severity="HIGH" if decision.risk_score < 80 else "CRITICAL",
+                account_id=receiver_id,
+                bank_code=tenant.bank_code,
+                description=decision.analysis,
+                transaction_id=transaction_id,
+                amount=amount,
+                target_banks="ALL"
+            )
+    return decision
 
 
 # ============================================================================

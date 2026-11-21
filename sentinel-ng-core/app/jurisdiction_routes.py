@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlmodel import Session
 
@@ -82,8 +82,11 @@ async def fraud_lookup(request: FraudLookupRequest):
 
 
 @router.post("/intel/fraud/report")
-async def fraud_report(request: FraudReportRequest):
-    """File a suspicious-activity report with the jurisdiction's fraud database."""
+async def fraud_report(request: FraudReportRequest, http_request: Request):
+    """File a suspicious-activity report with the jurisdiction's fraud database (audited)."""
+    from .audit import AuditAction, audit_logger
+    from .security import current_actor
+
     pack = get_jurisdiction()
     if pack.fraud_intel is None:
         raise HTTPException(status_code=501, detail="NOT_SUPPORTED_IN_JURISDICTION")
@@ -93,31 +96,51 @@ async def fraud_report(request: FraudReportRequest):
         parties=request.parties,
         reason=request.reason,
     )
+    audit_logger.log(AuditAction.REGULATORY_REPORT_FILED if reported else AuditAction.REGULATORY_REPORT_FAILED,
+                     actor_id=current_actor(http_request), resource_type="transaction",
+                     resource_id=request.transaction_id, details={"jurisdiction": pack.code, "amount": request.amount})
     if not reported:
         raise HTTPException(status_code=503, detail="FRAUD_REPORT_REJECTED_OR_UNAVAILABLE")
     return {"reported": True}
 
 
 @router.get("/payments/name-inquiry/{account_number}")
-async def name_inquiry(account_number: str, bank_code: Optional[str] = None):
-    """Confirm a beneficiary account name before payment (VoP-style check)."""
+async def name_inquiry(account_number: str, bank_code: Optional[str] = None,
+                       expected_name: Optional[str] = Query(None, max_length=200)):
+    """Confirm a beneficiary before payment (Confirmation of Payee). Pass ``expected_name`` (what
+    the payer typed) to get MATCH / CLOSE_MATCH / NO_MATCH; a mismatch is a classic sign of an
+    authorised-push-payment scam or a mule account."""
     pack = get_jurisdiction()
     if pack.name_inquiry is None:
         raise HTTPException(status_code=501, detail="NOT_SUPPORTED_IN_JURISDICTION")
-    result = await pack.name_inquiry.confirm_name(account_number, bank_code)
+    result = await pack.name_inquiry.confirm_name(account_number, bank_code, expected_name=expected_name)
     if not result.available:
         raise HTTPException(status_code=503, detail=result.error or "NAME_INQUIRY_UNAVAILABLE")
     return result
 
 
 @router.get("/admin/regulatory/export")
-async def regulatory_export(session: Session = Depends(get_session),
+async def regulatory_export(request: Request, session: Session = Depends(get_session),
                             start_date: Optional[str] = None,
                             end_date: Optional[str] = None):
-    """Export the regulator-format return for this jurisdiction (CSV)."""
+    """Export the regulator-format return for this jurisdiction (CSV). Contains customer data:
+    admin only, and every export is audited."""
+    from datetime import date
+
+    from .audit import AuditAction, audit_logger
+    from .security import current_actor
+
     pack = get_jurisdiction()
     if pack.regulatory is None:
         raise HTTPException(status_code=501, detail="NOT_SUPPORTED_IN_JURISDICTION")
+    for label, value in (("start_date", start_date), ("end_date", end_date)):
+        if value:
+            try:
+                date.fromisoformat(value[:10])
+            except ValueError:
+                raise HTTPException(status_code=422, detail=f"{label} must be YYYY-MM-DD")
+    audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="regulatory_return",
+                     resource_id=pack.code, details={"start_date": start_date, "end_date": end_date})
     csv_content = pack.regulatory.export_regulatory_csv(session, start_date=start_date, end_date=end_date)
     from fastapi.responses import StreamingResponse
     import io

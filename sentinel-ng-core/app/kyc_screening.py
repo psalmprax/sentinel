@@ -85,18 +85,50 @@ def _load_watchlists() -> tuple[dict, str | None]:
         return _load_demo_watchlists(), f"KYC_WATCHLIST_LOAD_FAILED:{path}"
 
 
+class ScreeningUnavailableError(RuntimeError):
+    """Screening could not run and KYC_FAIL_CLOSED_RUNTIME is on: the payment must not proceed."""
+
+
+def _source_stamp():
+    path = os.getenv("KYC_WATCHLIST_PATH", "").strip()
+    try:
+        return (path, os.path.getmtime(path)) if path else (None, None)
+    except OSError:
+        return (path, None)
+
+
 WATCHLISTS, WATCHLIST_ERROR = _load_watchlists()
+_loaded_stamp = _source_stamp()
 _reload_lock = threading.Lock()
 _last_reload_attempt: float | None = None
+_last_change_check = time.monotonic()
 
 
 def _ensure_watchlists() -> dict:
     """
-    Return the active watchlists. When empty (failed load), retry loading at
-    most once per minute so a repaired file self-heals without a restart.
+    Return the active watchlists.
+
+    * A changed file (sanctions lists are updated daily) is picked up within
+      _RELOAD_INTERVAL_SECONDS without a restart; a broken update keeps the last good lists
+      and is logged, rather than leaving the bank unscreened.
+    * When empty (failed load), loading is retried at most once per interval so a repaired
+      file self-heals.
     """
-    global WATCHLISTS, WATCHLIST_ERROR, _last_reload_attempt
+    global WATCHLISTS, WATCHLIST_ERROR, _last_reload_attempt, _loaded_stamp, _last_change_check
     if WATCHLISTS:
+        now = time.monotonic()
+        if now - _last_change_check < _RELOAD_INTERVAL_SECONDS:
+            return WATCHLISTS
+        with _reload_lock:
+            _last_change_check = now
+            stamp = _source_stamp()
+            if stamp != _loaded_stamp and stamp[1] is not None:
+                lists, error = _load_watchlists()
+                if lists and error is None:  # a failed load may come back with the demo lists: never swap those in
+                    WATCHLISTS, WATCHLIST_ERROR, _loaded_stamp = lists, None, stamp
+                    logger.info("[KYC] Watchlist file changed; reloaded")
+                else:
+                    logger.error("[KYC] Updated watchlist file is unusable (%s); keeping the previous lists", error)
         return WATCHLISTS
 
     now = time.monotonic()
@@ -109,7 +141,7 @@ def _ensure_watchlists() -> dict:
             _last_reload_attempt = now
             lists, error = _load_watchlists()
             if lists:
-                WATCHLISTS, WATCHLIST_ERROR = lists, None
+                WATCHLISTS, WATCHLIST_ERROR, _loaded_stamp = lists, None, _source_stamp()
                 logger.info("[KYC] Watchlists recovered at runtime")
     return WATCHLISTS
 
@@ -140,7 +172,7 @@ class KYCScreeningService:
     def _unavailable(self) -> WatchlistScreeningResult:
         """Handle the cannot-screen state according to the fail-closed knob."""
         if KYC_FAIL_CLOSED_RUNTIME:
-            raise RuntimeError(
+            raise ScreeningUnavailableError(
                 f"KYC screening unavailable; fail-closed runtime mode active ({WATCHLIST_ERROR})"
             )
         result = WatchlistScreeningResult()

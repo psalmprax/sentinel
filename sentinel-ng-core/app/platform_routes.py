@@ -239,9 +239,13 @@ async def trace_funds(
 # ───────────────────── Drift Monitoring ─────────────────────
 
 @admin_router.get("/drift/status")
-async def drift_status():
+async def drift_status(session: Session = Depends(get_session)):
+    """Feature drift of the champion model (from stored decisions, identical on every replica);
+    falls back to the legacy per-process window when no champion is promoted."""
+    from fastapi.concurrency import run_in_threadpool
+
     from .drift_monitor import drift_monitor
-    return drift_monitor.status()
+    return await run_in_threadpool(drift_monitor.status, session)
 
 
 @admin_router.post("/drift/reset-window")

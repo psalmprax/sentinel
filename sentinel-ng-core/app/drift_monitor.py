@@ -5,13 +5,19 @@ Concept drift gets the attention; feature skew is what silently kills fraud
 models first — serving pipelines drift from training distributions one
 schema change at a time.
 
-This module:
-1. Captures reference feature histograms at training time (quantile bins,
-   robust to heavy-tailed amounts).
-2. Records a bounded rolling window of live served features.
-3. Reports per-feature Population Stability Index (PSI) and a two-sample
-   Kolmogorov-Smirnov statistic against the reference, with alerting at
-   industry-standard thresholds (PSI > 0.25 = significant shift).
+This module reports per-feature Population Stability Index (PSI) against the
+reference captured at training time (quantile bins, robust to heavy-tailed amounts),
+alerting at the industry-standard threshold (PSI > 0.25 = significant shift).
+
+Two sources, the first that applies wins:
+
+1. **The champion model** (``model_registry``). Its reference bins are stored with the
+   model in the database, and the serving distribution is rebuilt from the latest
+   DRIFT_WINDOW_SIZE stored decisions with exactly the features the model sees. Nothing
+   is recorded per request, every replica reports the same numbers, and restarts lose
+   nothing.
+2. **The legacy synthetic models** (experimental): a bounded per-process window of
+   served features, compared with the reference file written at training.
 """
 import json
 import logging
@@ -61,6 +67,7 @@ class DriftMonitor:
 
         self._reference = edges
         self._reference_meta = {
+            "shares": self.reference_shares(X, feature_names, edges),
             "source": source,
             "n_samples": n_samples or len(X),
             "captured_at": datetime.now(timezone.utc).isoformat(),
@@ -158,8 +165,96 @@ class DriftMonitor:
             d_max = max(d_max, d)
         return round(d_max, 4)
 
+    @staticmethod
+    def reference_edges(X: List[List[float]], feature_names: List[str]) -> Dict[str, List[float]]:
+        """Quantile bin edges per feature (constant features collapse to fewer bins)."""
+        edges: Dict[str, List[float]] = {}
+        for idx, name in enumerate(feature_names):
+            column = sorted(float(row[idx]) for row in X if idx < len(row))
+            if len(column) < N_BINS:
+                continue
+            quantiles = [column[int(q * (len(column) - 1))] for q in (i / N_BINS for i in range(1, N_BINS))]
+            deduped = [quantiles[0]]
+            for q in quantiles[1:]:
+                if q > deduped[-1]:
+                    deduped.append(q)
+            edges[name] = deduped
+        return edges
+
+    @staticmethod
+    def reference_shares(X: List[List[float]], feature_names: List[str],
+                         edges: Dict[str, List[float]]) -> Dict[str, List[float]]:
+        """Training share per bucket. Equal shares can't be assumed: ties (a feature that is 0
+        for most rows) put far more than 1/N of the mass in one bucket."""
+        index = {n: i for i, n in enumerate(feature_names)}
+        return {name: DriftMonitor._bin([float(row[index[name]]) for row in X], e) for name, e in edges.items()}
+
+    def _report(self, reference: Dict[str, List[float]], shares: Dict[str, List[float]],
+                served: Dict[str, List[float]], window_n: int, meta: Dict, source: str) -> Dict:
+        report = []
+        alerts = 0
+        for name, ref_edges in reference.items():
+            values = served.get(name, [])
+            n_buckets = len(ref_edges) + 1
+            expected = shares.get(name) or [1.0 / n_buckets] * n_buckets
+            psi_value = self.psi(expected, self._bin(values, ref_edges))
+            alert = psi_value > PSI_ALERT_THRESHOLD
+            alerts += alert
+            report.append({
+                "feature": name, "psi": psi_value, "alert": alert, "served_samples": len(values),
+                "verdict": ("SIGNIFICANT_SHIFT" if psi_value > PSI_ALERT_THRESHOLD
+                            else "MODERATE_SHIFT" if psi_value > 0.1 else "STABLE"),
+            })
+        report.sort(key=lambda r: -r["psi"])
+        return {"status": "MONITORING", "source": source, "window_size": window_n,
+                "psi_alert_threshold": PSI_ALERT_THRESHOLD, "alerts": alerts, "reference_meta": meta,
+                "features": report}
+
+    def champion_status(self, session) -> Optional[Dict]:
+        """Drift of the champion model's features, from stored decisions (shared by all replicas)."""
+        from sqlmodel import select
+
+        from .decisioning import stored_reasons
+        from .model_registry import ModelVersion, featurize, feature_names
+        from .models import RiskAssessment, Transaction
+
+        mv = session.exec(select(ModelVersion).where(ModelVersion.status == "champion")).first()
+        if mv is None:
+            return None
+        metrics = json.loads(mv.metrics or "{}")
+        drift = metrics.get("drift_reference")
+        if not drift:
+            return {"status": "NO_REFERENCE", "source": f"champion:{mv.version}",
+                    "detail": "This champion was trained before 2.6; retrain to capture its reference."}
+        codes = drift["codes"]
+        names = feature_names(codes)
+        rows = session.exec(
+            select(RiskAssessment, Transaction)
+            .join(Transaction, Transaction.transaction_id == RiskAssessment.transaction_id)
+            .order_by(RiskAssessment.id.desc()).limit(WINDOW_SIZE)
+        ).all()
+        if len(rows) < 50:
+            return {"status": "INSUFFICIENT_SERVING_SAMPLES", "source": f"champion:{mv.version}",
+                    "window_size": len(rows), "needed": 50}
+        served: Dict[str, List[float]] = {n: [] for n in drift["edges"]}
+        for assessment, txn in rows:
+            vector = featurize(txn.amount, txn.timestamp, txn.channel, stored_reasons(assessment), codes)
+            for name, value in zip(names, vector):
+                if name in served:
+                    served[name].append(value)
+        meta = {"model": mv.version, "captured_at": drift.get("captured_at"), "n_samples": drift.get("n_samples")}
+        return self._report(drift["edges"], drift.get("shares", {}), served, len(rows), meta, f"champion:{mv.version}")
+
     # ── Reporting ──
-    def status(self) -> Dict:
+    def status(self, session=None) -> Dict:
+        if session is not None:
+            try:
+                champion = self.champion_status(session)
+            except Exception as exc:
+                logger.warning("[DRIFT] Champion drift unavailable: %s", exc)
+                champion = None
+            if champion is not None:
+                return champion
         has_reference = self._load_reference_if_needed()
         if not has_reference:
             return {
@@ -183,38 +278,8 @@ class DriftMonitor:
                 "reference_meta": self._reference_meta,
             }
 
-        report = []
-        alerts = 0
-        for name, ref_edges in self._reference.items():
-            served = by_feature.get(name, [])
-            n_buckets = len(ref_edges) + 1
-            # Quantile-built reference bins hold ~equal mass by construction.
-            reference_shares = [1.0 / n_buckets] * n_buckets
-            actual_shares = self._bin(served, ref_edges)
-            psi_value = self.psi(reference_shares, actual_shares)
-            alert = psi_value > PSI_ALERT_THRESHOLD
-            alerts += alert
-            report.append({
-                "feature": name,
-                "psi": psi_value,
-                "alert": alert,
-                "served_samples": len(served),
-                "verdict": (
-                    "SIGNIFICANT_SHIFT" if psi_value > PSI_ALERT_THRESHOLD
-                    else "MODERATE_SHIFT" if psi_value > 0.1
-                    else "STABLE"
-                ),
-            })
-
-        report.sort(key=lambda r: -r["psi"])
-        return {
-            "status": "MONITORING",
-            "window_size": window_n,
-            "psi_alert_threshold": PSI_ALERT_THRESHOLD,
-            "alerts": alerts,
-            "reference_meta": self._reference_meta,
-            "features": report,
-        }
+        return self._report(self._reference, self._reference_meta.get("shares", {}), by_feature, window_n,
+                            self._reference_meta, "legacy_ml_window (this process only)")
 
 
 drift_monitor = DriftMonitor()

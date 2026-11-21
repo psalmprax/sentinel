@@ -675,7 +675,13 @@ async def score_transaction(request: Request, response: Response, payload: Trans
             return _replay(session, existing, txn)
 
         # Decide on history *before* this transaction is written.
-        decision = decision_engine.decide(session, txn, rules, shadow_rules)
+        from .kyc_screening import ScreeningUnavailableError
+
+        try:
+            decision = decision_engine.decide(session, txn, rules, shadow_rules)
+        except ScreeningUnavailableError as exc:
+            # KYC_FAIL_CLOSED_RUNTIME: refuse rather than wave an unscreened payment through.
+            raise HTTPException(status_code=503, detail=f"SCREENING_UNAVAILABLE: {exc}")
 
         # Snapshot before commit: committing expires ORM attributes (and refresh costs a round trip).
         txn_data = txn.model_dump()
@@ -788,7 +794,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
                 transaction_id=txn_id,
                 amount=txn_amount,
                 parties={"sender": sender_id, "receiver": receiver_id},
-                suspicion_reason=f"Automated SentinelNG Critical Alert: {assessment_data['analysis']}",
+                reason=f"Automated SentinelNG Critical Alert: {assessment_data['analysis']}",
             )
         except Exception as exc:
             logger.error("Fraud-intelligence auto-report failed for %s: %s", txn_id, exc)
@@ -1011,7 +1017,7 @@ async def verify_bvn(bvn: str, fingerprint: Optional[str] = None, face: Optional
                      phone: Optional[str] = None):
     """Verify BVN with NIBSS and optional biometrics. 503 when the provider can't answer."""
     result = await bvn_verifier.verify(bvn, fingerprint, face, phone)
-    if result.error and not result.is_verified:
+    if not result.available:
         raise HTTPException(status_code=503, detail=result.error)
     return result
 
@@ -1051,7 +1057,7 @@ async def report_to_nibss(transaction_id: str, amount: float, sender_id: str, re
 @app.get("/v1/nibss/nip/name-inquiry/{account_number}", dependencies=[Depends(get_api_key)], tags=["NIBSS"])
 async def nip_name_inquiry(account_number: str, bank_code: Optional[str] = None):
     result = await nip_adapter.query_account(account_number, bank_code)
-    if result.get("status") == "NOT_CONFIGURED":
+    if result.get("status") in ("NOT_CONFIGURED", "UNAVAILABLE"):
         raise HTTPException(status_code=503, detail="NIBSS NIP provider unavailable")
     return result
 
@@ -1077,8 +1083,17 @@ async def register_oauth_client(request: Request, name: str, redirect_uris: List
         if tenant_id and tenant_id != caller_tenant:
             raise HTTPException(403, "Tenant administrators can only register clients for their own tenant")
         tenant_id = caller_tenant
-    client_info = oauth2_service.create_client(name=name, redirect_uris=redirect_uris or [], scopes=scopes,
-                                               grant_types=grant_types, tenant_id=tenant_id)
+    from .security import has_scope
+
+    caller = getattr(request.state, "principal", None) or {}
+    # A client can never hold a permission its creator lacks.
+    if any(not has_scope(caller, scope) for scope in (scopes or ["read"])):
+        raise HTTPException(403, "You cannot grant permissions you do not have")
+    try:
+        client_info = oauth2_service.create_client(name=name, redirect_uris=redirect_uris or [], scopes=scopes,
+                                                   grant_types=grant_types, tenant_id=tenant_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
     audit_logger.log(AuditAction.OAUTH_CLIENT_CREATE, actor_id=current_actor(request), resource_type="oauth_client",
                      resource_id=str(client_info.get("client_id")), details={"name": name, "scopes": scopes})
     return client_info
@@ -1088,14 +1103,43 @@ async def register_oauth_client(request: Request, name: str, redirect_uris: List
 @limiter.limit(os.getenv("OAUTH_TOKEN_RATE_LIMIT", "30/minute"))
 async def issue_oauth_token(request: Request, grant_type: str = Form(...), client_id: str = Form(...),
                             client_secret: str = Form(...), code: Optional[str] = Form(None),
-                            refresh_token: Optional[str] = Form(None), redirect_uri: Optional[str] = Form(None)):
+                            refresh_token: Optional[str] = Form(None), redirect_uri: Optional[str] = Form(None),
+                            scope: Optional[str] = Form(None)):
     """OAuth2 token endpoint (application/x-www-form-urlencoded): client_credentials,
     authorization_code and refresh_token grants. The bearer token it returns authenticates API calls."""
-    result = oauth2_service.token(grant_type=grant_type, code=code, refresh_token=refresh_token,
-                                  client_id=client_id, client_secret=client_secret, redirect_uri=redirect_uri)
+    result = await run_in_threadpool(oauth2_service.token, grant_type, code, refresh_token, client_id,
+                                     client_secret, redirect_uri, scope)
     if "error" in result:
-        raise HTTPException(status_code=400, detail=result["error"])
-    return result
+        # RFC 6749 §5.2: a failed client authentication is 401, every other error 400.
+        return JSONResponse(status_code=401 if result["error"] == "invalid_client" else 400,
+                            content={"error": result["error"]},
+                            headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+    return JSONResponse(content=result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+@app.post("/v1/oauth/revoke", tags=["Auth"])
+@limiter.limit(os.getenv("OAUTH_TOKEN_RATE_LIMIT", "30/minute"))
+async def revoke_oauth_token(request: Request, token: str = Form(...), client_id: str = Form(...),
+                             client_secret: str = Form(...)):
+    """RFC 7009 token revocation. Always 200, so it can't be used to probe which tokens exist."""
+    await run_in_threadpool(oauth2_service.revoke_token, token, client_id, client_secret)
+    return {}
+
+
+@app.delete("/v1/oauth/clients/{client_id}", dependencies=[Depends(get_api_key)], tags=["Auth"])
+async def deactivate_oauth_client(client_id: str, request: Request):
+    """Deactivate an OAuth2 client (admin); its tokens stop working at once."""
+    from .oauth2 import OAuthClient
+
+    with Session(engine) as session:
+        client = session.exec(select(OAuthClient).where(OAuthClient.client_id == client_id)).first()
+        caller_tenant = (getattr(request.state, "principal", None) or {}).get("tenant_id")
+        if client is None or (caller_tenant and client.tenant_id != caller_tenant):
+            raise HTTPException(404, "OAuth client not found")
+    oauth2_service.deactivate_client(client_id)
+    audit_logger.log(AuditAction.API_KEY_REVOKE, actor_id=current_actor(request), resource_type="oauth_client",
+                     resource_id=client_id)
+    return {"status": "deactivated", "client_id": client_id}
 
 
 if __name__ == "__main__":

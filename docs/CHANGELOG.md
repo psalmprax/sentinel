@@ -44,6 +44,20 @@ Merges the `stage` branch (production hardening, jurisdiction packs, mTLS, the g
 - **Dependencies**: 2 critical and 34 high CVEs patched (anyio, certifi, mcp, starlette, strawberry, urllib3; pgx, x/crypto, x/text, compress, otel; jackson-databind in the Java SDK); Go 1.26; Dependabot, `go mod tidy`/`verify`, race tests and `govulncheck` in CI.
 - The Go edge did not compile against the real Fiber library (`HeaderXRealIP`); CI now builds and tests it.
 
+### Second review of the stage features
+- **`/v1/tenant/score` runs the live decision pipeline** (lists, velocity, consortium, screening, ML, policy, holds and safe retries), isolated to the bank. It was base rules only; the deprecation is lifted.
+- **Drift monitoring is shared by every replica.** The champion's training distribution is stored with the model, and drift is measured against its latest stored decisions using the features it actually sees. Restarts lose nothing and nothing is recorded per request; legacy models keep the per-process window.
+- **The pattern graph is bounded** (`GRAPH_MAX_EDGES`, default 200,000; `GRAPH_MAX_AGE_HOURS`, default 168) and analysis is locked against concurrent inserts.
+- **OAuth**: client secrets, tokens and codes stored as SHA-256 digests; grants and scopes enforced per client; single-use codes; refresh tokens rotate and expire (`OAUTH_REFRESH_TOKEN_DAYS`); `POST /v1/oauth/revoke` (RFC 7009) and `DELETE /v1/oauth/clients/{id}`; callers can grant only scopes they hold; a bad secret is 401 with `Cache-Control: no-store`.
+- **Signed federation**: alerts, queries and replies carry an HMAC under `FEDERATION_SHARED_KEY`, a timestamp and a nonce. Replies are bound to their query, so forged or replayed answers are dropped. Peers are queried in parallel, and production refuses to federate without a key.
+- **Confirmation of payee**: `GET /v1/payments/name-inquiry/{account}?expected_name=` returns MATCH / CLOSE_MATCH / NO_MATCH, ignoring order, case, accents and titles.
+- **NIBSS** calls go through the resilient client (retries, circuit breaker, mTLS, an idempotency key on reports). An unreachable provider gives 503, never a silent "unknown" or "not verified".
+- **KYC**: a changed watchlist file is reloaded without a restart. A broken update keeps the last good lists; outside production it used to swap in the demo lists. Hard mode now gives 503 `SCREENING_UNAVAILABLE` instead of a 500.
+- **mTLS**: a mismatched key or expired certificate is refused at start-up, with a warning `MTLS_EXPIRY_WARNING_DAYS` before expiry and when the key file is readable by others.
+- **Production checks**: a master key of at least 32 characters, a cutoff for the previous key, https-only CORS and OIDC, and any real notification channel.
+- **Audit**: regulatory returns and fraud reports filed or failed are audited, and the export is admin only with validated dates.
+- **Fixed**: the automatic NIBSS report raised a `TypeError` (wrong argument name) and never filed.
+
 ### Changed behaviour
 - PEP / sanctions screening runs once, in the base rules (it ran twice when both pipelines were active).
 - The fixed regional risk table (e.g. +5 for Lagos) only scores with experimental modules on; impossible travel and device territory always count.

@@ -20,6 +20,25 @@ For multi-bank mode, also include:
 X-Bank-Code: zenith
 ```
 
+### OAuth2 (bank integrations)
+
+```http
+POST /v1/oauth/clients            # admin; grant only scopes you hold
+POST /v1/oauth/token              # client_credentials, authorization_code, refresh_token
+POST /v1/oauth/revoke             # RFC 7009; always 200
+DELETE /v1/oauth/clients/{id}     # deactivates the client and its tokens at once
+```
+
+Send `Authorization: Bearer <access_token>`. Refresh tokens rotate on use and expire after `OAUTH_REFRESH_TOKEN_DAYS`. A wrong client secret is `401 invalid_client`.
+
+### Confirmation of payee
+
+```http
+GET /v1/payments/name-inquiry/{account_number}?bank_code=058&expected_name=Adaeze%20Okafor
+```
+
+Returns the account name and, with `expected_name`, `match.verdict`: `MATCH`, `CLOSE_MATCH` (likely a typo) or `NO_MATCH` (a common sign of a push-payment scam or mule). `503` when the provider can't answer.
+
 ---
 
 ## Base URLs
@@ -148,12 +167,13 @@ POST /v1/holds/{hold_id}/decision
 ```
 Requires `write`. SSO users are always recorded as themselves; `analyst` names the person for key-authenticated case systems. Only one decision can win (`409` for the rest). Audited.
 
-#### Score Transaction (Tenant-Aware) — deprecated
+#### Score Transaction (Tenant-Aware)
 ```http
 POST /v1/tenant/score
+X-Bank-Code: GTB
 ```
 
-Base rules only (no lists, velocity, consortium, screening, ML or holds). Use `POST /v1/score` with a tenant-scoped key instead; it isolates every query to the tenant. Responses carry `Deprecation: true`.
+The same decision pipeline, response, holds and retries as `POST /v1/score`, isolated to the bank (its bank code is the tenant). The bank's own copy is also written to its per-bank tables, and high-risk results are shared with the federation when the bank participates.
 
 ---
 
@@ -182,6 +202,8 @@ POST /v1/tenant/alerts/share
 ```http
 GET /v1/tenant/query/{account_id}
 ```
+
+Federation messages are signed with `FEDERATION_SHARED_KEY` (HMAC-SHA256, with a timestamp and nonce). Each reply is bound to its query, unsigned or forged replies are dropped, and production returns `FEDERATION_NOT_CONFIGURED` without a key.
 
 ---
 

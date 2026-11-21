@@ -250,6 +250,15 @@ class ModelRegistry:
                                   for n, v in zip(names, model.feature_importances_) if v > 0),
                                  key=lambda d: -d["importance"])[:10]
 
+        # Drift reference: the training distribution of every feature, stored with the model so any
+        # replica can compare it with what the model is seeing now (drift_monitor.champion_status).
+        from .drift_monitor import DriftMonitor
+
+        names = feature_names(codes)
+        edges = DriftMonitor.reference_edges(X_tr, names)
+        drift_reference = {"codes": codes, "edges": edges, "shares": DriftMonitor.reference_shares(X_tr, names, edges),
+                           "n_samples": len(X_tr), "captured_at": datetime.now(timezone.utc).isoformat()}
+
         version = "m-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S%f")[:-3]
         import joblib
 
@@ -263,7 +272,8 @@ class ModelRegistry:
             n_train=len(y_tr), n_test=len(y_te), n_fraud=n_fraud,
             data_from=rows[0]["created_at"], data_to=rows[-1]["created_at"],
             metrics=json.dumps({"model": model_m, "rules": base_m, "label_sources": ds["sources"],
-                                "top_features": importances, "holdout": "newest 25% (out-of-time)"}),
+                                "top_features": importances, "holdout": "newest 25% (out-of-time)",
+                                "drift_reference": drift_reference}),
             features=json.dumps(feature_names(codes)), path=None, sha256=digest, notes=note, artifact=blob,
         )
         session.add(mv)
@@ -376,7 +386,8 @@ def as_dict(mv: ModelVersion) -> Dict[str, Any]:
         "promoted_at": mv.promoted_at, "promoted_by": mv.promoted_by,
         "n_train": mv.n_train, "n_test": mv.n_test, "n_fraud": mv.n_fraud,
         "data_from": mv.data_from, "data_to": mv.data_to,
-        "metrics": json.loads(mv.metrics or "{}"), "notes": mv.notes,
+        "metrics": {k: v for k, v in json.loads(mv.metrics or "{}").items() if k != "drift_reference"},
+        "has_drift_reference": "drift_reference" in (mv.metrics or ""), "notes": mv.notes,
     }
 
 

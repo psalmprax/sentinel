@@ -320,7 +320,8 @@ ADMIN_PREFIXES = (
     "/v1/admin/model-artifacts/", "/v1/admin/drift/", "/v1/admin/bulk/", "/v1/oauth/clients",
 )
 # Admin even for reads: credentials, and everything held about one person (data subject access).
-ADMIN_ALWAYS_PREFIXES = ("/v1/admin/api-keys", "/v1/admin/compliance/subject", "/v1/oauth/clients")
+ADMIN_ALWAYS_PREFIXES = ("/v1/admin/api-keys", "/v1/admin/compliance/subject", "/v1/oauth/clients",
+                         "/v1/admin/regulatory/export")
 
 
 def required_scope(method: str, path: str) -> Optional[str]:

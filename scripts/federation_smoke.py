@@ -20,21 +20,36 @@ NATS_URL = os.getenv("SMOKE_NATS_URL", "nats://localhost:14222")
 
 
 async def start_peer_bank(bank_code: str, hits: int, alert_id: str):
-    """Simulated federation peer answering account-lookup queries."""
+    """A federation peer answering account lookups, signing like app.federation_peer does."""
     import nats
+
+    from app.federation_crypto import sign, verify
 
     nc = await nats.connect(NATS_URL)
 
     async def answer(msg):
         query = json.loads(msg.data.decode())
-        if query.get("query_type") != "ACCOUNT_LOOKUP":
+        if query.get("query_type") != "ACCOUNT_LOOKUP" or not verify(query):
             return
-        # Honest demo peer: deterministic answer from this peer's own intel.
         response = {"mule_cluster_hits": hits, "known_alerts": [alert_id]}
-        await msg.respond(json.dumps(response).encode())
+        await msg.respond(json.dumps(sign(response, in_reply_to=query["nonce"])).encode())
 
     await nc.subscribe(f"federation.query.{bank_code}", cb=answer)
     print(f"[peer:{bank_code}] subscribed on federation.query.{bank_code}")
+    return nc
+
+
+async def start_forger(bank_code: str):
+    """Anyone else on the NATS: answers quickly with fake intelligence, unsigned."""
+    import nats
+
+    nc = await nats.connect(NATS_URL)
+
+    async def answer(msg):
+        await msg.respond(json.dumps({"mule_cluster_hits": 99, "known_alerts": ["FORGED"]}).encode())
+
+    await nc.subscribe(f"federation.query.{bank_code}", cb=answer)
+    print(f"[forger] answering on federation.query.{bank_code}")
     return nc
 
 
@@ -43,11 +58,11 @@ async def main():
 
     # 1. Verify broker connectivity expectations
     probe = await nats.connect(NATS_URL)
-    server = await probe.nc_request if False else None
     await probe.close()
 
     # 2. Seed an isolated in-memory catalog with one active federation node
     os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+    os.environ.setdefault("FEDERATION_SHARED_KEY", "smoke-test-federation-key-0123456789abcdef")
     os.environ.setdefault("ENV", "development")
     from sqlmodel import Session, SQLModel
     from app.database import engine
@@ -83,10 +98,18 @@ async def main():
             nats_connected=True,
             is_active=True,
         ))
+        # A node whose subject is answered by an impostor without the federation key.
+        forged_bank = Bank(bank_code="FAKE", bank_name="Impostor", api_key_hash="smoke-not-a-real-key",
+                           status=BankStatus.ACTIVE, is_federation_enabled=True)
+        session.add(forged_bank)
+        session.commit()
+        session.refresh(forged_bank)
+        session.add(FederationNode(bank_id=forged_bank.id, nats_connected=True, is_active=True))
         session.commit()
 
-        # 3. Peer bank online
+        # 3. Peer bank online, plus a forger
         peer = await start_peer_bank("GTB", hits=2, alert_id="GTB-MULE-77")
+        forger = await start_forger("FAKE")
 
         # 4. Our side: connected broker + service under test
         broker = SentinelBroker()
@@ -105,7 +128,7 @@ async def main():
         # 5. Verdict
         checks = {
             "status==COMPLETED": result.get("status") == "COMPLETED",
-            "banks_responded==1": result.get("banks_responded") == 1,
+            "banks_responded==1 (forged reply dropped)": result.get("banks_responded") == 1,
             "hits_aggregated==2": result.get("mule_cluster_hits") == 2,
             "alert_received": result.get("known_alerts") == ["GTB-MULE-77"],
             "latency<2000ms": elapsed_ms < 2000,
@@ -117,6 +140,7 @@ async def main():
         print(f"round-trip: {elapsed_ms:.0f}ms")
 
         await peer.close()
+        await forger.close()
         await broker.disconnect()
 
         if not all(checks.values()):

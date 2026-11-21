@@ -95,13 +95,38 @@ class TestJWTRotation:
             ag.JWTManager()
 
 
+def _pair(tmp_path, name="client", days=365):
+    """A real self-signed certificate and its key (PEM), valid for ``days`` (negative: expired)."""
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.now(timezone.utc)
+    start, end = (now - timedelta(days=2), now + timedelta(days=days)) if days > 0 else \
+        (now - timedelta(days=10), now + timedelta(days=days))
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(start).not_valid_after(end)
+            .sign(key, hashes.SHA256()))
+    cert_path, key_path = tmp_path / f"{name}.crt", tmp_path / f"{name}.key"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    key_path.chmod(0o600)
+    return cert_path, key_path
+
+
 class TestMTLSStartupGate:
     def production_env(self, monkeypatch, tmp_path):
         watchlist = tmp_path / "wl.json"
         watchlist.write_text(json.dumps({"sanctions": ["A-1"]}))
         monkeypatch.setenv("ENV", "production")
         monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
-        monkeypatch.setenv("SENTINEL_API_KEY", "test-api-key")
+        monkeypatch.setenv("SENTINEL_API_KEY", "prod-test-master-key-0123456789abcdef")
         monkeypatch.setenv("JWT_SECRET", "x" * 32)
         monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db:5432/s?sslmode=verify-full")
         monkeypatch.setenv("NATS_URL", "tls://nats:4222")
@@ -126,11 +151,9 @@ class TestMTLSStartupGate:
 
     def test_valid_mtls_material_passes_gate(self, monkeypatch, tmp_path):
         self.production_env(monkeypatch, tmp_path)
-        cert = tmp_path / "cert.pem"
-        key = tmp_path / "key.pem"
+        cert, key = _pair(tmp_path)
         ca = tmp_path / "ca.pem"
-        for f in (cert, key, ca):
-            f.write_text("material")
+        ca.write_bytes(cert.read_bytes())
         monkeypatch.setenv("NIBSS_MTLS_CERT_PATH", str(cert))
         monkeypatch.setenv("NIBSS_MTLS_KEY_PATH", str(key))
         monkeypatch.setenv("NIBSS_MTLS_CA_PATH", str(ca))
@@ -138,14 +161,33 @@ class TestMTLSStartupGate:
 
     def test_adapters_receive_mtls_kwargs(self, monkeypatch, tmp_path):
         from app.tls_client import mtls_client_kwargs
-        cert = tmp_path / "c.pem"
-        key = tmp_path / "k.pem"
-        cert.write_text("c")
-        key.write_text("k")
+        cert, key = _pair(tmp_path)
         monkeypatch.setenv("NIBSS_MTLS_CERT_PATH", str(cert))
         monkeypatch.setenv("NIBSS_MTLS_KEY_PATH", str(key))
         kwargs = mtls_client_kwargs("NIBSS")
         assert kwargs["cert"] == (str(cert), str(key))
+
+    def test_junk_or_mismatched_material_is_refused(self, monkeypatch, tmp_path):
+        from app.tls_client import TLSConfigurationError, mtls_client_kwargs
+        cert, _ = _pair(tmp_path, "a")
+        _, other_key = _pair(tmp_path, "b")
+        monkeypatch.setenv("NIBSS_MTLS_CERT_PATH", str(cert))
+        monkeypatch.setenv("NIBSS_MTLS_KEY_PATH", str(other_key))
+        with pytest.raises(TLSConfigurationError, match="does not match"):
+            mtls_client_kwargs("NIBSS")
+        junk = tmp_path / "junk.pem"
+        junk.write_text("material")
+        monkeypatch.setenv("NIBSS_MTLS_KEY_PATH", str(junk))
+        with pytest.raises(TLSConfigurationError):
+            mtls_client_kwargs("NIBSS")
+
+    def test_expired_certificate_is_refused(self, monkeypatch, tmp_path):
+        from app.tls_client import TLSConfigurationError, mtls_client_kwargs
+        cert, key = _pair(tmp_path, "old", days=-1)
+        monkeypatch.setenv("NIBSS_MTLS_CERT_PATH", str(cert))
+        monkeypatch.setenv("NIBSS_MTLS_KEY_PATH", str(key))
+        with pytest.raises(TLSConfigurationError, match="expired"):
+            mtls_client_kwargs("NIBSS")
 
     def test_unconfigured_prefix_returns_empty(self, monkeypatch):
         from app.tls_client import mtls_client_kwargs

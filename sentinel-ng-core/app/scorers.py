@@ -104,6 +104,10 @@ class Scorer:
             try:
                 kyc_result = kyc_service.screen_transaction(txn.sender_id, txn.receiver_id)
             except Exception as exc:  # screening outage is surfaced, never treated as a clean result
+                from .kyc_screening import ScreeningUnavailableError
+
+                if isinstance(exc, ScreeningUnavailableError):
+                    raise  # hard mode (KYC_FAIL_CLOSED_RUNTIME): unscreened payments are refused
                 logger.warning("KYC screening skipped for %s: %s", txn.transaction_id, exc)
                 contribute(0, ["KYC_SCREENING_UNAVAILABLE"])
             else:

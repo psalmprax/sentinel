@@ -62,6 +62,7 @@ ADDITIVE_COLUMNS = [
     ("transaction", "video_blink_rate_bpm", "FLOAT"),
     ("transaction", "video_audio_sync_diff_ms", "FLOAT"),
     ("voiceenrollment", "tenant_id", "VARCHAR(64)"),
+    ("oauth_access_token", "refresh_expires_at", "VARCHAR(40)"),
     # Tenant scoping for the platform tables merged from stage
     ("entity_link", "tenant_id", "VARCHAR(64)"),
     ("behavior_profile", "tenant_id", "VARCHAR(64)"),
