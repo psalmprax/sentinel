@@ -4,7 +4,12 @@ require_once __DIR__ . '/../sdk/php/src/SentinelClient.php';
 
 use Sentinel\SentinelClient;
 
-$client = new SentinelClient("sentinel-dev-key", "http://localhost:8010");
+$apiKey = getenv('SENTINEL_API_KEY');
+if (!$apiKey) {
+    throw new RuntimeException('SENTINEL_API_KEY must be set');
+}
+$baseUrl = getenv('SENTINEL_BASE_URL') ?: 'http://localhost:7400';
+$client = new SentinelClient($apiKey, $baseUrl);
 
 $txn = [
     "transaction_id" => "TXN_PHP_SDK_55",

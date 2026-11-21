@@ -6,7 +6,7 @@ from raw transaction data for model training and real-time inference.
 import math
 import logging
 from typing import Dict, List, Optional, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from sqlmodel import Session, select
 
 logger = logging.getLogger("sentinel.ml.features")
@@ -59,7 +59,7 @@ class FeatureExtractor:
         try:
             dt = datetime.fromisoformat(timestamp)
         except (ValueError, TypeError):
-            dt = datetime.utcnow()
+            dt = datetime.now(timezone.utc)
 
         hour = dt.hour
         day_of_week = dt.weekday()  # 0=Monday, 6=Sunday
@@ -230,7 +230,7 @@ class FeatureExtractor:
         """Returns ordered list of feature names for model training."""
         sample = self.extract_all_features(
             amount=0, currency="NGN", channel="WEB",
-            timestamp=datetime.utcnow().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
             sender_id="X", receiver_id="Y"
         )
         return sorted(sample.keys())

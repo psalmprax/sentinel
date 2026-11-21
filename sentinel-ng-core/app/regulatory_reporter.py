@@ -3,7 +3,7 @@ Regulatory Reporting Suite (Phase 10)
 CBN/NIBSS Compliance: CTR, STR, and Enhanced Reports
 """
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List
 from enum import Enum
 
@@ -46,7 +46,7 @@ class RegulatoryReporter:
         return {
             "report_type": "CTR",
             "period": period,
-            "generated_at": datetime.utcnow().isoformat(),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
             "total_transactions": len(ctr_transactions),
             "transactions": ctr_transactions,
             "compliance_status": "FILED" if len(ctr_transactions) > 0 else "NO_REPORT"
@@ -73,7 +73,7 @@ class RegulatoryReporter:
         
         return {
             "report_type": "STR",
-            "generated_at": datetime.utcnow().isoformat(),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
             "total_transactions": len(str_transactions),
             "transactions": str_transactions,
             "compliance_status": "FILED"
@@ -102,7 +102,7 @@ class RegulatoryReporter:
         
         return {
             "report_type": "CMIR",
-            "generated_at": datetime.utcnow().isoformat(),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
             "total_instruments": len(cmir_transactions),
             "instruments": cmir_transactions
         }
@@ -117,8 +117,8 @@ class RegulatoryReporter:
         
         return {
             "report_type": "MONTHLY_COMPLIANCE_SUMMARY",
-            "reporting_period": datetime.utcnow().strftime("%Y-%m"),
-            "generated_at": datetime.utcnow().isoformat(),
+            "reporting_period": datetime.now(timezone.utc).strftime("%Y-%m"),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
             "reporting_entity": self.bank_code,
             "statistics": {
                 "total_transactions": len(all_transactions),

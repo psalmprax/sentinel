@@ -6,7 +6,12 @@ Three kinds of credential are accepted:
 * managed API keys (``sk_...``) issued through ``/v1/admin/api-keys`` with
   explicit scopes, for bank systems and integrations;
 * OIDC/SSO bearer tokens (``Authorization: Bearer <jwt>``) for analysts, verified
-  against the identity provider's keys, with IdP roles mapped to scopes.
+  against the identity provider's keys, with IdP roles mapped to scopes;
+* OAuth2 client-credentials access tokens issued by ``/v1/oauth/token``.
+
+Verified managed keys and OAuth2 tokens are cached briefly (bounded, and
+cleared at once on revocation or rotation) so the scoring hot path does not hit
+the database on every request.
 
 Scopes form a small hierarchy: ``admin`` > ``write`` > ``read``; ``score`` is
 separate (integrations that only score transactions). Every authenticated
@@ -17,8 +22,8 @@ import hmac
 import json
 import logging
 import os
-import random
 import threading
+import time
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -63,7 +68,7 @@ def _master_candidates():
     previous = os.getenv("SENTINEL_API_KEY_PREVIOUS")
     until = os.getenv("SENTINEL_API_KEY_PREVIOUS_UNTIL")
     if previous and until:
-        from datetime import datetime, timezone
+        from datetime import timezone
 
         try:
             cutoff = datetime.fromisoformat(until.replace("Z", "+00:00"))
@@ -74,6 +79,11 @@ def _master_candidates():
             return
         if datetime.now(timezone.utc) < cutoff:
             yield "master-previous", previous
+
+
+def _master_key_candidates() -> List[str]:
+    """The master key values accepted right now (current first, then the previous one inside its window)."""
+    return [value for _label, value in _master_candidates() if value]
 
 
 def effective_scopes(scopes: List[str]) -> set:
@@ -101,16 +111,84 @@ def authenticate_key(api_key: Optional[str]) -> Optional[Dict]:
                 return {"key_id": label, "name": label, "scopes": ["*"], "tenant_id": None, "kind": "master"}
 
     if api_key.startswith("sk_"):
+        fingerprint = hashlib.sha256(api_key.encode()).hexdigest()
+        cached = _cache_get(_verified_key_cache, fingerprint)
+        if cached is not _MISS:
+            return dict(cached) if cached else None
         try:
             from .api_key_manager import api_key_manager
 
             principal = api_key_manager.verify_key(api_key)
-            if principal:
-                principal["kind"] = "api_key"
-            return principal
-        except Exception as exc:  # DB unavailable must not grant access
+        except Exception as exc:  # DB unavailable must not grant access (and is not cached)
             logger.warning("Managed key verification failed: %s", exc)
+            return None
+        if principal:
+            principal["kind"] = "api_key"
+        _cache_put(_verified_key_cache, fingerprint, principal, _KEY_CACHE_TTL_SECONDS)
+        return dict(principal) if principal else None
     return None
+
+
+# ─────────────────────────────── Verification cache ───────────────────────────────
+
+_KEY_CACHE_TTL_SECONDS = float(os.getenv("API_KEY_CACHE_TTL_SECONDS", "60"))
+_OAUTH_CACHE_TTL_SECONDS = 30.0
+_CACHE_MAX_ENTRIES = 10_000
+_MISS = object()
+_verified_key_cache: Dict[str, tuple] = {}  # sha256(key) -> (expires_at, epoch, principal | None)
+_oauth_token_cache: Dict[str, tuple] = {}   # sha256(token) -> (expires_at, epoch, principal)
+_cache_lock = threading.Lock()
+_cache_epoch = 0  # bumped on revocation/rotation so every cached verdict expires at once
+
+
+def invalidate_key_cache() -> None:
+    global _cache_epoch
+    with _cache_lock:
+        _cache_epoch += 1
+        _verified_key_cache.clear()
+        _oauth_token_cache.clear()
+
+
+def _cache_get(cache: Dict[str, tuple], key: str):
+    entry = cache.get(key)
+    if entry and entry[0] > time.monotonic() and entry[1] == _cache_epoch:
+        return entry[2]
+    return _MISS
+
+
+def _cache_put(cache: Dict[str, tuple], key: str, value, ttl: float) -> None:
+    """Insert with a hard size bound, so presenting many distinct (even invalid) keys can't grow memory."""
+    now = time.monotonic()
+    with _cache_lock:
+        if len(cache) >= _CACHE_MAX_ENTRIES:
+            for k in [k for k, (exp, _e, _v) in cache.items() if exp <= now]:
+                del cache[k]
+        if len(cache) >= _CACHE_MAX_ENTRIES:
+            for k, _ in sorted(cache.items(), key=lambda item: item[1][0])[: max(1, len(cache) // 10)]:
+                del cache[k]
+        cache[key] = (now + ttl, _cache_epoch, value)
+
+
+def authenticate_oauth_token(token: str) -> Optional[Dict]:
+    """An OAuth2 client-credentials access token issued by /v1/oauth/token."""
+    fingerprint = hashlib.sha256(token.encode()).hexdigest()
+    cached = _cache_get(_oauth_token_cache, fingerprint)
+    if cached is not _MISS:
+        return dict(cached)
+    try:
+        from .oauth2 import oauth2_service
+
+        record = oauth2_service.validate_token(token)
+    except Exception as exc:
+        logger.warning("OAuth2 token verification failed: %s", exc)
+        return None
+    if not record:
+        return None
+    principal = {"key_id": f"oauth:{record['client_id']}", "name": record["client_id"],
+                 "scopes": [s for s in record.get("scopes", []) if s], "tenant_id": record.get("tenant_id"),
+                 "kind": "oauth2"}
+    _cache_put(_oauth_token_cache, fingerprint, principal, _OAUTH_CACHE_TTL_SECONDS)
+    return dict(principal)
 
 
 # ─────────────────────────────── OIDC / SSO ───────────────────────────────
@@ -222,11 +300,10 @@ oidc = OIDCVerifier()
 def authenticate(api_key: Optional[str] = None, bearer: Optional[str] = None) -> Optional[Dict]:
     """Resolve any supported credential to a principal."""
     if bearer:
-        principal = oidc.verify(bearer)
-        if principal:
-            return principal
-        # A bearer value may also be an API key (some gateways only forward Authorization)
-        return authenticate_key(bearer)
+        # A JWT has three dot-separated parts; anything else may be an OAuth2 token or an API key
+        # (some gateways only forward Authorization).
+        principal = oidc.verify(bearer) if bearer.count(".") == 2 else None
+        return principal or authenticate_oauth_token(bearer) or authenticate_key(bearer)
     return authenticate_key(api_key)
 
 
@@ -240,9 +317,10 @@ ADMIN_PREFIXES = (
     "/v1/admin/api-keys", "/v1/admin/rules/reset", "/v1/admin/rules/shadow/promote", "/v1/admin/chaos",
     "/v1/admin/ml/", "/v1/admin/ab/", "/v1/admin/lists/import",
     "/v1/admin/consortium/", "/v1/admin/models/", "/v1/admin/compliance/", "/v1/admin/integrations/",
+    "/v1/admin/model-artifacts/", "/v1/admin/drift/", "/v1/admin/bulk/", "/v1/oauth/clients",
 )
 # Admin even for reads: credentials, and everything held about one person (data subject access).
-ADMIN_ALWAYS_PREFIXES = ("/v1/admin/api-keys", "/v1/admin/compliance/subject")
+ADMIN_ALWAYS_PREFIXES = ("/v1/admin/api-keys", "/v1/admin/compliance/subject", "/v1/oauth/clients")
 
 
 def required_scope(method: str, path: str) -> Optional[str]:
@@ -277,6 +355,8 @@ async def verify_api_key(
             status_code=403,
             detail=f"This credential lacks the '{needed}' permission required for {request.method} {request.url.path}",
         )
+    if principal.get("kind") in ("api_key", "oauth2"):
+        request.state.api_key_record = principal  # compatibility with stage-era handlers
     tenant = principal.get("tenant_id")
     if tenant and request.method not in ("GET", "HEAD", "OPTIONS"):
         from .tenancy import PLATFORM_ONLY_PREFIXES
@@ -290,6 +370,18 @@ async def verify_api_key(
 
     set_current_tenant(tenant)
     return api_key or "bearer"
+
+
+def require_scope(scope: str):
+    """Per-route scope dependency for routers outside the central policy: Depends(require_scope("write"))."""
+
+    async def _checker(request: Request, key=Security(verify_api_key)):
+        principal = getattr(request.state, "principal", None) or {}
+        if not has_scope(principal, scope):
+            raise HTTPException(status_code=403, detail=f"This credential lacks the '{scope}' permission")
+        return key
+
+    return _checker
 
 
 def current_actor(request: Request, fallback: Optional[str] = None) -> Optional[str]:
@@ -309,38 +401,47 @@ def current_actor(request: Request, fallback: Optional[str] = None) -> Optional[
 class SentinelInsider:
     """Insider (employee) risk analytics.
 
-    Signals: historical baseline, bulk export (DLP), restricted-branch access and
-    off-hours access. Scores are deterministic for a given input so analysts can
-    reproduce a result.
+    Only observed facts count: staff on the operator's watchlist (SUSPICIOUS_STAFF_IDS),
+    a bulk export reported by DLP, access to a restricted branch (RESTRICTED_BRANCH_IDS)
+    and off-hours access. No random or synthetic inputs, so analysts can reproduce a result.
     """
 
-    RESTRICTED_BRANCHES = {"B099"}
-    WATCHLIST = {"STAFF_001": "HISTORICAL_SUSPICIOUS_BEHAVIOR"}
-    EXFIL_SUSPECTS = {"STAFF_ADMIN_MALICIOUS"}
+    RESTRICTED_BRANCHES = {
+        b.strip() for b in os.getenv("RESTRICTED_BRANCH_IDS", "B099").split(",") if b.strip()
+    }
 
     def __init__(self):
         self.staff_list = ["STAFF_001", "STAFF_002", "STAFF_ADMIN"]
+        self.suspicious_staff = {
+            value.strip()
+            for value in os.getenv("SUSPICIOUS_STAFF_IDS", "").split(",")
+            if value.strip()
+        }
 
-    @staticmethod
-    def _baseline(staff_id: str) -> int:
-        return int(hashlib.sha256(staff_id.encode()).hexdigest(), 16) % 16
-
-    def score_staff(self, staff_id: str, branch_id: str = "HQ", access_time: Optional[int] = None) -> Dict:
-        risk_score = self._baseline(staff_id)
+    def score_staff(
+        self,
+        staff_id: str,
+        branch_id: str = "HQ",
+        access_time: Optional[int] = None,
+        bulk_export: bool = False,
+    ) -> Dict:
+        """Score observable insider indicators without random or synthetic inputs."""
+        risk_score = 0
         alerts = []
 
-        if staff_id in self.WATCHLIST:
+        if staff_id in self.suspicious_staff:
             risk_score += 60
-            alerts.append(self.WATCHLIST[staff_id])
-        if staff_id in self.EXFIL_SUSPECTS:
+            alerts.append("HISTORICAL_SUSPICIOUS_BEHAVIOR")
+
+        if bulk_export:
             risk_score += 40
             alerts.append("POTENTIAL_DATA_EXFILTRATION_BULK_EXPORT")
+
         if branch_id in self.RESTRICTED_BRANCHES:
             risk_score += 30
             alerts.append("RESTRICTED_BRANCH_ACCESS_ATTEMPT")
 
-        current_hour = access_time if access_time is not None else datetime.now().hour
-        if current_hour < 5 or current_hour > 22:
+        if access_time is not None and (access_time < 5 or access_time > 22):
             risk_score += 25
             alerts.append("OFF_HOURS_SYSTEM_ACCESS")
 
@@ -355,15 +456,23 @@ class SentinelInsider:
 
 
 class SentinelAuth:
-    """Mock device-bound authentication (OTP replacement) used by the demo."""
-
-    def __init__(self):
-        self.methods = ["CRYPTO_SIGNATURE", "DEVICE_BINDING", "BIOMETRIC_PASSKEY"]
+    """Authentication adapter with no fabricated production approval."""
 
     def authorize(self, user_id: str) -> Dict:
+        """Return an explicit unavailable state until a real provider is configured."""
+        if os.getenv("ENV", "development").lower() == "production":
+            return {
+                "auth_method": "UNAVAILABLE",
+                "status": "AUTH_PROVIDER_NOT_CONFIGURED",
+                "token_verification": "NONE",
+                "otp_used": False,
+            }
+
+        # This is a deterministic local development fixture, never a production path.
         return {
-            "auth_method": random.choice(self.methods),
-            "status": "SUCCESS",
-            "token_verification": "VALID_DEVICE_BOUND",
+            "auth_method": "DEVELOPMENT_FIXTURE",
+            "status": "AUTH_PROVIDER_NOT_CONFIGURED",
+            "token_verification": "NOT_CONFIGURED",
             "otp_used": False,
         }
+

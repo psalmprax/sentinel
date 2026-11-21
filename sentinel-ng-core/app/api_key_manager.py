@@ -1,7 +1,7 @@
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from sqlmodel import Field, Session, SQLModel, select
@@ -22,7 +22,7 @@ class APIKey(SQLModel, table=True):
     is_active: bool = Field(default=True)
     expires_at: Optional[str] = None
     last_used_at: Optional[str] = None
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class APIKeyManager:
@@ -118,7 +118,15 @@ class APIKeyManager:
             api_key.is_active = False
             session.add(api_key)
             session.commit()
-            return True
+        self._invalidate_auth_cache()
+        return True
+
+    @staticmethod
+    def _invalidate_auth_cache() -> None:
+        """Revocation and rotation take effect at once in this process, whatever the cache TTL."""
+        from .security import invalidate_key_cache
+
+        invalidate_key_cache()
 
     def list_keys(self, tenant_id: Optional[str] = None) -> List[dict]:
         with Session(engine) as session:

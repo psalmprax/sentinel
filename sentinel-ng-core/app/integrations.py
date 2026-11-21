@@ -40,6 +40,14 @@ class ProviderError(RuntimeError):
     pass
 
 
+def production() -> bool:
+    return os.getenv("ENV", "development").strip().lower() == "production"
+
+
+class NotConfiguredError(ProviderError):
+    """Raised in production instead of simulating: a fraud action must never report a success that didn't happen."""
+
+
 class ProviderStatus:
     def __init__(self, name: str, kind: str):
         self.name, self.kind = name, kind
@@ -247,7 +255,11 @@ class SmsGateway:
     SMS_PROVIDER=termii        TERMII_API_KEY, TERMII_SENDER_ID, TERMII_CHANNEL (dnd|generic), TERMII_BASE_URL
     SMS_PROVIDER=africastalking AT_USERNAME, AT_API_KEY, AT_SENDER_ID, AT_BASE_URL
     SMS_PROVIDER=twilio        TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM
-    unset                      simulated: messages are logged, not sent
+    SMS_PROVIDER=http          the bank's own notification service: NOTIFICATION_PROVIDER_URL and
+                               NOTIFICATION_PROVIDER_API_KEY (POST {url}/messages); also used when
+                               NOTIFICATIONS_ENABLED=true and SMS_PROVIDER is unset
+    unset                      simulated outside production (messages are logged, not sent);
+                               in production nothing is sent and NotConfiguredError is raised
     """
 
     def __init__(self) -> None:
@@ -260,14 +272,21 @@ class SmsGateway:
                     "twilio": ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM"]}
         if p in required and all(os.getenv(k) for k in required[p]):
             return p
+        if (p == "http" or (not p and os.getenv("NOTIFICATIONS_ENABLED", "false").lower() == "true")) \
+                and http_notification_configured():
+            return "http"
         return "simulated"
 
     async def send(self, phone: str, message: str) -> Dict[str, Any]:
         to = to_e164_ng(phone)
         provider = self.provider
         if provider == "simulated":
+            if production():
+                raise NotConfiguredError("No SMS provider is configured; the customer was not alerted")
             logger.info("[SMS simulated -> %s] %s", to, message)
             return {"provider": "simulated", "simulated": True, "to": to}
+        if provider == "http":
+            return await send_http_notification(self.client, "sms", to, message)
         if provider == "termii":
             base = os.getenv("TERMII_BASE_URL", "https://api.ng.termii.com").rstrip("/")
             resp = await self.client.request("POST", f"{base}/api/sms/send", json_body={
@@ -295,19 +314,47 @@ class SmsGateway:
         return {"provider": "twilio", "simulated": False, "to": to, "message_id": resp.json().get("sid")}
 
 
+def http_notification_configured() -> bool:
+    return bool(os.getenv("NOTIFICATION_PROVIDER_URL", "").strip() and os.getenv("NOTIFICATION_PROVIDER_API_KEY", "").strip())
+
+
+async def send_http_notification(client: "ResilientClient", channel: str, recipient: str, message: str,
+                                 subject: str = "") -> Dict[str, Any]:
+    """The bank's own notification service: POST {NOTIFICATION_PROVIDER_URL}/messages."""
+    base = os.environ["NOTIFICATION_PROVIDER_URL"].strip().rstrip("/")
+    resp = await client.request(
+        "POST", f"{base}/messages",
+        json_body={"channel": channel, "recipient": recipient, "message": message, "subject": subject},
+        headers={"Authorization": f"Bearer {os.environ['NOTIFICATION_PROVIDER_API_KEY'].strip()}"},
+    )
+    data = resp.json() if resp.content else {}
+    return {"provider": "http", "simulated": False, "to": recipient, "message_id": data.get("id") or data.get("message_id")}
+
+
 # ─────────────────────────────── Email ───────────────────────────────
 
 class EmailGateway:
     """SMTP (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM, SMTP_STARTTLS); simulated when unset."""
 
+    def __init__(self) -> None:
+        self.client = ResilientClient("email", "email", timeout=10, retries=2)
+
     @property
     def provider(self) -> str:
-        return "smtp" if os.getenv("SMTP_HOST") and os.getenv("SMTP_FROM") else "simulated"
+        if os.getenv("SMTP_HOST") and os.getenv("SMTP_FROM"):
+            return "smtp"
+        if os.getenv("NOTIFICATIONS_ENABLED", "false").lower() == "true" and http_notification_configured():
+            return "http"
+        return "simulated"
 
     async def send(self, to: str, subject: str, body: str) -> Dict[str, Any]:
         if self.provider == "simulated":
+            if production():
+                raise NotConfiguredError("No email provider is configured; the customer was not alerted")
             logger.info("[EMAIL simulated -> %s | %s] %s", to, subject, body)
             return {"provider": "simulated", "simulated": True, "to": to}
+        if self.provider == "http":
+            return await send_http_notification(self.client, "email", to, body, subject)
         import smtplib
         from email.message import EmailMessage
 
@@ -344,6 +391,11 @@ class CoreBankingClient:
     CORE_BANKING_SIGNING_SECRET   HMAC secret; requests carry X-Sentinel-Timestamp / X-Sentinel-Signature
     CORE_BANKING_CLIENT_CERT/KEY  client certificate for mutual TLS
     CORE_BANKING_CA_BUNDLE        CA bundle for the facade's certificate
+    CORE_BANKING_API_KEY          optional bearer token
+    CORE_BANKING_MTLS_CERT_PATH / _KEY_PATH / _CA_PATH   alternative mTLS names (validated at boot)
+
+    Outside production an unconnected core is simulated and every result says so. In production
+    nothing is simulated: reversals and restrictions raise NotConfiguredError.
 
     Contract (see docs/INTEGRATIONS.md):
       POST   /reversals                            {transaction_id, reason}           -> {reference}
@@ -365,21 +417,35 @@ class CoreBankingClient:
 
     @property
     def client(self) -> ResilientClient:
-        cert = None
+        from .tls_client import mtls_client_kwargs
+
+        cert, verify = None, os.getenv("CORE_BANKING_CA_BUNDLE") or True
         if os.getenv("CORE_BANKING_CLIENT_CERT"):
             cert = (os.environ["CORE_BANKING_CLIENT_CERT"], os.getenv("CORE_BANKING_CLIENT_KEY"))
-        return ResilientClient("core_banking", "core_banking", timeout=10, retries=2, cert=cert,
-                               verify=os.getenv("CORE_BANKING_CA_BUNDLE") or True,
+        mtls = mtls_client_kwargs("CORE_BANKING")  # raises on half-configured material
+        cert, verify = mtls.get("cert", cert), mtls.get("verify", verify)
+        return ResilientClient("core_banking", "core_banking", timeout=10, retries=2, cert=cert, verify=verify,
                                signing_secret=os.getenv("CORE_BANKING_SIGNING_SECRET"))
+
+    @staticmethod
+    def _headers() -> Dict[str, str]:
+        key = os.getenv("CORE_BANKING_API_KEY", "").strip()
+        return {"Authorization": f"Bearer {key}"} if key else {}
+
+    @staticmethod
+    def _refuse_simulation(action: str) -> None:
+        if production():
+            raise NotConfiguredError(f"Core banking is not connected (CORE_BANKING_URL unset); {action} was not performed")
 
     async def reverse(self, transaction_id: str, reason: str) -> Dict[str, Any]:
         if not self.live:
+            self._refuse_simulation("the reversal")
             logger.info("[CORE simulated] reverse %s: %s", transaction_id, reason)
             return {"status": "success", "simulated": True, "core_reference_id": f"SIM-REV-{transaction_id[-6:]}",
                     "message": "Simulated: no core banking system is connected, so no funds moved."}
         resp = await self.client.request("POST", f"{self.base}/reversals",
                                          json_body={"transaction_id": transaction_id, "reason": reason},
-                                         idempotency_key=f"reverse-{transaction_id}")
+                                         headers=self._headers(), idempotency_key=f"reverse-{transaction_id}")
         data = resp.json()
         return {"status": "success", "simulated": False, "core_reference_id": data.get("reference"),
                 "message": data.get("message", "Reversal accepted by core banking")}
@@ -387,23 +453,27 @@ class CoreBankingClient:
     async def restrict(self, account_id: str, reason: str) -> Dict[str, Any]:
         """Place a Post-No-Debit restriction (how Nigerian cores freeze outbound movement)."""
         if not self.live:
+            self._refuse_simulation("the Post-No-Debit restriction")
             return {"status": "success", "simulated": True, "restriction": "PND"}
         resp = await self.client.request("POST", f"{self.base}/accounts/{account_id}/restrictions",
-                                         json_body={"type": "PND", "reason": reason},
+                                         json_body={"type": "PND", "reason": reason}, headers=self._headers(),
                                          idempotency_key=f"pnd-{account_id}-{uuid.uuid4().hex[:8]}")
         return {"status": "success", "simulated": False, "restriction": "PND", "reference": resp.json().get("reference")}
 
     async def lift_restriction(self, account_id: str) -> Dict[str, Any]:
         if not self.live:
+            self._refuse_simulation("lifting the restriction")
             return {"status": "success", "simulated": True}
-        resp = await self.client.request("DELETE", f"{self.base}/accounts/{account_id}/restrictions/PND")
+        resp = await self.client.request("DELETE", f"{self.base}/accounts/{account_id}/restrictions/PND",
+                                         headers=self._headers())
         return {"status": "success", "simulated": False, "reference": resp.json().get("reference")}
 
     async def contact(self, account_id: str) -> Optional[Dict[str, Any]]:
         if not self.live:
             return None
         try:
-            resp = await self.client.request("GET", f"{self.base}/customers/{account_id}/contact")
+            resp = await self.client.request("GET", f"{self.base}/customers/{account_id}/contact",
+                                             headers=self._headers())
             return resp.json()
         except (ProviderError, CircuitOpenError) as exc:
             logger.warning("Contact lookup for %s failed: %s", account_id, exc)

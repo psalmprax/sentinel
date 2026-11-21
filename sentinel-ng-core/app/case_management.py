@@ -1,4 +1,5 @@
-from datetime import datetime
+import os
+from datetime import datetime, timezone
 import secrets
 from typing import List, Optional
 
@@ -47,8 +48,8 @@ class FraudCase(SQLModel, table=True):
     resolved_by: Optional[str] = None
     resolved_at: Optional[str] = None
     
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
-    updated_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class CaseComment(SQLModel, table=True):
@@ -58,7 +59,7 @@ class CaseComment(SQLModel, table=True):
     case_id: str
     author: str
     content: str
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class CaseAttachment(SQLModel, table=True):

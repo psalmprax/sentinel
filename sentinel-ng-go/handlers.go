@@ -188,32 +188,27 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 			Flags:             strings.Join(result.Flags, ","),
 			Analysis:          result.Analysis,
 		}
-		return tx.Create(&assessment).Error
+		if err := tx.Create(&assessment).Error; err != nil {
+			return err
+		}
+		// The alert is committed with the assessment (transactional outbox), so it survives a NATS outage.
+		if result.Score > alertPublishScore {
+			return enqueueEvent(tx, "sentinel.risk.alert", alertPayload(txn, assessment))
+		}
+		return nil
 	})
 
 	if errors.Is(err, errDuplicate) {
-		return errorJSON(c, fiber.StatusConflict, "Transaction '"+txn.TransactionID+"' has already been scored")
+		return replayScore(c, txn, started)
 	}
 	if err != nil {
 		log.Printf("score %s failed: %v", txn.TransactionID, err)
 		return errorJSON(c, fiber.StatusInternalServerError, "Failed to score transaction")
 	}
 
+	// Publish now when the broker is up; otherwise the flusher sends it later.
 	if result.Score > alertPublishScore {
-		PublishEvent("sentinel.risk.alert", map[string]interface{}{
-			"transaction_id":     assessment.TransactionID,
-			"risk_score":         assessment.RiskScore,
-			"risk_level":         assessment.RiskLevel,
-			"recommended_action": assessment.RecommendedAction,
-			"flags":              assessment.Flags,
-			"analysis":           assessment.Analysis,
-			"sender_id":          txn.SenderID,
-			"receiver_id":        txn.ReceiverID,
-			"amount":             txn.Amount,
-			"currency":           txn.Currency,
-			"channel":            txn.Channel,
-			"location":           txn.Location,
-		})
+		FlushOutbox(ctx, DB, 50)
 	}
 
 	return c.JSON(ScoreResponse{
@@ -230,6 +225,51 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 }
 
 var errDuplicate = errors.New("duplicate transaction")
+
+func alertPayload(txn Transaction, a RiskAssessment) map[string]interface{} {
+	return map[string]interface{}{
+		"transaction_id":     a.TransactionID,
+		"risk_score":         a.RiskScore,
+		"risk_level":         a.RiskLevel,
+		"recommended_action": a.RecommendedAction,
+		"flags":              a.Flags,
+		"analysis":           a.Analysis,
+		"sender_id":          txn.SenderID,
+		"receiver_id":        txn.ReceiverID,
+		"amount":             txn.Amount,
+		"currency":           txn.Currency,
+		"channel":            txn.Channel,
+		"location":           txn.Location,
+	}
+}
+
+// replayScore makes retries safe: the same transaction sent again (for example after a
+// timeout) gets the original decision rather than an error or a second scoring. A
+// different payment reusing the ID is a conflict.
+func replayScore(c *fiber.Ctx, req Transaction, started time.Time) error {
+	var stored Transaction
+	var a RiskAssessment
+	if err := DB.First(&stored, "transaction_id = ?", req.TransactionID).Error; err != nil {
+		return errorJSON(c, fiber.StatusConflict, "Transaction '"+req.TransactionID+"' has already been scored")
+	}
+	if stored.SenderID != req.SenderID || stored.ReceiverID != req.ReceiverID || stored.Amount != req.Amount {
+		return errorJSON(c, fiber.StatusConflict,
+			"Transaction '"+req.TransactionID+"' has already been scored with different details")
+	}
+	if err := DB.Where("transaction_id = ?", req.TransactionID).Order("id DESC").First(&a).Error; err != nil {
+		return errorJSON(c, fiber.StatusConflict, "Transaction '"+req.TransactionID+"' exists without an assessment")
+	}
+	c.Set("Idempotent-Replayed", "true")
+	var flags []string
+	if a.Flags != "" {
+		flags = strings.Split(a.Flags, ",")
+	}
+	return c.JSON(ScoreResponse{
+		TransactionID: a.TransactionID, RiskScore: a.RiskScore, RiskLevel: a.RiskLevel,
+		RecommendedAction: a.RecommendedAction, Flags: a.Flags, FlagList: flags, Analysis: a.Analysis,
+		LatencyMs: float64(time.Since(started).Microseconds()) / 1000.0, ScoredBy: "sentinel-ng-go",
+	})
+}
 
 // forUpdate adds SELECT ... FOR UPDATE on PostgreSQL (SQLite has no row locks).
 func forUpdate(tx *gorm.DB) *gorm.DB {

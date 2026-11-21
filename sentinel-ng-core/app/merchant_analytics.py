@@ -4,7 +4,7 @@ Tracks merchant terminal behavior to detect POS cloning, collusion, and skimming
 """
 import logging
 from typing import Optional, List
-from sqlmodel import SQLModel, Field
+from sqlmodel import SQLModel, Field, Session
 
 logger = logging.getLogger("sentinel.merchant")
 
@@ -60,11 +60,17 @@ class MerchantAnalyticsService:
                     risk_boost += 15
 
             # Card testing pattern (many small transactions)
-            if amount < 100 and profile.total_transactions > 50:
-                recent_small_ratio = 0.3  # Mock: in production, calculate from recent window
-                if recent_small_ratio > 0.2:
+            if amount < 100 and profile.total_transactions > 20:
+                recent_small_ratio = self._get_recent_small_ratio(terminal_id)
+                if recent_small_ratio is not None and recent_small_ratio > 0.2:
                     flags.append("POSSIBLE_CARD_TESTING")
                     risk_boost += 20
+                    logger.warning(
+                        "[POS] Card testing suspected on %s: small-txn ratio %.2f",
+                        terminal_id, recent_small_ratio,
+                    )
+                elif recent_small_ratio is None:
+                    logger.info("[POS] Insufficient terminal history to evaluate card testing on %s", terminal_id)
 
             # Blacklisted terminal
             if profile.status == "BLACKLISTED":
@@ -78,5 +84,45 @@ class MerchantAnalyticsService:
             "risk_boost": risk_boost,
             "merchant_status": profile.status if profile else "UNKNOWN"
         }
+
+    def _get_recent_small_ratio(self, terminal_id: str, window_size: int = 20) -> Optional[float]:
+        """
+        Fraction of the terminal's most recent transactions below the
+        small-amount threshold. Returns None when there is insufficient
+        history (fewer than 10 samples) — callers must not guess.
+        Result is cached for 5 minutes to keep this off the hot path.
+        """
+        try:
+            from .redis_cache import cache
+
+            cache_key = f"merchant:small_ratio:{terminal_id}"
+            cached = cache.get_json(cache_key)
+            if cached is not None:
+                return cached.get("ratio")
+
+            from sqlmodel import select
+            from .database import engine
+            from .models import Transaction
+
+            with Session(engine) as session:
+                statement = (
+                    select(Transaction)
+                    .where(Transaction.terminal_id == terminal_id)
+                    .order_by(Transaction.timestamp.desc())
+                    .limit(window_size)
+                )
+                recent = session.exec(statement).all()
+
+            if len(recent) < 10:
+                return None
+
+            small_count = sum(1 for txn in recent if txn.amount < 100)
+            ratio = round(small_count / len(recent), 4)
+            cache.set_json(cache_key, {"ratio": ratio}, ttl=300)
+            return ratio
+        except Exception as exc:
+            logger.error("[POS] Small-ratio lookup failed for %s: %s", terminal_id, exc)
+            return None
+
 
 merchant_service = MerchantAnalyticsService()

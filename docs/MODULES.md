@@ -6,7 +6,7 @@
 
 | Status | Meaning |
 |---|---|
-| **Core** | In the live decision or case path. Reviewed and covered by the 2.3–2.5 test suites. |
+| **Core** | In the live decision or case path. Reviewed and covered by the 2.3–2.6 test suites. |
 | **Platform** | Infrastructure every request relies on. Reviewed and tested. |
 | **Integration** | Talks to an outside system. Live when configured, simulated otherwise; the **System** page shows which. |
 | **Experimental** | Uses fixed, random or synthetic inputs. Switched off unless `SENTINEL_EXPERIMENTAL=true`: its endpoints return 404 and it adds nothing to scores. |
@@ -33,10 +33,18 @@
 | `kyc_screening.py` | Watch-list screening (lists are simulated until a screening provider is connected) |
 | `investigator.py` | Case narratives (LLM with a deterministic fallback) |
 | `compliance.py` | Log redaction, retention, data-subject export |
+| `geo_intelligence.py`, `merchant_analytics.py` | Observed geography (impossible travel, device territory) and terminal history in the base rules; the fixed regional risk table only scores when experimental modules are on |
+| `entity_resolution.py`, `graph_store.py`, `funds_tracer.py` | Identifier clusters, the persisted transaction graph (restored at start-up) and follow-the-money tracing |
+| `payment_hold.py` | Settlement holds with a review deadline and an expiry sweeper |
+| `explainer.py` | Line-by-line score explanations from the base rules' trace |
+| `behavioral_biometrics.py` | Per-account typing and navigation baselines |
+| `drift_monitor.py`, `shadow_replay.py` | Feature drift (PSI) and replay of stored history against a candidate model |
+| `model_governance.py` | Lineage (SHA-256) and approval workflow for model files on disk; outcome-trained models stay in `model_registry.py` |
+| `bulk_scoring.py` | Asynchronous batch scoring jobs |
 
 ## Platform
 
-`main.py`, `database.py`, `migrations.py` (plus Alembic), `security.py`, `tenancy.py`, `ip_allowlist.py`, `tenant_service.py`, `multi_tenant.py`, `shared_state.py`, `audit.py`, `audit_routes.py`, `api_key_manager.py`, `api_key_routes.py`, `tenant_api.py`, `broker.py`, `worker.py`, `websockets.py`, `metrics.py`, `metrics_routes.py`, `telemetry.py`, `experimental.py`, `bootstrap.py`, `models.py`.
+`main.py`, `config.py` (production start-up checks), `jurisdictions/` and `jurisdiction_routes.py` (country packs), `tls_client.py` (mTLS material), `oauth2.py` (client-credentials tokens), `database.py`, `migrations.py` (plus Alembic), `security.py`, `tenancy.py`, `ip_allowlist.py`, `tenant_service.py`, `multi_tenant.py`, `shared_state.py`, `audit.py`, `audit_routes.py`, `api_key_manager.py`, `api_key_routes.py`, `tenant_api.py`, `broker.py`, `worker.py`, `websockets.py`, `metrics.py`, `metrics_routes.py`, `telemetry.py`, `experimental.py`, `bootstrap.py`, `models.py`.
 
 ## Integration
 
@@ -44,7 +52,8 @@
 |---|---|
 | `integrations.py` | Core banking (`CORE_BANKING_URL`), SMS (`SMS_PROVIDER`), SMTP, Play Integrity |
 | `notifications.py`, `core_banking_adapter.py` | Thin wrappers over `integrations.py` |
-| `nibss_adapter.py` | NIBSS keys are set (requires NIBSS onboarding) |
+| `nibss_adapter.py` | NIBSS keys are set (requires NIBSS onboarding); endpoints answer 503 rather than a made-up result when it isn't |
+| `federation_peer.py` | ECDH private-set-intersection lookups with configured peer banks |
 | `cbn_reporter.py`, `sar_generator.py`, `regulatory_reporter.py` | Produce report files; filing is done by the bank |
 
 ## Experimental (off by default)
@@ -65,6 +74,6 @@
 
 ## Not wired
 
-`alert_routing.py`, `backup_restore.py` (SQLite only; use `infra/backup/`), `device_fingerprint_v2.py`, `geo_intelligence.py`, `graphql_schema.py`, `kafka_adapter.py`, `merchant_analytics.py`, `oauth2.py` (SSO lives in `security.py`), `threeds_adapter.py`, `tenant_rate_limiter.py` (limits now live in `shared_state.py`), `webhooks.py`.
+`alert_routing.py`, `backup_restore.py` (SQLite only; use `infra/backup/`), `device_fingerprint_v2.py`, `graphql_schema.py`, `kafka_adapter.py`, `threeds_adapter.py`, `tenant_rate_limiter.py` (limits now live in `shared_state.py`), `webhooks.py`.
 
 `api_gateway.py`, `audit_export.py` and `chargeback.py` are imported by a few admin endpoints but have not been reviewed; none is reachable from scoring.

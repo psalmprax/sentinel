@@ -2,7 +2,7 @@
 Tenant-Aware API Endpoints
 Multi-bank scoring and case management with tenant isolation.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -179,7 +179,7 @@ async def score_transaction_tenant(
         channel=channel,
         location=location,
         description=description,
-        timestamp=datetime.utcnow().isoformat()
+        timestamp=datetime.now(timezone.utc).isoformat()
     )
     session.add(txn)
     session.commit()

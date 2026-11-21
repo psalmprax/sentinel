@@ -19,10 +19,10 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY . .
 
-# Run as an unprivileged user
+# Run as an unprivileged user with a fixed UID (matches runAsUser in Kubernetes)
 RUN useradd --create-home --uid 10001 sentinel \
-    && mkdir -p /tmp/sentinel_models /data/attachments \
-    && chown -R sentinel:sentinel /app /tmp/sentinel_models /data
+    && mkdir -p /app/data /app/models /tmp/sentinel /tmp/sentinel_models /data/attachments \
+    && chown -R sentinel:sentinel /app /tmp/sentinel /tmp/sentinel_models /data
 USER sentinel
 
 EXPOSE 8000

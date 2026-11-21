@@ -14,7 +14,7 @@ import csv
 import io
 import logging
 from typing import List, Dict, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger("sentinel.audit")
 
@@ -51,7 +51,7 @@ class AuditExporter:
             "Period", period.upper()
         ])
         writer.writerow([
-            "Generated", datetime.utcnow().isoformat()
+            "Generated", datetime.now(timezone.utc).isoformat()
         ])
         writer.writerow([])
 
@@ -111,7 +111,7 @@ class AuditExporter:
 
         writer.writerow(["Case Audit Trail"])
         writer.writerow(["Case ID", case_id])
-        writer.writerow(["Generated", datetime.utcnow().isoformat()])
+        writer.writerow(["Generated", datetime.now(timezone.utc).isoformat()])
         writer.writerow([])
 
         writer.writerow([
@@ -142,7 +142,7 @@ class AuditExporter:
         writer = csv.writer(output)
 
         writer.writerow(["ML Model Performance Report"])
-        writer.writerow(["Generated", datetime.utcnow().isoformat()])
+        writer.writerow(["Generated", datetime.now(timezone.utc).isoformat()])
         writer.writerow([])
 
         writer.writerow(["Metric", "Value"])
@@ -167,7 +167,7 @@ class AuditExporter:
         writer = csv.writer(output)
 
         writer.writerow(["Federation Activity Report"])
-        writer.writerow(["Generated", datetime.utcnow().isoformat()])
+        writer.writerow(["Generated", datetime.now(timezone.utc).isoformat()])
         writer.writerow([])
 
         # Alerts section
@@ -236,7 +236,7 @@ class AuditExporter:
 
         return {
             "report_type": "Executive Fraud Summary",
-            "generated_at": datetime.utcnow().isoformat(),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
             "period": "Last 30 Days",
             "fraud_overview": {
                 "total_cases_investigated": total_cases,

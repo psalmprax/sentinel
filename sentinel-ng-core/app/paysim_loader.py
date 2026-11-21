@@ -312,7 +312,7 @@ def train_on_paysim(csv_path: Optional[str] = None, n_samples: int = 50000) -> d
 
     # Train single model
     trainer = FraudModelTrainer()
-    single_metrics = trainer.train(X, y)
+    single_metrics = trainer.train(X, y, data_source="paysim")
 
     # Train ensemble
     ensemble = EnsembleScorer()

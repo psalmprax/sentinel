@@ -31,14 +31,17 @@ class NotificationService:
             return {"sms": True, "email": True}
 
     async def dispatch_fraud_alert(self, account_id: str, risk_level: Optional[RiskLevel], action: Action,
-                                   amount: float, location: str) -> Dict[str, Any]:
+                                   amount: float, location: str, phone_number: Optional[str] = None,
+                                   email_address: Optional[str] = None) -> Dict[str, Any]:
         """Tell the account holder about a frozen or held payment.
 
-        Contact details come from core banking. Without them nothing is sent (we never guess a number).
+        Contact details are the ones passed in, or else core banking's. Without them nothing is
+        sent (we never guess a number).
         """
         if action not in (Action.FREEZE, Action.MFA, Action.REVIEW):
             return {"sent": False, "reason": "no customer alert needed"}
-        contact = await core_banking.contact(account_id)
+        contact = ({"phone": phone_number, "email": email_address} if (phone_number or email_address)
+                   else await core_banking.contact(account_id))
         if not contact:
             logger.info("No contact details on file for %s; customer alert not sent", account_id)
             return {"sent": False, "reason": "no contact details (core banking not connected or no record)"}

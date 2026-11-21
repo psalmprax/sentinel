@@ -1,7 +1,10 @@
+import logging
 from typing import List, Dict, Optional
 from google import genai
 import os
 from .models import Action
+
+logger = logging.getLogger("sentinel.investigator")
 
 class SentinelInvestigator:
     def __init__(self):
@@ -78,22 +81,59 @@ class SentinelInvestigator:
             return f"{fallback}\n\n_LLM unavailable ({type(e).__name__}); rule-based narrative shown._"
 
 class SentinelFederation:
-    def __init__(self):
-        self.peer_nodes = ["ZENITH_NODE", "GTB_NODE", "KUDI_NODE", "OPAY_NODE"]
+    """
+    Federation mesh queries backed by the real inter-bank alert store.
+
+    There are no invented peers and no fabricated hit counts: results come
+    exclusively from InterBankAlert records that federation participants
+    actually shared. An empty/unavailable store yields an explicit
+    NO_FEDERATION_DATA / FEDERATION_NOT_CONFIGURED status, never synthetic intel.
+    """
 
     def query_mesh(self, receiver_id: str) -> Dict:
-        """
-        Mock federated query to cross-institution data mesh.
-        """
-        # Simulated responses from other banks
-        mule_hits = 0
-        if receiver_id == "ACC999":
-            mule_hits = 4 # High hit rate across banks
-            
+        from sqlmodel import Session, select
+        from .database import engine
+        from .multi_tenant import InterBankAlert
+
+        try:
+            with Session(engine) as session:
+                alerts = session.exec(
+                    select(InterBankAlert)
+                    .where(InterBankAlert.account_id == receiver_id)
+                    .where(InterBankAlert.status == "ACTIVE")
+                ).all()
+        except Exception as exc:
+            logger.error("[FEDERATION] Mesh query failed for %s: %s", receiver_id, exc)
+            return {
+                "mule_cluster_hits": 0,
+                "peer_nodes_queried": 0,
+                "threat_level": "UNKNOWN",
+                "status": "FEDERATION_NOT_CONFIGURED",
+            }
+
+        if not alerts:
+            return {
+                "mule_cluster_hits": 0,
+                "peer_nodes_queried": 0,
+                "threat_level": "LOW",
+                "status": "NO_FEDERATION_DATA",
+            }
+
+        contributing_banks = {alert.originating_bank_id for alert in alerts}
+        critical = any(alert.severity == "CRITICAL" for alert in alerts)
+        high = sum(1 for alert in alerts if alert.severity in ("HIGH", "CRITICAL"))
+        if critical or len(alerts) >= 3 or high >= 2:
+            threat_level = "CRITICAL"
+        elif high >= 1 or len(alerts) >= 2:
+            threat_level = "HIGH"
+        else:
+            threat_level = "ELEVATED"
+
         return {
-            "mule_cluster_hits": mule_hits,
-            "peer_nodes_queried": len(self.peer_nodes),
-            "threat_level": "CRITICAL" if mule_hits > 2 else "LOW"
+            "mule_cluster_hits": len(alerts),
+            "peer_nodes_queried": len(contributing_banks),
+            "threat_level": threat_level,
+            "status": "FEDERATION_OK",
         }
 
 class SovereignInvestigator:

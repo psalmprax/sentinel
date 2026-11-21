@@ -35,9 +35,8 @@ class GraphAgentTool(BaseTool):
 
     async def _arun(self, operation: str, account_id: str = "", depth: int = 3, **kwargs) -> str:
         """Execute graph operations asynchronously."""
-        # Graph operations in this mock/simplified implementation are CPU-bound,
-        # but in production they might involve async DB calls.
-        # We'll use the same logic but wrapped in async.
+        # Graph operations are CPU-bound in the in-memory analyzer; production
+        # deployments must provide a real graph backend before enabling this path.
         try:
             from .graph_network import fraud_graph
             result = self._execute_operation(operation, account_id, depth, fraud_graph, **kwargs)
@@ -64,7 +63,9 @@ class GraphAgentTool(BaseTool):
             result = self._execute_operation(operation, account_id, depth, fraud_graph, **kwargs)
             return self._format_result(result, operation, account_id)
         except ImportError:
-            logger.warning("Graph analyzer not initialized, returning mock data")
+            logger.error("Graph analyzer is unavailable")
+            if __import__("os").getenv("ENV", "development").lower() == "production":
+                return '{"status": "UNAVAILABLE", "error": "GRAPH_PROVIDER_NOT_CONFIGURED"}'
             return self._mock_result(operation, account_id, depth)
         except Exception as e:
             logger.error(f"Graph tool error: {str(e)}")

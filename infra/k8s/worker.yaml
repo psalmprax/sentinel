@@ -21,23 +21,53 @@ spec:
         labelSelector:
           matchLabels:
             app: sentinel-worker
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: sentinel-worker
-        image: sentinel-worker:latest  # Substitute with registry image in actual deployment
+        image: sentinel-registry.local/worker:2.0.1
+        imagePullPolicy: IfNotPresent
         command: ["python", "-m", "app.worker"]
         envFrom:
         - configMapRef:
             name: sentinel-config
         env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: database-url
+        - name: SENTINEL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: sentinel-api-key
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: jwt-secret
+        - name: REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: redis-url
         - name: GEMINI_API_KEY
           valueFrom:
             secretKeyRef:
               name: sentinel-secrets
               key: gemini-api-key
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
         resources:
           limits:
-            cpu: "500m"
-            memory: "512Mi"
+            cpu: "1000m"
+            memory: "1Gi"
           requests:
             cpu: "250m"
-            memory: "256Mi"
+            memory: "512Mi"

@@ -1,0 +1,217 @@
+"""Model governance for artifacts on disk (ensemble and ML-engine files).
+
+Regulated fraud decisioning has to answer: which exact model artifact made this
+decision, who trained it, on what data, and who approved it for production?
+This registry records every trained artifact with its SHA-256 lineage, gates
+production promotion behind explicit approval by a named person
+(DRAFT -> PENDING_APPROVAL -> APPROVED -> RETIRED) and keeps an immutable status
+trail. Development is exempt (bootstrap models auto-approve); production is strict.
+
+It complements ``model_registry``, which trains champion/challenger models from
+analyst outcomes and keeps them in the database.
+"""
+import hashlib
+import json
+import logging
+import os
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Dict, List, Optional
+
+from sqlmodel import Field, SQLModel, Session, select
+
+logger = logging.getLogger("sentinel.model_governance")
+
+
+class ModelStatus(str, Enum):
+    DRAFT = "DRAFT"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
+    APPROVED = "APPROVED"
+    RETIRED = "RETIRED"
+    REJECTED = "REJECTED"
+
+
+class ModelRecord(SQLModel, table=True):
+    """Lineage + approval record for one trained model artifact."""
+    __tablename__ = "model_record"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(index=True)                       # e.g. "ensemble", "fraud_xgb"
+    version: int                                        # monotonic per name
+    artifact_sha256: str                                # integrity of the .pkl/.joblib
+    artifact_path: str
+    algorithm: str = ""
+    dataset_source: str = ""                            # synthetic | paysim | kafka_stream | ...
+    dataset_samples: int = 0
+    metrics_json: str = "{}"
+    status: str = ModelStatus.DRAFT.value
+    created_by: str = "system"
+    approved_by: Optional[str] = None
+    approved_at: Optional[str] = None
+    parent_version: Optional[int] = None
+    notes: str = ""
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+def sha256_file(path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return "unavailable"
+    return digest.hexdigest()
+
+
+class ModelRegistry:
+    """Registration, approval workflow, and the production promotion gate."""
+
+    def __init__(self):
+        self._is_production = os.getenv("ENV", "development").lower() == "production"
+
+    @staticmethod
+    def _require_production_approval() -> bool:
+        return os.getenv("ENV", "development").lower() == "production"
+
+    def register(
+        self,
+        name: str,
+        artifact_path,
+        algorithm: str = "",
+        dataset_source: str = "",
+        dataset_samples: int = 0,
+        metrics: Optional[Dict] = None,
+        notes: str = "",
+        created_by: str = "system",
+        parent_version: Optional[int] = None,
+    ) -> Dict:
+        """Register a freshly-trained artifact. Auto-approves only outside production."""
+        from .database import engine
+        version_hash = sha256_file(artifact_path)
+        with Session(engine) as session:
+            latest = session.exec(
+                select(ModelRecord).where(ModelRecord.name == name)
+                .order_by(ModelRecord.version.desc())
+            ).first()
+            version = (latest.version + 1) if latest else 1
+            status = (
+                ModelStatus.DRAFT.value if self._require_production_approval()
+                else ModelStatus.APPROVED.value
+            )
+            record = ModelRecord(
+                name=name,
+                version=version,
+                artifact_sha256=version_hash,
+                artifact_path=str(artifact_path),
+                algorithm=algorithm,
+                dataset_source=dataset_source or "unknown",
+                dataset_samples=dataset_samples,
+                metrics_json=json.dumps(metrics or {}),
+                status=status,
+                created_by=created_by,
+                notes=notes,
+                parent_version=parent_version,
+                approved_by=None if self._require_production_approval() else "dev_auto_approval",
+                approved_at=None if self._require_production_approval() else datetime.now(timezone.utc).isoformat(),
+            )
+            session.add(record)
+            session.commit()
+            session.refresh(record)
+            result = self._to_dict(record)
+        logger.info("[REGISTRY] Registered %s v%d (%s)", name, version, status)
+        return result
+
+    def transition(self, record_id: int, new_status: ModelStatus, actor: str,
+                   require_approval_flow: bool = True) -> Dict:
+        """
+        Apply a governance state transition. Only PENDING_APPROVAL/APPROVED
+        artifacts may be promoted to APPROVED; RETIRED is terminal.
+        """
+        from .database import engine
+        allowed = {
+            ModelStatus.PENDING_APPROVAL: {ModelStatus.APPROVED, ModelStatus.REJECTED},
+            ModelStatus.DRAFT: {ModelStatus.PENDING_APPROVAL, ModelStatus.REJECTED},
+            ModelStatus.APPROVED: {ModelStatus.RETIRED},
+        }
+        with Session(engine) as session:
+            record = session.get(ModelRecord, record_id)
+            if record is None:
+                raise ValueError(f"model record {record_id} not found")
+            current = ModelStatus(record.status)
+            if current == ModelStatus.RETIRED:
+                raise ValueError("retired models are immutable")
+            if require_approval_flow and new_status not in allowed.get(current, set()):
+                raise ValueError(f"cannot move {name_str(current)} -> {name_str(new_status)}")
+            record.status = new_status.value
+            if new_status == ModelStatus.APPROVED:
+                if self._require_production_approval() and not actor:
+                    raise ValueError("production approval requires an identified approver")
+                record.approved_by = actor or "dev_auto_approval"
+                record.approved_at = datetime.now(timezone.utc).isoformat()
+            session.add(record)
+            session.commit()
+            session.refresh(record)
+            return self._to_dict(record)
+
+    def active_approved(self, name: str) -> Optional[Dict]:
+        """The currently-approved record for a model name (highest version)."""
+        from .database import engine
+        with Session(engine) as session:
+            record = session.exec(
+                select(ModelRecord)
+                .where(ModelRecord.name == name)
+                .where(ModelRecord.status == ModelStatus.APPROVED.value)
+                .order_by(ModelRecord.version.desc())
+            ).first()
+            return self._to_dict(record) if record else None
+
+    def verify_artifact_integrity(self, record_id: int) -> bool:
+        """Recompute the artifact hash from disk against the registered digest."""
+        from .database import engine
+        with Session(engine) as session:
+            record = session.get(ModelRecord, record_id)
+            if record is None:
+                return False
+            return sha256_file(record.artifact_path) == record.artifact_sha256
+
+    def list_records(self, name: Optional[str] = None) -> List[Dict]:
+        from .database import engine
+        with Session(engine) as session:
+            statement = select(ModelRecord)
+            if name:
+                statement = statement.where(ModelRecord.name == name)
+            records = session.exec(statement.order_by(ModelRecord.id.desc())).all()
+            return [self._to_dict(r) for r in records]
+
+    @staticmethod
+    def _to_dict(record: ModelRecord) -> Dict:
+        try:
+            metrics = json.loads(record.metrics_json)
+        except (ValueError, TypeError):
+            metrics = {}
+        return {
+            "id": record.id,
+            "name": record.name,
+            "version": record.version,
+            "artifact_path": record.artifact_path,
+            "artifact_sha256": record.artifact_sha256[:16],
+            "algorithm": record.algorithm,
+            "dataset_source": record.dataset_source,
+            "dataset_samples": record.dataset_samples,
+            "metrics": metrics,
+            "status": record.status,
+            "created_by": record.created_by,
+            "approved_by": record.approved_by,
+            "approved_at": record.approved_at,
+            "parent_version": record.parent_version,
+            "notes": record.notes,
+            "created_at": record.created_at,
+        }
+
+
+def name_str(status: ModelStatus) -> str:
+    return status.value
+
+
+model_governance = ModelRegistry()

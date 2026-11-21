@@ -268,6 +268,12 @@ class ModelRegistry:
             raise LookupError(f"Model {version} not found")
         if mv.status == "rejected" and not force:
             raise PermissionError(f"Model {version} did not pass evaluation: {mv.notes}")
+        if os.getenv("ENV", "development").lower() == "production":
+            # Four eyes: the person who trained a model cannot put it into production.
+            if not actor:
+                raise PermissionError("Promotion in production needs an identified approver")
+            if mv.created_by and actor == mv.created_by:
+                raise PermissionError("A model must be promoted by someone other than the person who trained it")
         for other in session.exec(select(ModelVersion).where(ModelVersion.status == "champion")).all():
             if other.version != version:
                 other.status = "retired"

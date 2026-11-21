@@ -11,7 +11,7 @@ import random
 import time
 import logging
 from typing import Dict, List, Tuple, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 
 logger = logging.getLogger("sentinel.ml.abtest")
@@ -99,7 +99,7 @@ class Experiment:
         self.challenger = challenger
         self.auto_rollback = auto_rollback
         self.status = ExperimentStatus.DRAFT
-        self.created_at = datetime.utcnow().isoformat()
+        self.created_at = datetime.now(timezone.utc).isoformat()
         self.started_at: Optional[str] = None
         self.concluded_at: Optional[str] = None
         self.winner: Optional[str] = None
@@ -107,7 +107,7 @@ class Experiment:
     def start(self):
         """Start the experiment."""
         self.status = ExperimentStatus.RUNNING
-        self.started_at = datetime.utcnow().isoformat()
+        self.started_at = datetime.now(timezone.utc).isoformat()
         logger.info(f"[A/B] Experiment {self.experiment_id} STARTED: "
                      f"{self.champion.name} ({self.champion.traffic_pct}%) vs "
                      f"{self.challenger.name} ({self.challenger.traffic_pct}%)")
@@ -162,7 +162,7 @@ class Experiment:
     def _rollback(self, reason: str):
         """Rollback to champion."""
         self.status = ExperimentStatus.ROLLED_BACK
-        self.concluded_at = datetime.utcnow().isoformat()
+        self.concluded_at = datetime.now(timezone.utc).isoformat()
         self.winner = self.champion.name
         logger.info(f"[A/B] Experiment {self.experiment_id} ROLLED BACK (reason: {reason})")
 
@@ -197,7 +197,7 @@ class Experiment:
             self.winner = self.champion.name
 
         self.status = ExperimentStatus.CONCLUDED
-        self.concluded_at = datetime.utcnow().isoformat()
+        self.concluded_at = datetime.now(timezone.utc).isoformat()
 
         result = {
             "experiment_id": self.experiment_id,

@@ -7,7 +7,7 @@ migration only adds nullable columns, so re-running is always safe.
 import logging
 
 from sqlalchemy import inspect
-from sqlmodel import text
+from sqlmodel import SQLModel, text
 
 from .database import engine
 
@@ -51,6 +51,17 @@ ADDITIVE_COLUMNS = [
     ("investigationreport", "escalated_at", "VARCHAR(40)"),
     ("fraudclaim", "due_at", "VARCHAR(40)"),
     ("paymentpreference", "language", "VARCHAR(16)"),
+    # Channel signals (crypto/VASP, POS merchant data, onboarding video liveness)
+    ("transaction", "crypto_asset", "VARCHAR(16)"),
+    ("transaction", "vasp_name", "VARCHAR(128)"),
+    ("transaction", "vasp_jurisdiction", "VARCHAR(8)"),
+    ("transaction", "mcc", "VARCHAR(8)"),
+    ("transaction", "terminal_tenure_days", "INTEGER"),
+    ("transaction", "video_facial_jitter", "FLOAT"),
+    ("transaction", "video_texture_entropy", "FLOAT"),
+    ("transaction", "video_blink_rate_bpm", "FLOAT"),
+    ("transaction", "video_audio_sync_diff_ms", "FLOAT"),
+    ("voiceenrollment", "tenant_id", "VARCHAR(64)"),
 ]
 
 # (index name, table, column) - created if missing; speeds up velocity and search.
@@ -92,6 +103,30 @@ def run_migrations() -> None:
                 conn.execute(text(f'CREATE INDEX IF NOT EXISTS {name} ON "{table}" ({column})'))
             except Exception as exc:  # pragma: no cover - dialect specific
                 logger.warning("Index %s skipped: %s", name, exc)
+
+    audit_schema_drift()
+
+
+def audit_schema_drift() -> None:
+    """
+    Compare SQLModel table definitions with the live database and warn about
+    any model column that does not exist in the actual table. Drift usually
+    means a model change shipped without a migration entry.
+    """
+    inspector = inspect(engine)
+    for table_name, table in SQLModel.metadata.tables.items():
+        if not inspector.has_table(table_name):
+            logger.warning("[DRIFT] Model table '%s' does not exist in the database yet", table_name)
+            continue
+        db_columns = {col["name"] for col in inspector.get_columns(table_name)}
+        missing = [col.name for col in table.columns if col.name not in db_columns]
+        if missing:
+            logger.warning(
+                "[DRIFT] Table '%s' is missing columns defined on the model: %s "
+                "(add an Alembic revision, or an ADDITIVE_COLUMNS entry for legacy databases)",
+                table_name,
+                ", ".join(sorted(missing)),
+            )
 
 
 if __name__ == "__main__":

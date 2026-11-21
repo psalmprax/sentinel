@@ -5,7 +5,11 @@ use sentinel_rs::{SentinelClient, Transaction};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let client = SentinelClient::new("sentinel-dev-key", "http://localhost:8010");
+    let api_key = std::env::var("SENTINEL_API_KEY")
+        .expect("SENTINEL_API_KEY must be set");
+    let base_url = std::env::var("SENTINEL_BASE_URL")
+        .unwrap_or_else(|_| "http://localhost:7400".to_string());
+    let client = SentinelClient::new(&api_key, &base_url);
 
     let txn = Transaction {
         transaction_id: "TXN_RUST_SDK_007".to_string(),

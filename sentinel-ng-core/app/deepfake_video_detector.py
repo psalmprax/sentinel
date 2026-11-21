@@ -2,21 +2,46 @@
 Deepfake Video Detector (Phase 10)
 Analyzes video streams for facial landmark stability and metadata anomalies.
 Targeting AI-generated face-swaps and puppet-master attacks.
+
+The heuristics below operate on caller-asserted metadata and are development
+signal exploration only. Production verdicts are fail-closed: without a real
+video-intelligence provider (VIDEO_PROVIDER_URL / VIDEO_PROVIDER_API_KEY)
+analysis returns an explicit unavailable result instead of heuristic decisions.
 """
 import logging
+import os
 from typing import Dict, Any, List
 
 logger = logging.getLogger("sentinel.deepfake_video")
 
+_IS_PRODUCTION = os.getenv("ENV", "development").lower() == "production"
+_VIDEO_PROVIDER_CONFIGURED = bool(
+    os.getenv("VIDEO_PROVIDER_URL", "").strip()
+    and os.getenv("VIDEO_PROVIDER_API_KEY", "").strip()
+)
+
 class DeepfakeVideoDetector:
     """
     Advanced video biometric liveness engine.
+    Heuristic rules run in development only; production requires an
+    integrated video-analysis engine and fails closed without one.
     """
 
     def analyze_video_stream(self, session_id: str, video_metadata: Dict[str, Any]) -> Dict[str, Any]:
         """
         Calculates risk based on spatial and temporal audio-visual markers.
         """
+        if _IS_PRODUCTION and not _VIDEO_PROVIDER_CONFIGURED:
+            logger.warning("[VIDEO] Heuristic deepfake analysis refused in production; configure VIDEO_PROVIDER_URL/VIDEO_PROVIDER_API_KEY")
+            return {
+                "session_id": session_id,
+                "available": False,
+                "risk_score": 0.0,
+                "flags": ["DEEPFAKE_ANALYSIS_UNAVAILABLE"],
+                "decision": "MANUAL_REVIEW",
+                "method": "NOT_CONFIGURED",
+            }
+
         risk_score = 0.0
         flags = []
 
@@ -50,9 +75,11 @@ class DeepfakeVideoDetector:
 
         return {
             "session_id": session_id,
+            "available": True,
             "risk_score": min(risk_score, 100.0),
             "flags": flags,
-            "decision": "DENY" if risk_score > 65 else "FLAG_FOR_AUDIT" if risk_score > 30 else "PASS"
+            "decision": "DENY" if risk_score > 65 else "FLAG_FOR_AUDIT" if risk_score > 30 else "PASS",
+            "method": "HEURISTIC_DEV_ONLY",
         }
 
 video_detector = DeepfakeVideoDetector()

@@ -29,11 +29,16 @@ if IS_SQLITE:
     from sqlalchemy import event
 
     @event.listens_for(engine, "connect")
-    def _sqlite_foreign_keys(dbapi_connection, _record):
+    def _sqlite_pragmas(dbapi_connection, _record):
         # SQLite ignores foreign keys unless asked; PostgreSQL always enforces them. Enforcing them
         # here too keeps development and tests honest about insert order.
+        # WAL + busy_timeout: concurrent writers serialise far better, and lock contention becomes
+        # a short wait instead of an immediate "database is locked". (In-memory databases ignore WAL.)
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
         cursor.close()
 
 

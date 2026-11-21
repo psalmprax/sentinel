@@ -1,0 +1,90 @@
+import hashlib
+import hmac
+import json
+import os
+
+import pytest
+
+from app.config import ConfigurationError, validate_production_config
+from app.liveness_service import LivenessService
+from app.nibss_adapter import BVNVerifier
+from app.threeds_adapter import ThreeDSAdapter, ThreeDSStatus
+
+
+def production_env(monkeypatch, tmp_path):
+    watchlist = tmp_path / "watchlists.json"
+    watchlist.write_text(json.dumps({
+        "pep": [], "sanctions": ["SANCTIONED-ACCT-1"], "known_fraud": [],
+    }))
+    values = {
+        "ENV": "production",
+        "SENTINEL_API_KEY": "test-api-key",
+        "JWT_SECRET": "x" * 32,
+        "DATABASE_URL": "postgresql://user:pass@db:5432/sentinel?sslmode=verify-full",
+        "NATS_URL": "tls://nats:4222",
+        "REDIS_URL": "rediss://:pass@redis:6379/0",
+        "CORS_ALLOWED_ORIGINS": "https://bank.example",
+        "SENTINEL_LLM_PROVIDER": "none",
+        "KYC_WATCHLIST_PATH": str(watchlist),
+        "SENTINEL_EXPERIMENTAL": "false",
+    }
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+
+
+def test_production_requires_kyc_watchlist_source(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("KYC_WATCHLIST_PATH", raising=False)
+    with pytest.raises(ConfigurationError, match="KYC_WATCHLIST_PATH"):
+        validate_production_config()
+
+
+def test_production_rejects_wildcard_cors(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "*")
+    with pytest.raises(ConfigurationError, match="CORS_ALLOWED_ORIGINS"):
+        validate_production_config()
+
+
+def test_production_rejects_non_tls_database(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db:5432/sentinel")
+    with pytest.raises(ConfigurationError, match="sslmode=verify-full"):
+        validate_production_config()
+
+
+def test_production_rejects_plaintext_message_urls(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("NATS_URL", "nats://nats:4222")
+    with pytest.raises(ConfigurationError, match="NATS_URL"):
+        validate_production_config()
+
+@pytest.mark.asyncio
+async def test_liveness_rejects_invalid_signature(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("LIVENESS_ENABLED", "true")
+    monkeypatch.setenv("LIVENESS_ATTESTATION_SECRET", "s" * 32)
+    service = LivenessService()
+    challenge = service.create_challenge("account-1")
+    payload = json.dumps({
+        "challenge_id": challenge.challenge_id,
+        "action": challenge.action_required,
+        "device_id": "device-1",
+        "observations": ["frame-hash"],
+    })
+    valid = hmac.new(b"s" * 32, payload.encode(), hashlib.sha256).hexdigest()
+    assert service.verify_attestation(challenge.challenge_id, payload, valid) == (True, "LIVENESS_CONFIRMED")
+    assert service.verify_attestation(challenge.challenge_id, payload, valid)[0] is False
+
+@pytest.mark.asyncio
+async def test_external_adapters_fail_closed_without_provider(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("THREEDS_ENABLED", "true")
+    result = await ThreeDSAdapter().authenticate("hashed-pan", 10, "NGN")
+    assert result.status == ThreeDSStatus.UNAVAILABLE
+
+    monkeypatch.delenv("NIBSS_BVN_API_KEY", raising=False)
+    verifier = BVNVerifier()
+    result = await verifier.verify("12345678901")
+    assert result.is_verified is False
+    assert result.error == "NIBSS_BVN_PROVIDER_NOT_CONFIGURED"

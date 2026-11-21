@@ -3,48 +3,26 @@ kind: Ingress
 metadata:
   name: sentinel-ingress
   annotations:
-    # Paths are passed through unchanged (no rewrite): the services own /v1, /ws, /docs.
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # Everything goes to the gateway, which routes /v1, /ws, /ingest and the UI.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"   # WebSocket live feed
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "11m"        # case evidence uploads (10 MB cap)
 spec:
   ingressClassName: nginx
+  tls:
+  - hosts:
+    - sentinel.example.com
+    secretName: sentinel-tls
   rules:
-  - host: sentinel.local
+  - host: sentinel.example.com
     http:
       paths:
-      - path: /v1
-        pathType: Prefix
-        backend:
-          service:
-            name: backend-service
-            port:
-              number: 8000
-      - path: /ws
-        pathType: Prefix
-        backend:
-          service:
-            name: backend-service
-            port:
-              number: 8000
-      - path: /docs
-        pathType: Prefix
-        backend:
-          service:
-            name: backend-service
-            port:
-              number: 8000
-      - path: /openapi.json
-        pathType: Exact
-        backend:
-          service:
-            name: backend-service
-            port:
-              number: 8000
       - path: /
         pathType: Prefix
         backend:
           service:
-            name: frontend-service
+            name: gateway-service
             port:
               number: 80

@@ -8,7 +8,12 @@ import java.util.Map;
 public class JavaSDKDemo {
     public static void main(String[] args) {
         // Initialize Client
-        SentinelClient client = new SentinelClient("sentinel-dev-key", "http://localhost:8010");
+        String apiKey = System.getenv("SENTINEL_API_KEY");
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new IllegalStateException("SENTINEL_API_KEY must be set");
+        }
+        String baseUrl = System.getenv().getOrDefault("SENTINEL_BASE_URL", "http://localhost:7400");
+        SentinelClient client = new SentinelClient(apiKey, baseUrl);
 
         try {
             // 1. Score Transaction

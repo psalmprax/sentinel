@@ -416,16 +416,7 @@ class DecisionEngine:
                     detail=f"{hit['role'].capitalize()} reported as {' / '.join(c.replace('_', ' ') for c in hit['categories'])} "
                            f"by {n_banks} other bank{'s' if n_banks != 1 else ''} (latest {hit['latest'][:10]})"))
 
-        # 7. Screening
-        if rules.get("kyc_watchlist_enabled", True):
-            try:
-                from .kyc_screening import kyc_service
-
-                screen = kyc_service.screen_transaction(txn.sender_id, txn.receiver_id)
-                if screen.flags:
-                    reasons.append(_reason(screen.flags[0], screen.risk_boost, screen.flags[1:]))
-            except Exception as exc:
-                logger.warning("KYC screening skipped: %s", exc)
+        # 7. Screening (PEP / sanctions / known-fraud screening runs in the base rules, step 3)
         for hit in watched:
             reasons.append(_reason("WATCHLIST_MATCH", 15,
                                    detail=f"{hit['role'].capitalize()} {hit['value']} is on a watch list"

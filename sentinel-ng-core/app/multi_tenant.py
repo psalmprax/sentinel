@@ -5,7 +5,7 @@ Supports both individual bank deployment and inter-bank federation.
 from sqlmodel import SQLModel, Field, Relationship
 from typing import Optional, List
 from enum import Enum
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 class BankStatus(str, Enum):
@@ -45,8 +45,8 @@ class Bank(SQLModel, table=True):
     sharing_level: str = "peers"  # "none", "peers", "all"
     
     # Metadata
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
-    updated_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     approved_at: Optional[str] = None
 
 
@@ -61,7 +61,7 @@ class BankAPIKey(SQLModel, table=True):
     key_name: str = "primary"  # primary, readonly, analyst
     is_active: bool = True
     expires_at: Optional[str] = None
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class InterBankAlert(SQLModel, table=True):
@@ -95,7 +95,7 @@ class InterBankAlert(SQLModel, table=True):
     # Status
     status: str = "ACTIVE"  # ACTIVE, ACKNOWLEDGED, RESOLVED, EXPIRED
     
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     expires_at: Optional[str] = None
 
 
@@ -122,8 +122,8 @@ class InterBankCaseReferral(SQLModel, table=True):
     # Status
     status: str = "PENDING"  # PENDING, ACCEPTED, IN_PROGRESS, COMPLETED, REJECTED
     
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
-    updated_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     resolved_at: Optional[str] = None
 
 

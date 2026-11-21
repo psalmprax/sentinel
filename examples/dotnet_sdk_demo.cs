@@ -4,7 +4,11 @@ class Program
 {
     static async Task Main(string[] args)
     {
-        var client = new SentinelClient("sentinel-dev-key", "http://localhost:8010");
+        var apiKey = Environment.GetEnvironmentVariable("SENTINEL_API_KEY");
+        if (string.IsNullOrWhiteSpace(apiKey))
+            throw new InvalidOperationException("SENTINEL_API_KEY must be set");
+        var baseUrl = Environment.GetEnvironmentVariable("SENTINEL_BASE_URL") ?? "http://localhost:7400";
+        var client = new SentinelClient(apiKey, baseUrl);
 
         var txn = new Transaction
         {

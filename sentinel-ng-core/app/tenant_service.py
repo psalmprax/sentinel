@@ -44,8 +44,8 @@ async def get_current_bank(
     
     # Check expiration
     if api_key_record.expires_at:
-        from datetime import datetime
-        if datetime.fromisoformat(api_key_record.expires_at) < datetime.utcnow():
+        from datetime import datetime, timezone
+        if datetime.fromisoformat(api_key_record.expires_at) < datetime.now(timezone.utc):
             raise HTTPException(status_code=403, detail="API key has expired")
     
     # Get the bank details

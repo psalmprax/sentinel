@@ -156,14 +156,27 @@ spec:
     spec:
       containers:
         - name: backend
-          image: sentinel-backend:latest
+          image: sentinel-registry.local/backend:2.0.1
           ports:
             - containerPort: 8000
           env:
             - name: DATABASE_URL
-              value: "postgresql://user:pass@postgres-standby:5432/sentinel"
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: database-url
             - name: NATS_URL
               value: "nats://nats-standby:4222"
+            - name: SENTINEL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: sentinel-api-key
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: jwt-secret
             - name: ENV
               value: "standby"
             - name: READONLY_MODE
@@ -206,7 +219,7 @@ spec:
         spec:
           containers:
             - name: failover-checker
-              image: curlimages/curl:latest
+              image: curlimages/curl:8.11.1
               command:
                 - /bin/sh
                 - -c

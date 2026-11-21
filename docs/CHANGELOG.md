@@ -4,6 +4,36 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.6.0] - 2026-11-21
+
+Merges the `stage` branch (production hardening, jurisdiction packs, mTLS, the gateway and eleven platform capabilities) into `master` (2.3–2.5). Where both branches built the same thing, the stronger version was kept or the two were combined.
+
+### Reliability
+- **Alerts survive a NATS outage.** The core keeps undeliverable events in an `event_outbox` table and delivers them in order when NATS returns; the Go edge writes its alert in the same database transaction as the decision. Scoring never fails because the broker is down.
+- **Safe retries.** Sending the same transaction again returns the original decision (`Idempotent-Replayed: true`); reusing an ID for a different payment is 409. Applies to the core and the Go edge.
+- **Readiness** needs the database; Redis and NATS outages report `degraded` instead of taking pods out of rotation.
+
+### Security
+- **Gateway no longer injects the master key.** Stage's gateway added `X-Sentinel-Key` to every proxied request, giving anyone who could reach it admin rights. It now forwards each caller's own credentials.
+- **No simulated success in production.** Without a connected core, reversals and Post-No-Debit restrictions raise instead of reporting success; a failed reversal keeps the case open (502). SMS and email are not "sent" without a provider.
+- **Production start-up checks** (`config.py`): PostgreSQL with `sslmode=verify-full`, `tls://` NATS, `rediss://` Redis, explicit CORS origins, a populated watch list, loadable mTLS material, no mock providers, and `SENTINEL_EXPERIMENTAL` off.
+- **OAuth2 client-credentials tokens** are accepted alongside managed keys and SSO, under the same scope policy. Registering a client needs `admin`.
+- **Verified-key cache** (bounded; revocation clears it at once in the worker that handled it, other workers within `API_KEY_CACHE_TTL_SECONDS`, default 60).
+- **Four-eyes model promotion** in production: whoever trained a model cannot promote it.
+- Insider scoring and device authentication no longer fabricate results.
+
+### Platform (from stage)
+- Jurisdiction packs (`SENTINEL_JURISDICTION`), persisted transaction graph, follow-the-money tracing, entity resolution, behavioural biometrics, settlement holds, explanations, drift monitoring, artifact governance (`/v1/admin/model-artifacts`), shadow replay, bulk scoring, ECDH-PSI federation, voice enrolment.
+- Channel signals on `/v1/score` (`crypto_asset`, `vasp_*`, `mcc`, `terminal_tenure_days`, `video_*`) replace the hard-coded placeholders.
+- Kubernetes: gateway with configurable upstreams, network policy, Redis, Helm chart, Grafana dashboard; GitHub Actions CI. Alembic revision `0004_v26`.
+
+### Changed behaviour
+- PEP / sanctions screening runs once, in the base rules (it ran twice when both pipelines were active).
+- The fixed regional risk table (e.g. +5 for Lagos) only scores with experimental modules on; impossible travel and device territory always count.
+- `crewai` is no longer pinned to 1.11.1, whose pydantic and python-dotenv bounds made the requirements unresolvable.
+
+---
+
 ## [2.5.0] - 2026-11-21
 
 Fixes the flaws found in a self-review of 2.4. Several were serious: cross-bank data mixing, simulated modules adding points to live scores, a race that let parallel payments beat the ₦20,000 cap, and a start-up crash with several workers.

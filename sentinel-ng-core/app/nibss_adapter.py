@@ -12,18 +12,18 @@ services:
 import os
 import httpx
 from typing import Optional
-from pydantic import BaseModel
-from datetime import datetime
+from pydantic import BaseModel, Field
+from datetime import datetime, timezone
 import logging
 
 logger = logging.getLogger("sentinel.nibss")
 
 # Configuration
-NIBSS_BVN_API_URL = os.getenv("NIBSS_BVN_API_URL", "https://api.nibss.gov.ng/bvn")
+NIBSS_BVN_API_URL = os.getenv("NIBSS_BVN_API_URL", "").strip().rstrip("/")
 NIBSS_BVN_API_KEY = os.getenv("NIBSS_BVN_API_KEY", "")
-NIBSS_FRAUD_API_URL = os.getenv("NIBSS_FRAUD_API_URL", "https://fraud.nibss.gov.ng/api")
+NIBSS_FRAUD_API_URL = os.getenv("NIBSS_FRAUD_API_URL", "").strip().rstrip("/")
 NIBSS_FRAUD_API_KEY = os.getenv("NIBSS_FRAUD_API_KEY", "")
-NIBSS_NIP_API_URL = os.getenv("NIBSS_NIP_API_URL", "https://nip-gateway.nibss.gov.ng")
+NIBSS_NIP_API_URL = os.getenv("NIBSS_NIP_API_URL", "").strip().rstrip("/")
 NIBSS_BANK_CODE = os.getenv("NIBSS_BANK_CODE", "058")
 NIBSS_TIMEOUT = int(os.getenv("NIBSS_TIMEOUT_SECONDS", "5"))
 
@@ -81,11 +81,11 @@ class BVNVerifier:
         Returns:
             BVNVerificationResult with verification status and details
         """
-        if not self.api_key:
-            logger.warning("NIBSS BVN API key not configured - using mock mode")
-            return self._mock_verify(bvn)
+        if not self.api_key or not self.api_url:
+            return BVNVerificationResult(is_verified=False, error="NIBSS_BVN_PROVIDER_NOT_CONFIGURED")
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.post(
                     f"{self.api_url}/verify",
@@ -108,7 +108,7 @@ class BVNVerifier:
                     data = response.json()
                     return BVNVerificationResult(
                         is_verified=data.get("is_verified", False),
-                        bvn_details=BVNDetails(**data.get("bvn_details", {})),
+                        bvn_details=BVNDetails(**data["bvn_details"]) if data.get("bvn_details") else None,
                         match_score=data.get("match_score")
                     )
                 else:
@@ -131,10 +131,11 @@ class BVNVerifier:
     
     async def get_details(self, bvn: str) -> Optional[BVNDetails]:
         """Get BVN details without biometric verification."""
-        if not self.api_key:
-            return self._mock_bvn_details(bvn)
+        if not self.api_key or not self.api_url:
+            return None
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.get(
                     f"{self.api_url}/{bvn}",
@@ -149,31 +150,6 @@ class BVNVerifier:
         
         return None
     
-    def _mock_verify(self, bvn: str) -> BVNVerificationResult:
-        """Mock verification for testing without NIBSS."""
-        return BVNVerificationResult(
-            is_verified=True,
-            bvn_details=self._mock_bvn_details(bvn),
-            match_score=0.95
-        )
-    
-    def _mock_bvn_details(self, bvn: str) -> BVNDetails:
-        """Generate mock BVN details for testing."""
-        return BVNDetails(
-            bvn=bvn,
-            first_name="John",
-            last_name="Doe",
-            date_of_birth="1990-01-01",
-            phone_number="+2348012345678",
-            registration_date="2020-01-01",
-            gender="M",
-            nationality="Nigerian",
-            state_of_origin="Lagos",
-            lga_of_origin="Ikeja",
-            watch_listed=False,
-            risk_score=0
-        )
-
 
 class FraudCheckResult(BaseModel):
     """Result of fraud database check."""
@@ -182,7 +158,9 @@ class FraudCheckResult(BaseModel):
     first_seen: Optional[datetime] = None
     report_count: int = 0
     total_amount: float = 0.0
-    history: list = []
+    history: list = Field(default_factory=list)
+    available: bool = True
+    error: Optional[str] = None
 
 
 class NIBSSFraudDB:
@@ -208,11 +186,11 @@ class NIBSSFraudDB:
         Returns:
             FraudCheckResult with blacklist status and details
         """
-        if not self.api_key:
-            logger.warning("NIBSS Fraud API key not configured - using mock mode")
-            return self._mock_lookup(account)
+        if not self.api_key or not self.api_url:
+            return FraudCheckResult(is_blacklisted=False, available=False, error="NIBSS_FRAUD_PROVIDER_NOT_CONFIGURED")
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.post(
                     f"{self.api_url}/lookup",
@@ -240,18 +218,21 @@ class NIBSSFraudDB:
                 else:
                     return FraudCheckResult(
                         is_blacklisted=False,
+                        available=False,
                         error=f"NIBSS Fraud API error: {response.status_code}"
                     )
                     
             except httpx.TimeoutException:
                 return FraudCheckResult(
                     is_blacklisted=False,
+                    available=False,
                     error="NIBSS fraud lookup timed out"
                 )
             except Exception as e:
                 logger.error(f"Fraud lookup error: {e}")
                 return FraudCheckResult(
                     is_blacklisted=False,
+                    available=False,
                     error=str(e)
                 )
     
@@ -263,11 +244,11 @@ class NIBSSFraudDB:
         suspicion_reason: str
     ) -> bool:
         """Report suspicious activity to NIBSS fraud database."""
-        if not self.api_key:
-            logger.warning("NIBSS Fraud API key not configured - cannot report")
+        if not self.api_key or not self.api_url:
             return False
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.post(
                     f"{self.api_url}/report",
@@ -277,7 +258,7 @@ class NIBSSFraudDB:
                         "parties": parties,
                         "suspicion_reason": suspicion_reason,
                         "reporting_bank": NIBSS_BANK_CODE,
-                        "timestamp": datetime.utcnow().isoformat()
+                        "timestamp": datetime.now(timezone.utc).isoformat()
                     },
                     headers={
                         "Authorization": f"Bearer {self.api_key}",
@@ -291,14 +272,6 @@ class NIBSSFraudDB:
                 logger.error(f"Error reporting to NIBSS: {e}")
                 return False
     
-    def _mock_lookup(self, account: str) -> FraudCheckResult:
-        """Mock fraud lookup for testing."""
-        return FraudCheckResult(
-            is_blacklisted=False,
-            report_count=0,
-            total_amount=0.0
-        )
-
 
 class NIPTransaction(BaseModel):
     """NIP (N Instant Payment) transaction message."""
@@ -340,10 +313,11 @@ class NIBSSNIPAdapter:
         Returns:
             Dictionary with account details
         """
-        if not self.api_key:
-            return self._mock_name_inquiry(account_number)
+        if not self.api_key or not self.api_url:
+            return {"account_number": account_number, "valid": False, "status": "NOT_CONFIGURED"}
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.post(
                     f"{self.api_url}/name-inquiry",
@@ -367,10 +341,11 @@ class NIBSSNIPAdapter:
     
     async def get_transaction_status(self, rrn: str) -> dict:
         """Get NIP transaction status."""
-        if not self.api_key:
-            return {"rrn": rrn, "status": "SUCCESS", "completed": True}
+        if not self.api_key or not self.api_url:
+            return {"rrn": rrn, "status": "UNAVAILABLE", "completed": False}
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        from .tls_client import mtls_client_kwargs
+        async with httpx.AsyncClient(timeout=self.timeout, **mtls_client_kwargs("NIBSS")) as client:
             try:
                 response = await client.get(
                     f"{self.api_url}/transaction/{rrn}/status",
@@ -385,15 +360,6 @@ class NIBSSNIPAdapter:
         
         return {"rrn": rrn, "status": "UNKNOWN", "completed": False}
     
-    def _mock_name_inquiry(self, account_number: str) -> dict:
-        """Mock name inquiry for testing."""
-        return {
-            "account_number": account_number,
-            "account_name": f"TEST CUSTOMER {account_number[-4:]}",
-            "bank_code": self.bank_code,
-            "valid": True
-        }
-
 
 # Singleton instances
 bvn_verifier = BVNVerifier()

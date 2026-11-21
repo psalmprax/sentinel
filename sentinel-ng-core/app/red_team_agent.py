@@ -361,23 +361,31 @@ class RedTeamAgent:
             detected = False
             detection_reason = None
             risk_score = None
-            
-            if scorer and hasattr(scorer, "calculate_risk"):
-                try:
-                    score, flags = scorer.calculate_risk(test_txn)
-                    risk_score = score
-                    detected = score > 30 or len(flags) > 0
-                    if detected:
-                        detection_reason = f"score={score}, flags={flags}"
-                except Exception as e:
-                    logger.warning(f"Scorer test failed: {str(e)}")
-            
-            # If no scorer, simulate detection (in production, this would be actual testing)
-            if not detected and random.random() < 0.3:  # 30% bypass rate simulation
-                detected = False
-                bypass_success = True
-            else:
-                bypass_success = not detected
+
+            if not (scorer and hasattr(scorer, "calculate_risk")):
+                # No scorer: the attack cannot be evaluated. Record an
+                # explicit skip instead of fabricating a bypass result.
+                results["attempts"] += 1
+                results.setdefault("skipped", 0)
+                results["skipped"] += 1
+                logger.warning("Red-team vector %s skipped: no scorer configured for evaluation", vector)
+                continue
+
+            try:
+                score, flags = scorer.calculate_risk(test_txn)
+                risk_score = score
+                detected = score > 30 or len(flags) > 0
+                if detected:
+                    detection_reason = f"score={score}, flags={flags}"
+            except Exception as e:
+                # Evaluation failure is recorded as a skip, never as a bypass.
+                results["attempts"] += 1
+                results.setdefault("skipped", 0)
+                results["skipped"] += 1
+                logger.warning(f"Scorer test failed: {str(e)}")
+                continue
+
+            bypass_success = not detected
             
             # Record attempt
             attempt = AttackAttempt(
