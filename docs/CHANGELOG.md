@@ -56,6 +56,8 @@ Merges the `stage` branch (production hardening, jurisdiction packs, mTLS, the g
 - **mTLS**: a mismatched key or expired certificate is refused at start-up, with a warning `MTLS_EXPIRY_WARNING_DAYS` before expiry and when the key file is readable by others.
 - **Production checks**: a master key of at least 32 characters, a cutoff for the previous key, https-only CORS and OIDC, and any real notification channel.
 - **Audit**: regulatory returns and fraud reports filed or failed are audited, and the export is admin only with validated dates.
+- **Gateway rate limits are atomic across replicas** (a Redis sorted set in one transaction). Each replica used to read, modify and write back a JSON list, so concurrent requests overwrote each other and got through over the limit.
+- **Onboarding**: an unreachable NIBSS is flagged `BVN_VERIFICATION_UNAVAILABLE` (and still held for review), not reported as a failed BVN; an unreadable registration date is flagged instead of silently ignored.
 - **Fixed**: the automatic NIBSS report raised a `TypeError` (wrong argument name) and never filed.
 
 ### Changed behaviour

@@ -384,3 +384,68 @@ class TestTenantScore:
         again = client.post("/v1/tenant/score", params=params, headers=bank)
         assert again.status_code == 200 and again.headers.get("idempotent-replayed") == "true"
         assert again.json()["risk_score"] == body["risk_score"]
+
+
+# ───────────────────────── Gateway rate limit ─────────────────────────
+
+class TestGatewayRateLimit:
+    def test_local_window_enforces_the_limit(self, monkeypatch):
+        from app.api_gateway import RateLimitTier, SlidingWindowRateLimiter
+
+        limiter = SlidingWindowRateLimiter()
+        monkeypatch.setattr(limiter, "_redis", lambda: None)
+        client_id = f"c-{uuid.uuid4().hex[:6]}"
+        allowed = sum(limiter.is_allowed(client_id, RateLimitTier.FREE) for _ in range(150))
+        assert allowed == 100 and limiter.get_remaining(client_id, RateLimitTier.FREE) == 0
+
+    def test_shared_window_is_atomic_across_replicas(self):
+        """Eight 'replicas' hammering one client: exactly the limit gets through."""
+        import threading
+
+        import redis as redis_lib
+
+        from app.api_gateway import RateLimitTier, SlidingWindowRateLimiter
+
+        url = os.getenv("TEST_REDIS_URL")
+        if not url:
+            pytest.skip("TEST_REDIS_URL not set")
+        try:
+            r = redis_lib.from_url(url, decode_responses=True)
+            r.ping()
+        except Exception:
+            pytest.skip("Redis not reachable")
+        replicas = [SlidingWindowRateLimiter() for _ in range(8)]
+        for limiter in replicas:
+            limiter._redis = lambda r=r: r
+        client_id = f"c-{uuid.uuid4().hex[:6]}"
+        results = []
+
+        def hammer(limiter):
+            for _ in range(40):
+                results.append(limiter.is_allowed(client_id, RateLimitTier.FREE))
+        threads = [threading.Thread(target=hammer, args=(lim,)) for lim in replicas]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert sum(results) == 100
+        assert replicas[0].get_remaining(client_id, RateLimitTier.FREE) == 0
+
+
+# ───────────────────────── Onboarding ─────────────────────────
+
+class TestOnboardingBVN:
+    def test_unreachable_nibss_is_not_a_failed_bvn(self, monkeypatch):
+        from app.identity_scorer import identity_scorer
+        from app.nibss_adapter import BVNVerificationResult
+
+        async def down(*a, **k):
+            return BVNVerificationResult(is_verified=False, available=False, error="NIBSS_TIMEOUT")
+
+        async def no_ip_intel(ip):
+            return {"available": True, "anonymous": False, "error": None}
+        monkeypatch.setattr(identity_scorer.bvn_verifier, "verify", down)
+        monkeypatch.setattr(identity_scorer, "_check_ip_intel", no_ip_intel)
+        score, flags, verified = asyncio.run(identity_scorer.score_onboarding(
+            bvn="22222222222", phone="08030000000", email="a@bank.example", device_id="D1",
+            ip_address=f"10.9.{uuid.uuid4().int % 250}.1"))
+        assert "BVN_VERIFICATION_UNAVAILABLE:NIBSS_TIMEOUT" in flags
+        assert "BVN_VERIFICATION_FAILED" not in flags and verified is False
