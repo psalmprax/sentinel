@@ -109,9 +109,9 @@ func TestFrozenAccountBlockedAtEdge(t *testing.T) {
 	body := `{"transaction_id":"GO_TXN_FROZEN","sender_id":"FROZEN_GUY","receiver_id":"R","amount":10,"channel":"WEB"}`
 	resp, _ := authedReq(app, fiber.MethodPost, "/v1/score", body)
 
-	// The BLOCK decision is returned even without NATS; its alert waits in the outbox.
+	// The freeze decision is returned even without NATS; its alert waits in the outbox.
 	if resp.StatusCode != fiber.StatusOK {
-		t.Fatalf("expected 200 with a BLOCK decision, got %d", resp.StatusCode)
+		t.Fatalf("expected 200 with a freeze decision, got %d", resp.StatusCode)
 	}
 	if OutboxBacklog(DB) != 1 {
 		t.Fatalf("expected the CRITICAL alert to be queued in the outbox, backlog=%d", OutboxBacklog(DB))
@@ -121,7 +121,7 @@ func TestFrozenAccountBlockedAtEdge(t *testing.T) {
 	if err := DB.First(&assessment, "transaction_id = ?", "GO_TXN_FROZEN").Error; err != nil {
 		t.Fatalf("assessment not persisted: %v", err)
 	}
-	if assessment.RiskScore != 100 || assessment.RiskLevel != "CRITICAL" || assessment.RecommendedAction != "BLOCK" {
+	if assessment.RiskScore != 100 || assessment.RiskLevel != "CRITICAL" || assessment.RecommendedAction != ActionFreeze { // same vocabulary as the core (models.Action)
 		t.Fatalf("frozen account not blocked: %+v", assessment)
 	}
 }

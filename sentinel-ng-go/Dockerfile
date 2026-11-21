@@ -1,5 +1,5 @@
 # ---- Build & test -----------------------------------------------------------
-FROM golang:1.24-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 # CGO is required by the SQLite driver (local/standalone mode)
 RUN apk add --no-cache build-base

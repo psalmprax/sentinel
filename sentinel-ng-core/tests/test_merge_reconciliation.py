@@ -192,7 +192,7 @@ class TestCredentials:
 # ───────────────────────── Model promotion ─────────────────────────
 
 def test_model_governance_routes_do_not_shadow_the_registry():
-    paths = {getattr(r, "path", "") for r in app.routes}
+    paths = set(app.openapi()["paths"])
     assert "/v1/admin/models/{version}/retire" in paths
     assert "/v1/admin/model-artifacts/{record_id}/retire" in paths
     assert "/v1/admin/models/{record_id}/retire" not in paths
