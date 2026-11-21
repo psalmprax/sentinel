@@ -1,4 +1,5 @@
 import { api } from '../../shared/api.js';
+import { state } from '../state.js';
 import {
   busy, clear, emptyState, errorState, field, formDialog, h, humanize, icon, openDrawer, relativeTime, skeletonRows,
   toast,
@@ -60,6 +61,25 @@ function formatBytes(n) {
 async function caseDrawer(caseId, ctx, onChange) {
   const body = h('div', {}, skeletonRows(6));
   const drawer = openDrawer({ title: 'Case', subtitle: caseId, body });
+
+  function exportSection(c) {
+    const btn = h('button', { class: 'btn sm', type: 'button' }, icon('download'), 'Export evidence bundle');
+    const note = h('p', { style: { color: 'var(--muted)', fontSize: 'var(--step--1)', marginTop: '6px' } },
+      'A ZIP for police, the EFCC, a regulator or a court: the case, related payments with every decision and reason, the audit trail and the attachments, with a checksum manifest.');
+    btn.addEventListener('click', () => busy(btn, async () => {
+      try {
+        const res = await api(`/v1/cases/${encodeURIComponent(caseId)}/export`, { raw: true });
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = h('a', { href: url, download: `evidence-${caseId}.zip` });
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        const hash = res.headers.get('X-Evidence-Manifest-SHA256');
+        clear(note, `Exported. Manifest SHA-256 ${hash ? `${hash.slice(0, 16)}…` : ''} is recorded in the audit log, so the bundle can be shown to be unaltered.`);
+      } catch (err) { toast(err.message, { error: true }); }
+    }));
+    return h('div', { class: 'section' }, h('h3', {}, 'Evidence for authorities'), btn, note);
+  }
 
   function attachmentsSection(c) {
     const list = (c.attachments || []).map((a) => {
@@ -181,6 +201,7 @@ async function caseDrawer(caseId, ctx, onChange) {
         ? h('div', { class: 'section' }, h('h3', {}, 'Resolution'), h('p', { class: 'narrative' }, c.resolution || '—'))
         : h('div', { class: 'section decision' }, h('h3', {}, 'Resolve'), resolution, h('div', {}, resolveBtn)),
       attachmentsSection(c),
+      state.can('admin') ? exportSection(c) : null,
       h('div', { class: 'section' }, h('h3', {}, `Notes (${c.comments.length})`),
         c.comments.length ? h('ul', { class: 'comments' }, c.comments.map((m) =>
           h('li', {}, h('p', { class: 'by' }, `${m.author}, ${relativeTime(m.created_at)}`), h('p', {}, m.content))))

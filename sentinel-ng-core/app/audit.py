@@ -181,6 +181,10 @@ class AuditLogger:
         request_id: Optional[str] = None
     ):
         try:
+            if tenant_id is None:
+                from .tenancy import current_tenant
+
+                tenant_id = current_tenant()
             masked_details = None
             if details:
                 masked_details = json.dumps(DataMasker.mask_dict(details))

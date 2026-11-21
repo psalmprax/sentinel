@@ -34,8 +34,20 @@ async def submit_signals(payload: SessionSignalsIn, session: Session = Depends(g
     ``session_id`` on the transaction. Only signal values are accepted — never
     keystroke or screen content.
     """
+    sig = payload.signals
+    if sig.integrity_token and payload.platform == "android":
+        from .integrations import CircuitOpenError, ProviderError, play_integrity
+        from .session_intel import IntegrityVerdict
+
+        if play_integrity.configured:
+            try:
+                sig.integrity = IntegrityVerdict(**await play_integrity.verify(sig.integrity_token, payload.session_id))
+            except (ProviderError, CircuitOpenError) as exc:
+                # Google unreachable: unknown, not failed. attestation_required decides how to treat it.
+                sig.integrity = IntegrityVerdict(verified=False, provider="play_integrity", detail=str(exc)[:200])
     row = record(session, payload)
-    return {"accepted": True, "id": row.id, "session_id": row.session_id}
+    verdict = sig.integrity.model_dump(exclude_none=True) if sig.integrity else None
+    return {"accepted": True, "id": row.id, "session_id": row.session_id, "integrity": verdict}
 
 
 class WarningResponse(BaseModel):
@@ -160,6 +172,7 @@ class PaymentSettings(BaseModel):
     daily_limit: Optional[float] = PField(None, gt=0, le=1e12)
     account_type: Optional[str] = PField(None, pattern="^(individual|corporate)$")
     opened_at: Optional[str] = PField(None, max_length=40)
+    language: Optional[str] = PField(None, pattern="^[a-z]{2,3}(-[A-Za-z]{2})?$")
     reset_limit: bool = False
 
 

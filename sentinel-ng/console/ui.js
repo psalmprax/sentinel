@@ -355,7 +355,10 @@ export function slaBadge(item) {
     return h('span', { class: `sla ${mins <= 5 ? 'soon' : ''}`, title: `Decide by ${new Date(item.sla_due_at).toLocaleTimeString()}` },
       mins <= 0 ? 'Due now' : `${mins} min left`);
   }
-  const label = { breached: 'SLA breached', met: 'Within SLA', missed: 'SLA missed' }[item.sla_state];
+  if (item.sla_state === 'paused') {
+    return h('span', { class: 'sla paused', title: item.paused_reason || 'Waiting on someone outside the team' }, 'Clock paused');
+  }
+  const label = { breached: item.escalated_at ? 'SLA breached, escalated' : 'SLA breached', met: 'Within SLA', missed: 'SLA missed' }[item.sla_state];
   return h('span', { class: `sla ${item.sla_state}` }, label);
 }
 

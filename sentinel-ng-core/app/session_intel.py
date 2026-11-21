@@ -39,6 +39,7 @@ class SessionSignal(SQLModel, table=True):
     platform: str = Field(default="web", max_length=16)
     signals: str = "{}"
     created_at: str = Field(default_factory=utc_now_iso, index=True)
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 
 # ─────────────────────────────── Request schema ───────────────────────────────
@@ -55,8 +56,24 @@ class PointerActivity(BaseModel):
     clicks_without_movement: int = PField(0, ge=0, le=100_000)
 
 
+class IntegrityVerdict(BaseModel):
+    """Device and app attestation, verified server-side.
+
+    Either the bank's backend verifies Play Integrity / App Attest and reports the verdict here, or
+    (Android) it passes ``integrity_token`` and SentinelNG verifies it with Google when
+    ``PLAY_INTEGRITY_PACKAGE`` and Google credentials are configured.
+    """
+    verified: bool = False
+    provider: Optional[str] = PField(None, pattern="^(play_integrity|app_attest|other)$")
+    app_recognized: Optional[bool] = None
+    device_integrity: Optional[bool] = None
+    detail: Optional[str] = PField(None, max_length=200)
+
+
 class Signals(BaseModel):
     """Everything is optional: send what your platform can observe."""
+    integrity: Optional[IntegrityVerdict] = None
+    integrity_token: Optional[str] = PField(None, max_length=8192)
     # Native apps (Android TelephonyManager/AudioManager, iOS CXCallObserver)
     on_call: Optional[bool] = None
     call_duration_seconds: Optional[int] = PField(None, ge=0, le=86_400)
@@ -98,7 +115,9 @@ class SessionSignalsIn(BaseModel):
 def record(session: Session, payload: SessionSignalsIn) -> SessionSignal:
     row = SessionSignal(
         session_id=payload.session_id, account_id=payload.account_id, device_id=payload.device_id,
-        platform=payload.platform, signals=payload.signals.model_dump_json(exclude_none=True),
+        platform=payload.platform,
+        # The raw attestation token is never stored, only the verdict.
+        signals=payload.signals.model_dump_json(exclude_none=True, exclude={"integrity_token"}),
     )
     session.add(row)
     session.commit()
@@ -136,18 +155,40 @@ SESSION_REASON_TEXT = {
     "SWITCHING_AWAY_DURING_PAYMENT": "The customer repeatedly left the app during the payment",
     "SCAM_COACHING_PATTERN": "Session signals together with a new or unusual payment match a coached scam",
     "NEW_DEVICE_FOR_CUSTOMER": "The customer has not paid from this device before",
+    "TAMPERED_APP_OR_DEVICE": "Attestation says the banking app or the device is not genuine",
+    "UNVERIFIED_APP_SESSION": "The app session could not be attested",
+    "NO_SESSION_SIGNALS": "No session signals were sent for an app or web payment",
 }
 
 COACHING_CONTEXT = {"FIRST_TIME_BENEFICIARY", "AMOUNT_SPIKE_VS_PROFILE", "SOCIAL_ENGINEERING_MARKER",
                     "MULE_FAN_IN_PATTERN", "CONSORTIUM_REPORTED"}
 
 
-def session_reasons(signals: Optional[Dict[str, Any]], context_codes: set, make_reason) -> List[Dict[str, Any]]:
-    """Turn a session's signals into reasons. ``context_codes`` are reasons already raised."""
+def session_reasons(signals: Optional[Dict[str, Any]], context_codes: set, make_reason,
+                    rules: Optional[Dict[str, Any]] = None, channel: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Turn a session's signals into reasons. ``context_codes`` are reasons already raised.
+
+    Signals come from the customer's device, so they are only as trustworthy as the app. Attestation
+    (``integrity``) tells genuine apps from tampered ones; the rules ``session_signals_required`` and
+    ``attestation_required`` stop a modified client from simply sending nothing or a clean report.
+    """
+    rules = rules or {}
+    app_channel = (channel or "").upper() in ("MOBILE", "WEB")
     if not signals:
+        if app_channel and rules.get("session_signals_required"):
+            return [make_reason("NO_SESSION_SIGNALS", 10)]
         return []
     out: List[Dict[str, Any]] = []
     pressure = False
+
+    integrity = signals.get("integrity") or {}
+    native = signals.get("_platform") in ("android", "ios")
+    if integrity.get("verified") and (integrity.get("app_recognized") is False or integrity.get("device_integrity") is False):
+        out.append(make_reason("TAMPERED_APP_OR_DEVICE", 35, detail=SESSION_REASON_TEXT["TAMPERED_APP_OR_DEVICE"]
+                               + (f" ({integrity['detail']})" if integrity.get("detail") else "")))
+        pressure = True
+    elif native and not integrity.get("verified") and rules.get("attestation_required"):
+        out.append(make_reason("UNVERIFIED_APP_SESSION", 15))
 
     if signals.get("remote_access"):
         apps = ", ".join(signals.get("remote_access_apps") or [])
@@ -227,20 +268,47 @@ DEFAULT_WARNINGS: List[Dict[str, Any]] = [
 ]
 
 
-def _templates() -> List[Dict[str, Any]]:
+def _load_json(path: str) -> Optional[List[Dict[str, Any]]]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        return loaded if isinstance(loaded, list) and loaded else None
+    except (OSError, ValueError) as exc:
+        logger.error("Could not load warning templates from %s: %s", path, exc)
+        return None
+
+
+def _templates(language: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Templates for the customer's language.
+
+    ``WARNING_TEMPLATES_DIR`` holds one file per language (``en.json``, ``pcm.json``, ``yo.json``,
+    ``ha.json``, ``ig.json``…), each in the shape of ``DEFAULT_WARNINGS``. The customer's language comes
+    from their payment settings or the session SDK; English is the fallback. ``WARNING_TEMPLATES_PATH``
+    (a single file) is still honoured.
+    """
+    directory = os.getenv("WARNING_TEMPLATES_DIR")
+    if directory and language:
+        base = language.lower().split("-")[0]
+        for name in (language.lower(), base):
+            path = os.path.join(directory, f"{name}.json")
+            if os.path.exists(path):
+                loaded = _load_json(path)
+                if loaded:
+                    return loaded
+    if directory and os.path.exists(os.path.join(directory, "en.json")):
+        loaded = _load_json(os.path.join(directory, "en.json"))
+        if loaded:
+            return loaded
     path = os.getenv("WARNING_TEMPLATES_PATH")
     if path:
-        try:
-            with open(path, encoding="utf-8") as fh:
-                loaded = json.load(fh)
-            if isinstance(loaded, list) and loaded:
-                return loaded
-        except (OSError, ValueError) as exc:
-            logger.error("Could not load warning templates from %s: %s", path, exc)
+        loaded = _load_json(path)
+        if loaded:
+            return loaded
     return DEFAULT_WARNINGS
 
 
-def customer_warning(reasons: List[Dict[str, Any]], action: str) -> Optional[Dict[str, Any]]:
+def customer_warning(reasons: List[Dict[str, Any]], action: str, language: Optional[str] = None
+                     ) -> Optional[Dict[str, Any]]:
     """The warning the bank's app should show before releasing the payment, if any.
 
     Frozen payments don't get a warning (the customer is contacted by the bank instead), and
@@ -249,7 +317,7 @@ def customer_warning(reasons: List[Dict[str, Any]], action: str) -> Optional[Dic
     if action in ("FREEZE", "ACCOUNT_FREEZE"):
         return None
     codes = {r["code"] for r in reasons if r["points"] > 0}
-    for tpl in _templates():
+    for tpl in _templates(language):
         # Caution warnings only interrupt payments the engine would not simply approve, to avoid
         # warning fatigue; "stop" warnings (remote control, coaching, reported receiver) always show.
         if tpl.get("severity") == "caution" and action == "APPROVE":
@@ -257,6 +325,8 @@ def customer_warning(reasons: List[Dict[str, Any]], action: str) -> Optional[Dic
         wanted = set(tpl.get("when", []))
         hit = wanted <= codes if tpl.get("all") else bool(wanted & codes)
         if hit:
-            return {k: tpl[k] for k in ("code", "severity", "title", "message", "confirm_label", "cancel_label")
-                    if k in tpl}
+            out = {k: tpl[k] for k in ("code", "severity", "title", "message", "confirm_label", "cancel_label")
+                   if k in tpl}
+            out["language"] = tpl.get("language", "en")
+            return out
     return None

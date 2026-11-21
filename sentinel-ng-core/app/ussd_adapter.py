@@ -77,18 +77,14 @@ class USSDAdapter:
     VELOCITY_WINDOW_SECONDS = 120
 
     def _track_session_velocity(self, msisdn: str) -> int:
-        """Sessions for this MSISDN in the last two minutes (sliding window, in-process)."""
+        """Sessions for this MSISDN in the last two minutes (sliding window shared by all workers via Redis)."""
         if not msisdn:
             return 1
-        now = time.time()
-        if not hasattr(self, "_velocity"):
-            self._velocity = {}
-        window = [t for t in self._velocity.get(msisdn, []) if now - t < self.VELOCITY_WINDOW_SECONDS]
-        window.append(now)
-        self._velocity[msisdn] = window[-50:]
-        if len(self._velocity) > 100_000:  # bound memory
-            self._velocity.clear()
-        return len(window)
+        from .shared_state import SlidingWindow
+
+        if not hasattr(self, "_velocity_window"):
+            self._velocity_window = SlidingWindow("ussd_velocity", self.VELOCITY_WINDOW_SECONDS)
+        return self._velocity_window.hit(msisdn)
 
 
 ussd_adapter = USSDAdapter()

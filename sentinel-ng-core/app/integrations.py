@@ -164,6 +164,81 @@ def to_e164_ng(phone: str) -> str:
     return "+" + digits if str(phone).strip().startswith("+") else digits
 
 
+# ─────────────────────────────── Device attestation ───────────────────────────────
+
+class PlayIntegrityVerifier:
+    """Decodes Android Play Integrity tokens with Google, so a modified app can't report a clean session.
+
+    PLAY_INTEGRITY_PACKAGE         the banking app's package name
+    GOOGLE_APPLICATION_CREDENTIALS service-account JSON with access to the Play Integrity API
+
+    The app must request the token with ``requestHash`` = hex SHA-256 of the SentinelNG ``session_id``,
+    which binds the verdict to this payment session. Tokens older than 10 minutes are rejected.
+    """
+
+    SCOPE = "https://www.googleapis.com/auth/playintegrity"
+
+    def __init__(self) -> None:
+        self.client = ResilientClient("play_integrity", "attestation", timeout=8, retries=1)
+        self._credentials = None
+
+    @property
+    def package(self) -> str:
+        return os.getenv("PLAY_INTEGRITY_PACKAGE", "")
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.package and os.getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+
+    def _access_token(self) -> str:
+        from google.auth.transport.requests import Request as GoogleRequest
+        from google.oauth2 import service_account
+
+        if self._credentials is None:
+            self._credentials = service_account.Credentials.from_service_account_file(
+                os.environ["GOOGLE_APPLICATION_CREDENTIALS"], scopes=[self.SCOPE])
+        if not self._credentials.valid:
+            self._credentials.refresh(GoogleRequest())
+        return self._credentials.token
+
+    async def verify(self, token: str, session_id: str) -> Dict[str, Any]:
+        """Return an integrity verdict dict (see ``session_intel.IntegrityVerdict``)."""
+        access = await asyncio.to_thread(self._access_token)
+        resp = await self.client.request(
+            "POST", f"https://playintegrity.googleapis.com/v1/{self.package}:decodeIntegrityToken",
+            json_body={"integrity_token": token}, headers={"Authorization": f"Bearer {access}"})
+        return self.interpret(resp.json().get("tokenPayloadExternal", {}), session_id, self.package)
+
+    @staticmethod
+    def interpret(payload: Dict[str, Any], session_id: str, package: str) -> Dict[str, Any]:
+        details = payload.get("requestDetails", {})
+        expected_hash = hashlib.sha256(session_id.encode()).hexdigest()
+        problems = []
+        if details.get("requestPackageName") != package:
+            problems.append("token issued for another app")
+        if details.get("requestHash") != expected_hash:
+            problems.append("token not bound to this session")
+        try:
+            age_ms = time.time() * 1000 - int(details.get("timestampMillis", 0))
+        except (TypeError, ValueError):
+            age_ms = float("inf")
+        if age_ms > 10 * 60 * 1000:
+            problems.append("token is stale")
+        if problems:
+            # The token itself can't be trusted, which is a failed attestation, not an unknown one.
+            return {"verified": True, "provider": "play_integrity", "app_recognized": False,
+                    "device_integrity": False, "detail": "; ".join(problems)}
+        app_ok = payload.get("appIntegrity", {}).get("appRecognitionVerdict") == "PLAY_RECOGNIZED"
+        device_ok = "MEETS_DEVICE_INTEGRITY" in (payload.get("deviceIntegrity", {}).get("deviceRecognitionVerdict") or [])
+        detail = None if app_ok and device_ok else ", ".join(
+            p for p, bad in (("app not recognised by Play", not app_ok), ("device fails integrity", not device_ok)) if bad)
+        return {"verified": True, "provider": "play_integrity", "app_recognized": app_ok,
+                "device_integrity": device_ok, "detail": detail}
+
+
+play_integrity = PlayIntegrityVerifier()
+
+
 # ─────────────────────────────── SMS ───────────────────────────────
 
 class SmsGateway:

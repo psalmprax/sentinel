@@ -81,6 +81,11 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		[]string{txn.SenderID, txn.ReceiverID},
 		[]string{txn.DeviceFingerprint, txn.HardwareIMEI},
 		[]string{txn.IPAddress})
+	policyDevice := txn.DeviceFingerprint
+	if policyDevice == "" {
+		policyDevice = txn.HardwareIMEI
+	}
+	policy := corePolicyFacts(DB, txn.SenderID, policyDevice, time.Now().UTC())
 
 	var result RiskResult
 	var assessment RiskAssessment
@@ -143,6 +148,8 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 			MerchantFacts{Status: merchant.Status, DailyVolume: merchant.DailyVolume, VolumeThreshold: merchant.VolumeThreshold},
 			riskConfig,
 		)
+		// Same CBN instant-payment controls as the core, so a payment can't avoid them by going via the edge.
+		ApplyPolicy(&result, PolicyBlocks(TxnFacts{Channel: txn.Channel, Amount: txn.Amount}, policy))
 
 		if err := tx.Create(&txn).Error; err != nil {
 			return err

@@ -40,6 +40,7 @@ class DeviceBinding(SQLModel, table=True):
     bound_at: str = Field(default_factory=lambda: _now().isoformat())
     last_seen: str = Field(default_factory=lambda: _now().isoformat())
     active: bool = True
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 
 class PaymentPreference(SQLModel, table=True):
@@ -48,13 +49,20 @@ class PaymentPreference(SQLModel, table=True):
     account_type: str = Field(default="individual", max_length=16)  # individual | corporate
     instant_transfers_enabled: bool = True
     daily_limit: Optional[float] = None  # None = the rule default for the account type
+    language: Optional[str] = Field(default=None, max_length=16)  # preferred language for warnings, e.g. "yo", "pcm"
     opened_at: Optional[str] = None
     updated_at: str = Field(default_factory=lambda: _now().isoformat())
     updated_by: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 
-def bind_device(session: Session, account_id: str, device_id: str) -> DeviceBinding:
-    """Make ``device_id`` the account's active device (re-activation on a new phone)."""
+def bind_device(session: Session, account_id: str, device_id: str, commit: bool = True) -> DeviceBinding:
+    """Make ``device_id`` the account's active device (re-activation on a new phone).
+
+    Inside the scoring path ``commit=False`` keeps the change in the payment's own database
+    transaction, so the per-customer lock taken by the decision pipeline is held until the
+    payment is stored.
+    """
     now = _now().isoformat()
     current = session.exec(select(DeviceBinding).where(
         DeviceBinding.account_id == account_id, DeviceBinding.device_id == device_id)).first()
@@ -71,8 +79,11 @@ def bind_device(session: Session, account_id: str, device_id: str) -> DeviceBind
         current = DeviceBinding(account_id=account_id, device_id=device_id, first_seen=now, bound_at=now,
                                 last_seen=now)
     session.add(current)
-    session.commit()
-    session.refresh(current)
+    if commit:
+        session.commit()
+        session.refresh(current)
+    else:
+        session.flush()
     return current
 
 
@@ -85,6 +96,30 @@ def _outflow_since(session: Session, account_id: str, since: str) -> float:
         .where(Transaction.sender_id == account_id, RiskAssessment.created_at >= since,
                Transaction.direction != "inflow")
     ).one()
+    return float(total or 0.0)
+
+
+_EDGE_TABLE: Dict[str, bool] = {}
+
+
+def _edge_outflow_since(session: Session, account_id: str, since: str) -> float:
+    """Outflows the Go edge scored itself (its ``transactions`` table), so limits hold across both paths."""
+    bind = session.get_bind()
+    key = str(bind.url)
+    if key not in _EDGE_TABLE:
+        from sqlalchemy import inspect
+
+        try:
+            _EDGE_TABLE[key] = inspect(bind).has_table("transactions")
+        except Exception:
+            _EDGE_TABLE[key] = False
+    if not _EDGE_TABLE[key]:
+        return 0.0
+    from sqlalchemy import text
+
+    since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+    total = session.execute(text("SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE sender_id = :a AND timestamp >= :s"),
+                            {"a": account_id, "s": since_dt}).scalar()
     return float(total or 0.0)
 
 
@@ -107,13 +142,14 @@ def evaluate(session: Session, txn, rules: Dict[str, Any], profile: Optional[Dic
     windows are summed from it instead of querying again.
     """
     def sent_since(since: str) -> float:
+        edge = _edge_outflow_since(session, customer, since)
         if profile is not None:
             from .decisioning import outflow_in_window
 
             window = outflow_in_window(profile, since)
             if window is not None:
-                return window[1]
-        return _outflow_since(session, customer, since)
+                return window[1] + edge
+        return _outflow_since(session, customer, since) + edge
 
     if not rules.get("cbn_ip_controls_enabled", True):
         return []
@@ -151,11 +187,11 @@ def evaluate(session: Session, txn, rules: Dict[str, Any], profile: Optional[Dic
         if existing and existing.active:
             existing.last_seen = _now().isoformat()
             session.add(existing)
-            session.commit()
+            session.flush()
             binding = existing
         else:
             # New (or previously retired) device: it becomes the bound device, as after app re-activation.
-            binding = bind_device(session, customer, device)
+            binding = bind_device(session, customer, device, commit=False)
         device_changed = any(b.device_id != device for b in prior)
         if device_changed and binding.bound_at >= window_start.isoformat():
             sent = sent_since(binding.bound_at)
@@ -183,6 +219,7 @@ def preference_dict(pref: Optional[PaymentPreference], account_id: str, rules: D
         "instant_transfers_enabled": pref.instant_transfers_enabled if pref else True,
         "daily_limit": (pref.daily_limit if pref and pref.daily_limit else default),
         "custom_limit": bool(pref and pref.daily_limit),
+        "language": pref.language if pref else None,
         "opened_at": pref.opened_at if pref else None,
         "updated_at": pref.updated_at if pref else None, "updated_by": pref.updated_by if pref else None,
     }

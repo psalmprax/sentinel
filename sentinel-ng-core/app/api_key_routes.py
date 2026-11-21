@@ -15,6 +15,18 @@ router = APIRouter(
 ALLOWED_SCOPES = {"read", "write", "score", "admin"}
 
 
+def _caller_tenant(request: Request) -> Optional[str]:
+    principal = getattr(request.state, "principal", None) or {}
+    return principal.get("tenant_id")
+
+
+def _own_key_or_404(request: Request, key_id: str) -> None:
+    """Tenant administrators can only manage their own tenant's keys."""
+    tenant = _caller_tenant(request)
+    if tenant and not any(k["key_id"] == key_id for k in api_key_manager.list_keys(tenant_id=tenant)):
+        raise HTTPException(404, f"API key '{key_id}' not found")
+
+
 @router.post("/", status_code=201)
 async def create_api_key(
     request: Request,
@@ -29,6 +41,11 @@ async def create_api_key(
     invalid = sorted(set(flat) - ALLOWED_SCOPES)
     if invalid:
         raise HTTPException(422, f"Unknown scopes {invalid}. Allowed: {sorted(ALLOWED_SCOPES)}")
+    caller_tenant = _caller_tenant(request)
+    if caller_tenant:
+        if tenant_id and tenant_id != caller_tenant:
+            raise HTTPException(403, "Tenant administrators can only create keys for their own tenant")
+        tenant_id = caller_tenant
     created = api_key_manager.create_key(
         name=name,
         tenant_id=tenant_id,
@@ -41,12 +58,13 @@ async def create_api_key(
 
 
 @router.get("/")
-async def list_api_keys(tenant_id: Optional[str] = None):
-    return api_key_manager.list_keys(tenant_id=tenant_id)
+async def list_api_keys(request: Request, tenant_id: Optional[str] = None):
+    return api_key_manager.list_keys(tenant_id=_caller_tenant(request) or tenant_id)
 
 
 @router.delete("/{key_id}")
 async def revoke_api_key(key_id: str, request: Request):
+    _own_key_or_404(request, key_id)
     if not api_key_manager.revoke_key(key_id):
         raise HTTPException(404, f"API key '{key_id}' not found")
     _audit(request, AuditAction.API_KEY_REVOKE, key_id)
@@ -55,6 +73,7 @@ async def revoke_api_key(key_id: str, request: Request):
 
 @router.post("/{key_id}/rotate")
 async def rotate_api_key(key_id: str, request: Request):
+    _own_key_or_404(request, key_id)
     rotated = api_key_manager.rotate_key(key_id)
     if rotated is None:
         raise HTTPException(404, f"Active API key '{key_id}' not found")

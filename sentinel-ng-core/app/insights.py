@@ -10,7 +10,7 @@
 import math
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from sqlalchemy import func
@@ -68,6 +68,15 @@ def _history(session: Session, days: int, limit: int = 20_000):
                 outcomes[rep.transaction_id] = "fraud"
             elif rep.status in LEGIT_STATES:
                 outcomes[rep.transaction_id] = "legit"
+        # Disputes are the main source of fraud the rules missed; a confirmed dispute wins over a dismissal.
+        from .claims import FraudClaim
+
+        for claim in session.exec(select(FraudClaim).where(
+                FraudClaim.transaction_id.in_(ids[chunk:chunk + 900]))).all():
+            if claim.status in ("APPROVED", "REFUNDED"):
+                outcomes[claim.transaction_id] = "fraud"
+            elif claim.status == "DENIED":
+                outcomes.setdefault(claim.transaction_id, "legit")
     return [(t, a, outcomes.get(t.transaction_id)) for t, a in rows]
 
 
@@ -120,6 +129,9 @@ async def simulate_rules(
     """
     current = rules_provider.get(session)
     proposed = {**current, **_validated_overrides(session, overrides)}
+    from .rules_engine import REPLAYABLE_RULES
+
+    not_backtestable = sorted(k for k in overrides if k not in REPLAYABLE_RULES)
     history = _history(session, days)
 
     now_d, new_d, changed = [], [], []
@@ -145,7 +157,69 @@ async def simulate_rules(
                   "known_false_positives": prop["known_false_positives"] - cur["known_false_positives"]},
         "changed_examples": changed,
         "method": "Replay of stored reason codes; amount bands and thresholds recomputed, ML adjustment excluded.",
+        "not_backtestable": not_backtestable,
+        "advice": (f"{', '.join(not_backtestable)} change how signals are computed, so this replay can't show "
+                   "their effect. Run them in shadow mode: shadow mode re-runs the full pipeline on live traffic."
+                   if not_backtestable else None),
     }
+
+
+# ─────────────────────────────── Calibration ───────────────────────────────
+
+@router.get("/rules/calibration")
+async def calibration(days: int = Query(90, ge=7, le=365), target_precision: float = Query(0.5, gt=0, le=1),
+                      min_labelled: int = Query(20, ge=5, le=10_000), session: Session = Depends(get_session)):
+    """How often each score band turns out to be fraud, and thresholds the data supports.
+
+    Scores are sums of rule points, not probabilities. This table shows what a score actually means
+    on your traffic, so thresholds can be set from evidence instead of by convention.
+    """
+    history = _history(session, days, limit=100_000)
+    bands = []
+    for lo in range(0, 100, 10):
+        hi = lo + 10
+        rows = [(a.risk_score, o) for _, a, o in history if lo <= a.risk_score < hi or (hi == 100 and a.risk_score == 100)]
+        labelled = [o for _, o in rows if o]
+        fraud = sum(1 for o in labelled if o == "fraud")
+        bands.append({"band": f"{lo}-{hi if hi < 100 else 100}", "transactions": len(rows), "labelled": len(labelled),
+                      "fraud": fraud, "fraud_rate": round(fraud / len(labelled), 4) if labelled else None})
+    total_fraud = sum(1 for _, _, o in history if o == "fraud")
+    curve = []
+    for t in range(0, 101, 5):
+        alerts = [(a, o) for _, a, o in history if a.risk_score >= t]
+        labelled = [o for _, o in alerts if o]
+        fraud = sum(1 for o in labelled if o == "fraud")
+        curve.append({"threshold": t, "alerts": len(alerts),
+                      "alert_rate": round(len(alerts) / len(history), 4) if history else None,
+                      "labelled": len(labelled), "precision": round(fraud / len(labelled), 4) if labelled else None,
+                      "recall": round(fraud / total_fraud, 4) if total_fraud else None})
+    # A threshold is only supported by evidence if the band it starts in has enough labelled cases and
+    # every labelled band from there upward meets the target. Without this, bands with no labels at all
+    # (usually low scores, which analysts never see) would look as good as the bands above them.
+    min_band = max(3, min_labelled // 4)
+    rules = rules_provider.get(session)
+    suggestion = None
+    for b_index in range(len(bands)):
+        band = bands[b_index]
+        if band["labelled"] < min_band:
+            continue
+        upward = [b for b in bands[b_index:] if b["labelled"] >= min_band]
+        if all((b["fraud_rate"] or 0) >= target_precision for b in upward):
+            t = b_index * 10
+            point = next(c for c in curve if c["threshold"] == t)
+            if point["labelled"] >= min_labelled:
+                suggestion = {"auto_alert_score": t, "precision": point["precision"], "recall": point["recall"],
+                              "alert_rate": point["alert_rate"],
+                              "note": f"Lowest score band where labelled payments were fraud at least "
+                                      f"{target_precision:.0%} of the time, in that band and every band above "
+                                      f"(based on {point['labelled']} labelled cases)."}
+            break
+    return {"days": days, "transactions": len(history),
+            "labelled": sum(1 for *_, o in history if o), "fraud": total_fraud,
+            "bands": bands, "curve": curve, "current_alert_score": rules["auto_alert_score"],
+            "suggestion": suggestion,
+            "caveat": "Labels come from analyst decisions and disputes, which mostly cover payments the rules "
+                      "already flagged. Turn on audit sampling (audit_sample_rate) for an unbiased view of low scores."}
 
 
 # ─────────────────────────────── Shadow mode ───────────────────────────────

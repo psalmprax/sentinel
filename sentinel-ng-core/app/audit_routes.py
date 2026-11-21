@@ -25,7 +25,10 @@ async def get_audit_logs(
             parsed = AuditAction(action.lower())
         except ValueError:
             raise HTTPException(422, f"Unknown action '{action}'. Allowed: {[a.value for a in AuditAction]}")
-    return audit_logger.get_logs(tenant_id=tenant_id, actor_id=actor_id, action=parsed, limit=limit)
+    from app.tenancy import current_tenant
+
+    # Tenant credentials only ever see their own tenant's entries.
+    return audit_logger.get_logs(tenant_id=current_tenant() or tenant_id, actor_id=actor_id, action=parsed, limit=limit)
 
 
 @router.get("/verify")

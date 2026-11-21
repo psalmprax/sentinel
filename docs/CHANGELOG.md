@@ -4,6 +4,57 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.5.0] - 2026-11-21
+
+Fixes the flaws found in a self-review of 2.4. Several were serious: cross-bank data mixing, simulated modules adding points to live scores, a race that let parallel payments beat the ₦20,000 cap, and a start-up crash with several workers.
+
+### Security and isolation
+- **Row-level tenant isolation** (`app/tenancy.py`):
+  - every query made with a tenant credential is filtered to that tenant, including joins, counts and lookups by ID; new rows are stamped automatically;
+  - lists support deployment-wide entries that tenants can see but not remove;
+  - tenant admins can only manage their own keys and can't change deployment-wide settings;
+  - audit entries are stamped and filtered by tenant.
+- **Cross-tenant attachment download closed:** attachments were reachable by ID across tenants.
+- **Simulated modules switched off by default** (`SENTINEL_EXPERIMENTAL`). Voice, deepfake, crypto, merchant-tenure, cross-border, chaos and other demonstration modules no longer add points to live scores, and their endpoints answer 404.
+- **Crypto detection fixed:** it was triggered by any narration containing "bit" ("orbit", "habit"); it now needs a real crypto word.
+- **Hard-coded example data removed:** the mule accounts (`ACC001`, `ACC999`) and locations are now configuration, empty by default.
+- **Master key controls:** it can be switched off (`SENTINEL_MASTER_KEY_ENABLED`), rotated with a cut-off (`SENTINEL_API_KEY_PREVIOUS[_UNTIL]`), and the first admin key can be created with `python -m app.bootstrap`.
+- **Session attestation:**
+  - a server-side Play Integrity verifier, bound to the session with a hash and a freshness check;
+  - App Attest and Play verdicts accepted from the bank backend;
+  - `TAMPERED_APP_OR_DEVICE`, and the optional rules `session_signals_required` and `attestation_required` (`NO_SESSION_SIGNALS`, `UNVERIFIED_APP_SESSION`);
+  - attestation tokens are never stored.
+
+### Concurrency and scale
+- Scoring's database work runs off the event loop.
+- A per-customer PostgreSQL advisory lock makes the new-device cap and limits hold under parallel payments: without it, 4 payments of ₦8,000 passed a ₦20,000 cap.
+- Schema creation is serialised across workers (an empty database crashed all but one worker).
+- Rate limits are per credential and stored in Redis, with a fallback; USSD velocity is shared through Redis.
+- Workers can run as replicas (JetStream queue groups). PodDisruptionBudgets, a worker HPA and pod spreading added.
+- The core counts payments the Go edge scored when applying limits, and the Go edge applies the same CBN controls from both sets of records.
+
+### Detection quality
+- **Calibration report** (a threshold is suggested only where labelled evidence covers that score band; without this guard it would have suggested alerting on every payment): fraud rate per score band, a precision/recall curve and a threshold suggestion, shown under **Rules & lab**.
+- **Audit sampling** (`audit_sample_rate`): random low-risk payments go to the queue as quality-control cases, to counter label bias. Disputes now feed backtests and calibration.
+- **Shadow mode** re-runs the full pipeline when a candidate changes signal rules. Backtests list the rules they can't replay and point to shadow mode.
+- **Fan-in minimum amount** (`fan_in_min_amount`): a shop's many small new customers no longer look like a collection account.
+
+### Operations
+- SLA clock pause and resume, and one-time escalation of breaches (audit, event, dashboard, email). An import error in the escalation path, found while checking the console, is fixed and now tested.
+- Evidence bundle export for authorities: a ZIP with a SHA-256 manifest whose hash is written to the audit log.
+- Dispute resolution deadlines (`dispute_resolution_days`) with overdue reporting.
+- Customer warnings per language (`WARNING_TEMPLATES_DIR`, customer `language`) and a per-warning `proceed_rate`.
+- PostgreSQL backup and restore-drill scripts (checksum, restore, row counts, audit-chain check).
+- New docs: `docs/MODULES.md` (status of every module) and `docs/OPERATIONS.md`.
+
+### Testing
+- SQLite now enforces foreign keys. Under PostgreSQL the suite exposed two fixture bugs that SQLite had hidden.
+- CI gained a stage that runs the suite and `alembic check` against PostgreSQL, Redis and NATS JetStream.
+- 34 new tests in `test_platform_v25.py`, including a concurrency test shown to fail without the lock. Results: 244 passed on PostgreSQL; 243 passed on SQLite, where the PostgreSQL-only lock test is skipped. The JetStream server test is skipped when nats-server isn't installed.
+- Alembic revision `0003_v25`, verified up, down and up on PostgreSQL.
+
+---
+
 ## [2.4.0] - 2026-11-21
 
 Closes the gaps left open in the 2.3 competitive evaluation and implements the CBN instant-payment circular of 12 March 2026 (in force from 1 July 2026).

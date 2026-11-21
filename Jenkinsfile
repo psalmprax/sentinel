@@ -106,10 +106,38 @@ pipeline {
                             -e REDIS_URL=redis://localhost:6379/0 \
                             -e SENTINEL_API_KEY=2348000000101 \
                             ${DOCKER_REGISTRY}/backend:test \
-                            python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py tests/test_console_api.py tests/test_platform_v23.py tests/test_platform_v24.py tests/test_jetstream.py tests/test_api.py -v --tb=short
+                            python -m pytest tests/test_scorers.py tests/test_models.py tests/test_new_modules.py tests/test_console_api.py tests/test_platform_v23.py tests/test_platform_v24.py tests/test_platform_v25.py tests/test_jetstream.py tests/test_api.py -v --tb=short
                     """
                 }
                 echo "Unit Tests: PASSED"
+            }
+        }
+
+        stage('PostgreSQL, Redis and JetStream Tests') {
+            // Production runs on PostgreSQL with Redis and NATS JetStream; SQLite hides foreign-key,
+            // locking and concurrency behaviour, so the core suite also runs against the real services.
+            steps {
+                dir('sentinel-ng-core') {
+                    sh """
+                        docker network create sentinel-ci-${BUILD_NUMBER} || true
+                        docker run -d --rm --name pg-${BUILD_NUMBER} --network sentinel-ci-${BUILD_NUMBER} \
+                            -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=sentinel postgres:16-alpine
+                        docker run -d --rm --name redis-${BUILD_NUMBER} --network sentinel-ci-${BUILD_NUMBER} redis:7-alpine
+                        docker run -d --rm --name nats-${BUILD_NUMBER} --network sentinel-ci-${BUILD_NUMBER} nats:2.10-alpine -js
+                        sleep 8
+                        docker run --rm --network sentinel-ci-${BUILD_NUMBER} \
+                            -e DATABASE_URL=postgresql://ci:ci@pg-${BUILD_NUMBER}:5432/sentinel \
+                            -e TEST_REDIS_URL=redis://redis-${BUILD_NUMBER}:6379/15 \
+                            -e ENV=test -e SENTINEL_API_KEY=2348000000101 \
+                            ${DOCKER_REGISTRY}/backend:test \
+                            sh -c "alembic upgrade head && alembic check && python -m pytest tests/ -q --tb=short"
+                    """
+                }
+            }
+            post {
+                always {
+                    sh "docker rm -f pg-${BUILD_NUMBER} redis-${BUILD_NUMBER} nats-${BUILD_NUMBER} || true; docker network rm sentinel-ci-${BUILD_NUMBER} || true"
+                }
             }
         }
 

@@ -5,6 +5,7 @@ request (as several services previously did) leaks connection pools and adds
 tens of milliseconds to each call.
 """
 import os
+from contextlib import contextmanager
 
 from sqlmodel import Session, SQLModel, create_engine, text
 
@@ -23,6 +24,36 @@ else:
     )
 
 engine = create_engine(DATABASE_URL, **_engine_kwargs)
+
+if IS_SQLITE:
+    from sqlalchemy import event
+
+    @event.listens_for(engine, "connect")
+    def _sqlite_foreign_keys(dbapi_connection, _record):
+        # SQLite ignores foreign keys unless asked; PostgreSQL always enforces them. Enforcing them
+        # here too keeps development and tests honest about insert order.
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
+@contextmanager
+def schema_lock():
+    """Serialise schema creation and seeding across processes (PostgreSQL advisory lock).
+
+    Without it, workers starting together on an empty database race on CREATE TYPE / CREATE TABLE
+    and all but one crash at start-up.
+    """
+    if IS_SQLITE:
+        yield
+        return
+    with engine.connect() as conn:
+        conn.execute(text("SELECT pg_advisory_lock(727001)"))
+        try:
+            yield
+        finally:
+            conn.execute(text("SELECT pg_advisory_unlock(727001)"))
+            conn.commit()
 
 
 def init_db() -> None:

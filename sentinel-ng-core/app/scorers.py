@@ -1,4 +1,8 @@
+import os
+import re
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from .experimental import experimental_enabled
 
 from .models import Transaction, RiskLevel, Action
 from .rules_engine import defaults as rule_defaults
@@ -10,11 +14,22 @@ from .merchant_risk_scorer import merchant_risk_scorer
 from .deepfake_video_detector import video_detector
 from .chaos_mesh_defender import chaos_defender
 
+_CRYPTO_WORDS = re.compile(r"\b(bitcoin|btc|usdt|crypto|binance|ethereum|eth)\b", re.IGNORECASE)
+
+
+def _env_set(name: str) -> Set[str]:
+    return {v.strip() for v in os.getenv(name, "").split(",") if v.strip()}
+
+
 class Scorer:
+    """Base rules. Known mule accounts and blocked locations come from configuration
+    (``SCORER_MULE_ACCOUNTS``, ``SCORER_BLACKLISTED_LOCATIONS``) — and in practice from the block and
+    watch lists, which analysts maintain — never from hard-coded examples."""
+
     def __init__(self, mule_accounts: Set[str] = None, blacklisted_locations: Set[str] = None):
-        # Default mock data if none provided (useful for initial migration)
-        self.mule_accounts = mule_accounts if mule_accounts is not None else {"ACC001", "ACC999"}
-        self.blacklisted_locations = blacklisted_locations if blacklisted_locations is not None else {"LAGOS_OFFSHORE_IP", "PROXIED_VPN_01"}
+        self.mule_accounts = mule_accounts if mule_accounts is not None else _env_set("SCORER_MULE_ACCOUNTS")
+        self.blacklisted_locations = (blacklisted_locations if blacklisted_locations is not None
+                                      else _env_set("SCORER_BLACKLISTED_LOCATIONS"))
         
     def calculate_risk(self, txn: Transaction, rules: Optional[Dict[str, Any]] = None) -> Tuple[float, List[str]]:
         score, flags, _ = self.calculate_risk_explained(txn, rules)
@@ -69,6 +84,10 @@ class Scorer:
             elif ussd_result["risk_score"] > 0:
                 contribute(ussd_result["risk_score"], list(ussd_result["flags"]))
 
+        # 6-11. Experimental contributors use simulated inputs; they never touch live scores unless enabled.
+        if not experimental_enabled():
+            return min(score, 100), flags, reasons
+
         # 6. Voice Biometrics (Phase 7)
         if txn.voice_sample_hash:
             voice_result = voice_scorer.analyze_voice_sample(txn.sender_id, {
@@ -87,7 +106,7 @@ class Scorer:
                 contribute(cb_result["risk_score"], list(cb_result["flags"]))
 
         # 8. Crypto/VASP Risk (Phase 8)
-        if txn.description and ("bit" in txn.description.lower() or "crypto" in txn.description.lower()):
+        if txn.description and _CRYPTO_WORDS.search(txn.description):
             crypto_result = crypto_scorer.score_crypto_request({
                 "wallet_address": txn.receiver_id,
                 "asset": "BTC", # Mock

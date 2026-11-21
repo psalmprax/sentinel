@@ -7,3 +7,11 @@ data:
   NATS_URL: "nats://nats-service:4222"
   ENV: "production"
   DATABASE_URL: "postgresql://sentinel:sentinel@postgres-service:5432/sentinel"
+  # Durable events and shared limits across replicas
+  NATS_JETSTREAM: "true"
+  REDIS_URL: "redis://redis-service:6379/0"
+  # Production safety: simulated modules off; schema managed by Alembic (run `alembic upgrade head` in a Job)
+  SENTINEL_EXPERIMENTAL: "false"
+  SENTINEL_SCHEMA_MANAGEMENT: "alembic"
+  # After creating managed admin keys with `python -m app.bootstrap`, switch the master key off:
+  SENTINEL_MASTER_KEY_ENABLED: "true"

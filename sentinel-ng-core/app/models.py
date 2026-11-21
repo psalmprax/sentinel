@@ -36,6 +36,7 @@ class AccountProfile(SQLModel, table=True):
     last_known_device_id: Optional[str] = None
     last_activity: Optional[str] = None
     home_branch: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 class TransactionBase(SQLModel):
     """Validated transaction payload (shared by the request schema and the table)."""
@@ -68,6 +69,8 @@ class Transaction(TransactionBase, table=True):
     transaction_id: str = Field(primary_key=True, min_length=1, max_length=128)
     sender_id: str = Field(min_length=1, max_length=128, index=True)
     receiver_id: str = Field(min_length=1, max_length=128, index=True)
+    # Set from the caller's credential, never from the request body
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 
 class TransactionIn(TransactionBase):
@@ -101,6 +104,7 @@ class RiskAssessment(SQLModel, table=True):
     # Scam warning returned to the bank's app, and the customer's answer (cancelled / proceeded)
     customer_warning: Optional[str] = None
     warning_response: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 class InvestigationReport(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -115,6 +119,11 @@ class InvestigationReport(SQLModel, table=True):
     resolved_at: Optional[str] = None
     resolved_by: Optional[str] = None
     resolution_notes: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    # SLA clock control: paused while waiting on the customer; escalated once breached
+    paused_at: Optional[str] = None
+    paused_reason: Optional[str] = None
+    escalated_at: Optional[str] = None
 
 class SystemRule(SQLModel, table=True):
     """Dynamic risk engine configuration - adjustable without code deployment."""

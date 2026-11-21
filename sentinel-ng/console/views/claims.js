@@ -73,13 +73,14 @@ export async function render(view, ctx) {
   async function load() {
     clear(pane, skeletonRows(6));
     try {
-      const { claims } = await api('/v1/claims/', { query: { status } });
+      const { claims, overdue } = await api('/v1/claims/', { query: { status } });
       if (!claims.length) {
         clear(pane, emptyState('No disputes', 'Customer fraud claims logged by your contact centre appear here.'));
         return;
       }
-      clear(pane, h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
-        h('thead', {}, h('tr', {}, ['Dispute', 'Customer', 'Amount', 'Type', 'Status', 'Submitted'].map((c, i) => h('th', { scope: 'col', class: i === 2 ? 'num' : undefined }, c)))),
+      clear(pane, overdue ? h('div', { class: 'notice block', style: { margin: '12px' } }, h('strong', {}, `${overdue} dispute${overdue === 1 ? '' : 's'} past the resolution deadline`), 'Resolve them or record why they are waiting.') : null,
+        h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
+        h('thead', {}, h('tr', {}, ['Dispute', 'Customer', 'Amount', 'Type', 'Status', 'Submitted', 'Resolve by'].map((c, i) => h('th', { scope: 'col', class: i === 2 ? 'num' : undefined }, c)))),
         h('tbody', {}, claims.map((c) => {
           const tr = h('tr', { class: 'clickable', tabindex: 0 },
             h('td', {}, h('span', { class: 'id' }, `#${c.id}`), h('span', { class: 'sub' }, c.transaction_id)),
@@ -87,7 +88,9 @@ export async function render(view, ctx) {
             h('td', { class: 'num' }, money(c.amount_disputed)),
             h('td', {}, humanize(c.claim_type)),
             h('td', {}, h('span', { class: `status ${TONE[c.status] || ''}` }, humanize(c.status))),
-            h('td', {}, relativeTime(c.submitted_at)));
+            h('td', {}, relativeTime(c.submitted_at)),
+            h('td', {}, c.overdue ? h('span', { class: 'sla breached' }, 'Overdue')
+              : c.due_at && ['SUBMITTED', 'UNDER_REVIEW'].includes(c.status) ? new Date(c.due_at).toLocaleDateString('en-GB') : '—'));
           const open = () => claimDrawer(c, load);
           tr.addEventListener('click', open);
           tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });

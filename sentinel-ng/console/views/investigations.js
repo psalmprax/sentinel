@@ -157,6 +157,17 @@ export async function render(view, ctx) {
     }
   }
 
+  async function clock(c, verb) {
+    try {
+      const query = verb === 'pause' ? { reason: 'Waiting for the customer' } : {};
+      await api(`/v1/admin/cases/${c.investigation_id}/${verb}`, { method: 'POST', query });
+      toast(verb === 'pause' ? 'SLA clock paused' : 'SLA clock restarted; the deadline moved out by the paused time');
+      await load();
+    } catch (err) {
+      toast(err.message, { error: true });
+    }
+  }
+
   function renderDetail() {
     const c = cases.find((x) => x.investigation_id === selectedId);
     if (!c) {
@@ -178,11 +189,22 @@ export async function render(view, ctx) {
         ? h('button', { class: 'btn sm', type: 'button', onclick: () => assign(c, '') }, 'Release')
         : h('button', { class: 'btn sm', type: 'button', onclick: () => assign(c, undefined) }, icon('user'), 'Assign to me');
     }
+    let clockAction = null;
+    if (canWrite && !c.is_resolved) {
+      clockAction = c.paused_at
+        ? h('button', { class: 'btn sm', type: 'button', onclick: () => clock(c, 'resume') }, 'Restart clock')
+        : h('button', { class: 'btn sm ghost', type: 'button', title: 'Stop the SLA clock while you wait for the customer',
+          onclick: () => clock(c, 'pause') }, 'Pause clock');
+    }
     clear(detailPane,
+      c.audit_sample ? h('div', { class: 'notice info', style: { marginBottom: '12px' } }, h('strong', {}, 'Quality-control sample'),
+        'The rules did not flag this payment. It was picked at random so detection can learn what the rules miss. Decide it like any other case.') : null,
+      c.paused_at ? h('div', { class: 'notice', style: { marginBottom: '12px' } }, h('strong', {}, 'SLA clock paused'),
+        `${c.paused_reason || 'Waiting on someone outside the team'}, since ${new Date(c.paused_at).toLocaleTimeString()}.`) : null,
       h('div', { class: 'detail-head' },
         h('div', {}, h('h2', {}, `Case ${c.investigation_id}`), h('p', { class: 'meta' }, c.transaction_id)),
         h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' } },
-          slaBadge(c), investigationStatus(c.status), ownerAction)),
+          slaBadge(c), investigationStatus(c.status), clockAction, ownerAction)),
       c.risk_score !== null ? h('div', { class: 'section' }, riskRail(c.risk_score, state.thresholds)) : null,
       h('dl', { class: 'facts', style: { margin: 0 } }, facts.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
       h('div', { class: 'section' }, h('h3', {}, 'Why it was flagged'),

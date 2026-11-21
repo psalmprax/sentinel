@@ -105,7 +105,8 @@ class _FakeJS:
             raise TimeoutError("no stream")
         self.published.append((subject, headers))
 
-    async def subscribe(self, subject, durable=None, cb=None, manual_ack=None, config=None):
+    async def subscribe(self, subject, queue=None, durable=None, cb=None, manual_ack=None, config=None):
+        assert queue == durable  # replicas share the consumer
         self.subscribed = (subject, durable, cb, config)
 
 

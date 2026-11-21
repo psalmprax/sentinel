@@ -37,6 +37,20 @@ ADDITIVE_COLUMNS = [
     ("transaction", "direction", "VARCHAR(8) DEFAULT 'outflow'"),
     ("riskassessment", "customer_warning", "VARCHAR(40)"),
     ("riskassessment", "warning_response", "VARCHAR(16)"),
+    ("transaction", "tenant_id", "VARCHAR(64)"),
+    ("riskassessment", "tenant_id", "VARCHAR(64)"),
+    ("investigationreport", "tenant_id", "VARCHAR(64)"),
+    ("accountprofile", "tenant_id", "VARCHAR(64)"),
+    ("listentry", "tenant_id", "VARCHAR(64)"),
+    ("fraudclaim", "tenant_id", "VARCHAR(64)"),
+    ("devicebinding", "tenant_id", "VARCHAR(64)"),
+    ("paymentpreference", "tenant_id", "VARCHAR(64)"),
+    ("sessionsignal", "tenant_id", "VARCHAR(64)"),
+    ("investigationreport", "paused_at", "VARCHAR(40)"),
+    ("investigationreport", "paused_reason", "VARCHAR(200)"),
+    ("investigationreport", "escalated_at", "VARCHAR(40)"),
+    ("fraudclaim", "due_at", "VARCHAR(40)"),
+    ("paymentpreference", "language", "VARCHAR(16)"),
 ]
 
 # (index name, table, column) - created if missing; speeds up velocity and search.
@@ -46,6 +60,8 @@ INDEXES = [
     ("ix_riskassessment_transaction_id", "riskassessment", "transaction_id"),
     ("ix_riskassessment_created_at", "riskassessment", "created_at"),
     ("ix_listentry_value", "listentry", "value"),
+    ("ix_transaction_tenant_id", "transaction", "tenant_id"),
+    ("ix_riskassessment_tenant_id", "riskassessment", "tenant_id"),
 ]
 
 

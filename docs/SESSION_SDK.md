@@ -122,7 +122,28 @@ enum SentinelSignals {
 
 iOS doesn't allow third-party remote control, but screen broadcasting to a fraudster is common and is caught by the capture state. Use App Attest from your backend for device integrity.
 
-## 5. Customer warnings
+## 5. Attestation: telling genuine apps from tampered ones
+
+Session signals come from the customer's device. A fraudster with a modified app, or calling the bank's API directly, could report a clean session or none at all. Attestation closes that gap:
+
+- **Android.** The app requests a Play Integrity token with `requestHash` set to the hex SHA-256 of the SentinelNG `session_id`, and sends it as `signals.integrity_token`. With `PLAY_INTEGRITY_PACKAGE` and Google service-account credentials configured, SentinelNG decodes it with Google and checks:
+  - the package name;
+  - the session binding;
+  - freshness (under 10 minutes);
+  - the app and device verdicts.
+
+  The token is never stored, only the verdict.
+- **iOS, or verification in the bank's own backend.** Verify App Attest (or Play Integrity) there and send `signals.integrity = {verified, provider, app_recognized, device_integrity}`.
+
+| Situation | Reason code |
+|---|---|
+| Verified, and the app or device is not genuine (or the token is replayed or stale) | `TAMPERED_APP_OR_DEVICE` (+35) |
+| Native session without a verified verdict, with rule `attestation_required` on | `UNVERIFIED_APP_SESSION` (+15) |
+| Mobile or web payment with no session signals, with rule `session_signals_required` on | `NO_SESSION_SIGNALS` (+10) |
+
+Turn the two rules on once your apps send signals and attestation reliably.
+
+## 6. Customer warnings
 
 `/v1/score` returns at most one warning, chosen by priority:
 
@@ -138,7 +159,7 @@ iOS doesn't allow third-party remote control, but screen broadcasting to a fraud
 Rules for showing warnings:
 - Frozen payments and payments held by a CBN policy control get no warning; the bank contacts the customer, or the app explains the hold, instead.
 - To avoid warning fatigue, caution warnings are skipped when the payment would be approved anyway.
-- Banks can replace the wording, for example to add Hausa, Yoruba, Igbo or Pidgin, with a JSON file at `WARNING_TEMPLATES_PATH` in the same shape as `DEFAULT_WARNINGS` in `app/session_intel.py`.
+- Wording can be replaced per language. Put one file per language in `WARNING_TEMPLATES_DIR` (see `sentinel-ng-core/warning_templates/`): `en.json`, `pcm.json`, `yo.json`, `ha.json`, `ig.json`. The customer's `language` setting, or the SDK's `navigator.language`, picks the file. Only English ships; have native speakers write and test the others.
 
 Show the warning as a blocking step with the cancel button as the primary action. Then report the outcome:
 
@@ -149,6 +170,6 @@ POST /v1/session/warning-response
 
 The console's overview reports payments stopped by warnings and the value kept.
 
-## 6. Switching off
+## 7. Switching off
 
 `session_signals_enabled` and `customer_warnings_enabled` are rules under **Rules & lab → Session and device signals**.

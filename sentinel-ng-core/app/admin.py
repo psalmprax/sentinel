@@ -87,6 +87,8 @@ def _sla_state(rep: InvestigationReport, now_iso: str) -> Optional[str]:
         if rep.sla_due_at and rep.resolved_at:
             return "met" if rep.resolved_at <= rep.sla_due_at else "missed"
         return None
+    if getattr(rep, "paused_at", None):
+        return "paused"
     if not rep.sla_due_at:
         return None
     return "breached" if now_iso > rep.sla_due_at else "running"
@@ -157,6 +159,10 @@ async def get_investigation_cases(
             "resolved_at": rep.resolved_at,
             "resolved_by": rep.resolved_by,
             "resolution_notes": rep.resolution_notes,
+            "paused_at": rep.paused_at,
+            "paused_reason": rep.paused_reason,
+            "escalated_at": rep.escalated_at,
+            "audit_sample": rep.liability_assignment == "AUDIT_SAMPLE",
         })
 
     return {"cases": cases}
@@ -242,6 +248,48 @@ async def resolve_case(
         "core_banking": core_response,
         "ml_feedback": feedback_status,
     }
+
+@router.post("/cases/{investigation_id}/pause")
+async def pause_case_clock(investigation_id: int, request: Request,
+                           reason: str = Query("Waiting for the customer", min_length=3, max_length=200),
+                           session: Session = Depends(get_session)):
+    """Stop the SLA clock while the case is waiting on someone outside the team (usually the customer)."""
+    report = session.get(InvestigationReport, investigation_id)
+    if not report:
+        raise HTTPException(404, "Investigation report not found")
+    if report.status in RESOLVED_STATES:
+        raise HTTPException(409, "Resolved cases have no running clock")
+    if report.paused_at:
+        raise HTTPException(409, "The clock is already paused")
+    report.paused_at, report.paused_reason = datetime.now(timezone.utc).isoformat(), reason
+    session.add(report)
+    session.commit()
+    audit_logger.log(AuditAction.UPDATE, actor_id=current_actor(request, None), resource_type="investigation",
+                     resource_id=str(investigation_id), details={"sla": "paused", "reason": reason})
+    return {"investigation_id": investigation_id, "paused_at": report.paused_at, "reason": reason}
+
+
+@router.post("/cases/{investigation_id}/resume")
+async def resume_case_clock(investigation_id: int, request: Request, session: Session = Depends(get_session)):
+    """Restart the SLA clock. The deadline moves out by however long the case was paused."""
+    report = session.get(InvestigationReport, investigation_id)
+    if not report:
+        raise HTTPException(404, "Investigation report not found")
+    if not report.paused_at:
+        raise HTTPException(409, "The clock is not paused")
+    now = datetime.now(timezone.utc)
+    paused_for = now - datetime.fromisoformat(report.paused_at)
+    if report.sla_due_at:
+        report.sla_due_at = (datetime.fromisoformat(report.sla_due_at) + paused_for).isoformat()
+    report.paused_at, report.paused_reason = None, None
+    session.add(report)
+    session.commit()
+    audit_logger.log(AuditAction.UPDATE, actor_id=current_actor(request, None), resource_type="investigation",
+                     resource_id=str(investigation_id),
+                     details={"sla": "resumed", "paused_seconds": int(paused_for.total_seconds())})
+    return {"investigation_id": investigation_id, "sla_due_at": report.sla_due_at,
+            "paused_seconds": int(paused_for.total_seconds())}
+
 
 @router.post("/cases/{investigation_id}/assign")
 async def assign_investigation(

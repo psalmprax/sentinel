@@ -1,6 +1,6 @@
 # SentinelNG competitive evaluation
 
-*November 2026. Prepared alongside release 2.3.0; updated for 2.4.0.*
+*November 2026. Prepared alongside release 2.3.0; updated for 2.4.0 and 2.5.0.*
 
 This document compares SentinelNG with the fraud and financial-crime platforms that Nigerian banks and fintechs are most likely to evaluate. It covers what those platforms are known for, where SentinelNG stands, and which gaps 2.3.0 closed. The goal is an honest map: what we built, what is still simulated, and what only years of data or a consortium can provide.
 
@@ -132,6 +132,18 @@ On operations, explainability and Nigerian regulation, SentinelNG now matches wh
 | Scale | JetStream durable delivery with de-duplication and redelivery; single-commit scoring; load-test tool and measured results |
 
 ---
+
+## 6c. Hardening in 2.5.0
+
+A self-review of 2.4 found flaws that a buyer's due diligence would also find. 2.5 fixed them:
+- **Cross-bank data mixing:** rows are now isolated per tenant.
+- **Simulated modules in live scores:** they are now off by default.
+- **A parallel-payment race on the ₦20,000 cap:** now prevented by a per-customer lock.
+- **A multi-worker start-up crash:** schema creation is now serialised.
+- **No attestation of session signals:** tampered apps can now be told apart.
+- **No evidence-based thresholds:** calibration and audit sampling added.
+
+The remaining gaps in section 5 (data network, certifications, proven scale) are unchanged; they need a bank pilot, not code.
 
 ## 7. Recommended roadmap after 2.4
 

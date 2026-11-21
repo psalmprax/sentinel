@@ -46,6 +46,36 @@ def get_sentinel_api_key() -> Optional[str]:
     return configured or DEV_API_KEY
 
 
+def master_key_enabled() -> bool:
+    """The deployment master key can be switched off once managed keys and SSO are in place
+    (``SENTINEL_MASTER_KEY_ENABLED=false``). Create the first admin key with ``python -m app.bootstrap``."""
+    return os.getenv("SENTINEL_MASTER_KEY_ENABLED", "true").lower() not in ("0", "false", "no", "off")
+
+
+def _master_candidates():
+    """The current master key, plus the previous one during a rotation window.
+
+    Rotate without downtime: set the new key in SENTINEL_API_KEY, the old one in
+    SENTINEL_API_KEY_PREVIOUS and a cut-off in SENTINEL_API_KEY_PREVIOUS_UNTIL (ISO 8601).
+    The old key stops working at the cut-off even if the variables are left in place.
+    """
+    yield "master", get_sentinel_api_key()
+    previous = os.getenv("SENTINEL_API_KEY_PREVIOUS")
+    until = os.getenv("SENTINEL_API_KEY_PREVIOUS_UNTIL")
+    if previous and until:
+        from datetime import datetime, timezone
+
+        try:
+            cutoff = datetime.fromisoformat(until.replace("Z", "+00:00"))
+            if cutoff.tzinfo is None:
+                cutoff = cutoff.replace(tzinfo=timezone.utc)
+        except ValueError:
+            logger.error("SENTINEL_API_KEY_PREVIOUS_UNTIL is not an ISO date; previous key refused")
+            return
+        if datetime.now(timezone.utc) < cutoff:
+            yield "master-previous", previous
+
+
 def effective_scopes(scopes: List[str]) -> set:
     if "*" in scopes:
         return {"*"}
@@ -65,9 +95,10 @@ def authenticate_key(api_key: Optional[str]) -> Optional[Dict]:
     if not api_key:
         return None
 
-    expected = get_sentinel_api_key()
-    if expected and hmac.compare_digest(api_key.encode(), expected.encode()):
-        return {"key_id": "master", "name": "master", "scopes": ["*"], "tenant_id": None, "kind": "master"}
+    if master_key_enabled():
+        for label, candidate in _master_candidates():
+            if candidate and hmac.compare_digest(api_key.encode(), candidate.encode()):
+                return {"key_id": label, "name": label, "scopes": ["*"], "tenant_id": None, "kind": "master"}
 
     if api_key.startswith("sk_"):
         try:
@@ -235,13 +266,29 @@ async def verify_api_key(
     principal = authenticate(api_key, bearer.credentials if bearer else None)
     if not principal:
         raise HTTPException(status_code=403, detail="Could not validate API Key")
+    from .experimental import experimental_enabled, is_experimental_path
+
+    if is_experimental_path(request.url.path) and not experimental_enabled():
+        raise HTTPException(status_code=404, detail="This is an experimental feature that uses simulated data "
+                                                    "and is switched off. Set SENTINEL_EXPERIMENTAL=true to try it.")
     needed = required_scope(request.method, request.url.path)
     if needed and not has_scope(principal, needed):
         raise HTTPException(
             status_code=403,
             detail=f"This credential lacks the '{needed}' permission required for {request.method} {request.url.path}",
         )
+    tenant = principal.get("tenant_id")
+    if tenant and request.method not in ("GET", "HEAD", "OPTIONS"):
+        from .tenancy import PLATFORM_ONLY_PREFIXES
+
+        if request.url.path.startswith(PLATFORM_ONLY_PREFIXES):
+            raise HTTPException(status_code=403, detail="This is a deployment-wide setting. "
+                                                        "Only a platform administrator can change it.")
     request.state.principal = principal
+    # Row-level isolation: every query in this request is scoped to the caller's tenant.
+    from .tenancy import set_current_tenant
+
+    set_current_tenant(tenant)
     return api_key or "bearer"
 
 

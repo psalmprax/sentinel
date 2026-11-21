@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -138,4 +140,89 @@ func pingDB(ctx context.Context) error {
 		return err
 	}
 	return sqlDB.PingContext(ctx)
+}
+
+// corePolicyFacts gathers the inputs to the CBN instant-payment controls from the core's tables
+// (rules, payment settings, device bindings) and from payments recorded by both the core and this edge.
+// Any query that fails (for example a core table missing when the edge runs standalone) leaves the
+// corresponding control at its permissive default, and the controls are off if the rules can't be read.
+func corePolicyFacts(db *gorm.DB, accountID, device string, now time.Time) PolicyFacts {
+	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
+	facts := PolicyFacts{CoolDownCap: 20000, DailyLimit: 25_000_000}
+
+	type ruleRow struct {
+		RuleKey   string
+		RuleValue string
+	}
+	var rules []ruleRow
+	if err := quiet.Raw(`SELECT rule_key, rule_value FROM systemrule WHERE rule_key IN ?`,
+		[]string{"cbn_ip_controls_enabled", "new_device_limit_amount", "new_device_cooldown_hours",
+			"instant_limit_individual", "instant_limit_corporate"}).Scan(&rules).Error; err != nil || len(rules) == 0 {
+		return facts
+	}
+	values := map[string]string{}
+	for _, r := range rules {
+		values[r.RuleKey] = strings.TrimSpace(r.RuleValue)
+	}
+	facts.ControlsEnabled = !strings.EqualFold(values["cbn_ip_controls_enabled"], "false")
+	if v, err := strconv.ParseFloat(values["new_device_limit_amount"], 64); err == nil {
+		facts.CoolDownCap = v
+	}
+	coolHours := 24.0
+	if v, err := strconv.ParseFloat(values["new_device_cooldown_hours"], 64); err == nil && v > 0 {
+		coolHours = v
+	}
+
+	// Customer settings: opt-out and limits.
+	var instantEnabled sql.NullBool
+	var dailyLimit sql.NullFloat64
+	var accountType sql.NullString
+	if err := quiet.Raw(`SELECT instant_transfers_enabled, daily_limit, account_type FROM paymentpreference WHERE account_id = ?`,
+		accountID).Row().Scan(&instantEnabled, &dailyLimit, &accountType); err == nil {
+		facts.InstantDisabled = instantEnabled.Valid && !instantEnabled.Bool
+	}
+	limitKey := "instant_limit_individual"
+	if accountType.Valid && accountType.String == "corporate" {
+		limitKey = "instant_limit_corporate"
+	}
+	if v, err := strconv.ParseFloat(values[limitKey], 64); err == nil {
+		facts.DailyLimit = v
+	}
+	if dailyLimit.Valid && dailyLimit.Float64 > 0 {
+		facts.DailyLimit = dailyLimit.Float64
+	}
+
+	// Device binding. The core owns bindings; the edge only reads them.
+	coolStart := now.Add(-time.Duration(coolHours * float64(time.Hour)))
+	var boundDevice, boundAt sql.NullString
+	_ = quiet.Raw(`SELECT device_id, bound_at FROM devicebinding WHERE account_id = ? AND active = ? ORDER BY id DESC LIMIT 1`,
+		accountID, true).Row().Scan(&boundDevice, &boundAt)
+	var otherDevices int64
+	_ = quiet.Raw(`SELECT COUNT(*) FROM devicebinding WHERE account_id = ? AND device_id <> ?`, accountID, device).
+		Row().Scan(&otherDevices)
+	if device != "" {
+		switch {
+		case boundDevice.Valid && boundDevice.String != device && otherDevices+1 > 1:
+			// A device the core hasn't bound yet: treat it as just activated (nothing sent from it yet).
+			facts.InCoolDown, facts.SentInCoolDown = true, 0
+		case boundDevice.Valid && boundDevice.String == device && otherDevices > 0 && boundAt.Valid:
+			if t, err := time.Parse(time.RFC3339Nano, boundAt.String); err == nil && t.After(coolStart) {
+				facts.InCoolDown = true
+				facts.SentInCoolDown = outflowSince(quiet, accountID, t)
+			}
+		}
+	}
+	facts.SentLast24h = outflowSince(quiet, accountID, now.Add(-24*time.Hour))
+	return facts
+}
+
+// outflowSince sums the customer's outflows recorded by the core and by this edge since t.
+func outflowSince(db *gorm.DB, accountID string, since time.Time) float64 {
+	var core, edge sql.NullFloat64
+	_ = db.Raw(`SELECT COALESCE(SUM(t.amount), 0) FROM "transaction" t JOIN riskassessment a ON a.transaction_id = t.transaction_id
+		WHERE t.sender_id = ? AND a.created_at >= ? AND (t.direction IS NULL OR t.direction <> 'inflow')`,
+		accountID, since.UTC().Format(time.RFC3339Nano)).Row().Scan(&core)
+	_ = db.Raw(`SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE sender_id = ? AND timestamp >= ?`,
+		accountID, since).Row().Scan(&edge)
+	return core.Float64 + edge.Float64
 }

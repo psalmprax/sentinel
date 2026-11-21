@@ -27,6 +27,9 @@ class FraudClaim(SQLModel, table=True):
     resolved_at: Optional[str] = None
     resolution_notes: Optional[str] = None
     assigned_analyst: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    # Resolution deadline (rule dispute_resolution_days); overdue disputes are reported
+    due_at: Optional[str] = None
 
 
 router = APIRouter(
@@ -61,6 +64,27 @@ def check_friendly_fraud_propensity(account_id: str, session: Session) -> Tuple[
         
     return min(score, 100), flags
 
+OPEN_CLAIM_STATES = ("SUBMITTED", "UNDER_REVIEW")
+
+
+def _due_date(session: Session) -> str:
+    from datetime import timedelta, timezone
+
+    from .rules_engine import rules_provider
+
+    days = int(rules_provider.get(session).get("dispute_resolution_days", 14))
+    return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+
+
+def _with_deadline(claim: "FraudClaim") -> dict:
+    from datetime import timezone
+
+    data = claim.model_dump()
+    now = datetime.now(timezone.utc).isoformat()
+    data["overdue"] = bool(claim.due_at and claim.status in OPEN_CLAIM_STATES and claim.due_at < now)
+    return data
+
+
 @router.post("/")
 async def submit_claim(
     transaction_id: str,
@@ -83,6 +107,7 @@ async def submit_claim(
         description=description,
         amount_disputed=amount_disputed,
         status="UNDER_REVIEW" if propensity_score > 50 else "SUBMITTED",
+        due_at=_due_date(session),
         resolution_notes=f"Propensity Score: {propensity_score}%. Flags: {','.join(propensity_flags)}" if propensity_flags else None
     )
     session.add(claim)
@@ -115,7 +140,8 @@ async def list_claims(status: Optional[str] = None, limit: int = 100, session: S
     statement = statement.order_by(FraudClaim.id.desc()).limit(max(1, min(limit, 500)))
 
     claims = session.exec(statement).all()
-    return {"claims": claims}
+    rows = [_with_deadline(c) for c in claims]
+    return {"claims": rows, "overdue": sum(1 for r in rows if r["overdue"])}
 
 
 @router.get("/{claim_id}")

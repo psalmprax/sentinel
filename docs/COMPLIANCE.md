@@ -22,6 +22,8 @@ Policy holds are separate from risk scores. The decision is held (`MANUAL_REVIEW
 | 30-minute fraud response | Investigations open automatically with an SLA (`investigation_sla_minutes`); breaches are tracked and reported |
 | Risk-Based Cybersecurity Framework (2024): access control, logging, monitoring, third-party resilience | Enforced scopes, SSO with MFA from the bank's IdP, hash-chained audit log, integration health and circuit breakers, OpenTelemetry tracing |
 | Regulatory returns | CBN-F-102 export, NIBSS auto-report of critical cases |
+| Evidence for law enforcement and courts | Case evidence bundle with a SHA-256 manifest whose hash is recorded in the audit log |
+| Complaint and dispute handling | Resolution deadline per dispute (`dispute_resolution_days`) and overdue reporting |
 
 ## Nigeria Data Protection Act 2023
 
@@ -31,6 +33,7 @@ Policy holds are separate from risk scores. The decision is held (`MANUAL_REVIEW
 | Data minimisation | Session SDK sends signal values only, never keystrokes or screen content; consortium exchanges keyed hashes only |
 | Storage limitation | Retention job: scoring records 1,825 days, session signals 90 days; legal hold for confirmed fraud and open cases. Preview and run under **System**; audited. |
 | Right of access and portability | `GET /v1/admin/compliance/subject/{account}`: a full JSON export. Admin only; every export is audited. Console: **Entity profile → Export data**. |
+| Segregation between institutions in a shared deployment | Row-level tenant isolation enforced centrally (`app/tenancy.py`), tested across reads, scores, lists, cases, files, keys and audit |
 | Security of processing | Log redaction of card numbers, BVN/NIN, phones and emails (`LOG_REDACTION`, on by default); TLS between services; secrets from the environment |
 | Breach notification within 72 hours | Supported by the audit log and its integrity check; the notification process belongs to the bank |
 

@@ -133,7 +133,7 @@ docker compose up -d --build
 ### 6. Tests
 
 ```bash
-cd sentinel-ng-core && pytest -q        # 210 tests + 1 needing nats-server (core, console, 2.3, 2.4, scorers, load)
+cd sentinel-ng-core && pytest -q        # 244 tests on PostgreSQL (DATABASE_URL=postgresql://…), 243 on SQLite
 cd sentinel-ng-core && alembic check    # schema matches migrations
 cd sentinel-ng-go && go test ./...      # edge risk engine (also runs in the Docker build)
 ```
@@ -343,6 +343,14 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `LOG_REDACTION` | Mask card numbers, BVN, phones and emails in logs | `true` |
 | `WARNING_TEMPLATES_PATH` | Custom wording (and languages) for customer scam warnings | built-in English |
 | `MODEL_MIN_LABELS` | Labelled outcomes needed before a model can be trained | `200` |
+| `SENTINEL_EXPERIMENTAL` | Enable simulated/demonstration modules (never in production) | `false` |
+| `SENTINEL_MASTER_KEY_ENABLED` | Accept the deployment master key; switch off after `python -m app.bootstrap` | `true` |
+| `SENTINEL_API_KEY_PREVIOUS` / `_UNTIL` | Previous master key accepted until a cut-off, for rotation | — |
+| `SCORER_MULE_ACCOUNTS` / `SCORER_BLACKLISTED_LOCATIONS` | Extra static rules (prefer block/watch lists) | empty |
+| `RATE_LIMIT_STORAGE_URI` | Shared rate-limit storage | `REDIS_URL` |
+| `PLAY_INTEGRITY_PACKAGE` + `GOOGLE_APPLICATION_CREDENTIALS` | Verify Android attestation tokens server-side | off |
+| `SLA_ESCALATION_EMAILS` | Who is emailed when an investigation breaches its SLA | — |
+| `WARNING_TEMPLATES_DIR` | Per-language customer warning templates | built-in English |
 | `ENV` | Environment (development/production) | `development` |
 | `MODEL_DIR` | ML model persistence directory | `/tmp/sentinel_models` |
 | `PAYSIM_CSV_PATH` | Path to PaySim CSV dataset | `/tmp/paysim/PS_*.csv` |
@@ -459,6 +467,8 @@ sentinel/
 | [PCI-DSS](docs/PCI_DSS.md) | PCI-DSS v4.0 compliance mapping |
 | [Roadmap](docs/ROADMAP.md) | 12-month strategic plan (87→95) |
 | [User Stories](docs/USER_STORIES.md) | Personas, epics, stories and acceptance criteria |
+| [Operations](docs/OPERATIONS.md) | Production checklist, tenancy, credentials, shared state, availability, backups, SLA |
+| [Modules](docs/MODULES.md) | Status of every module: core, platform, integration, experimental, not wired |
 | [Session SDK](docs/SESSION_SDK.md) | Session signals, web SDK, Android and iOS reference, customer warnings |
 | [Integrations](docs/INTEGRATIONS.md) | Core banking contract, SMS and email, NIBSS, consortium, JetStream |
 | [Compliance](docs/COMPLIANCE.md) | CBN instant-payment controls, NDPA, MLPPA, PCI DSS and ISO 27001 mapping |

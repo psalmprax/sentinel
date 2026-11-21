@@ -222,6 +222,7 @@ def _seed_outcomes(n=400, rule_perfect=False):
             s.add(Transaction(transaction_id=tid, sender_id=f"S{i % 50}", receiver_id=f"R{i}", amount=50_000,
                               channel="WEB" if web else "MOBILE",
                               timestamp=created.replace(hour=hour).isoformat()))
+            s.flush()  # parent row first: PostgreSQL enforces the foreign keys
             s.add(RiskAssessment(transaction_id=tid, risk_score=score, risk_level=RiskLevel.LOW,
                                  recommended_action=Action.APPROVE, flags="", analysis="",
                                  created_at=created.isoformat(), reasons=json.dumps(reasons)))

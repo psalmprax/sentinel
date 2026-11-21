@@ -29,6 +29,14 @@ class RuleSpec:
     unit: str = ""
 
 
+# Rules whose effect can be recomputed exactly from stored reason codes (backtests replay these).
+REPLAYABLE_RULES = {
+    "high_amount_threshold", "medium_amount_threshold", "review_threshold_score", "mfa_threshold_score",
+    "auto_freeze_score", "auto_freeze_enabled", "alert_publish_score", "auto_alert_score",
+    "investigation_sla_minutes", "notification_sms_enabled", "notification_email_enabled", "audit_sample_rate",
+    "customer_warnings_enabled",
+}
+
 # Defaults reproduce the engine's historical hard-coded behaviour exactly.
 RULE_SPECS: Dict[str, RuleSpec] = {
     spec.key: spec
@@ -59,6 +67,12 @@ RULE_SPECS: Dict[str, RuleSpec] = {
         RuleSpec("mule_fan_in_threshold", 8, int,
                  "Distinct senders paying one receiver inside the window before MULE_FAN_IN_PATTERN (+25)",
                  "behaviour", 2, 10_000, "senders"),
+        RuleSpec("fan_in_min_amount", 10_000, float,
+                 "Only payments of at least this amount count towards fan-in (a corner shop's many small new "
+                 "customers are not a collection account)", "behaviour", 0, 1e9, "NGN"),
+        RuleSpec("audit_sample_rate", 0.0, float,
+                 "Share of low-risk payments sent to the queue as a random quality-control sample, so analysts "
+                 "label fraud the rules miss (recommended 0.005 once analysts have capacity)", "workflow", 0, 0.1, "ratio"),
         RuleSpec("fan_in_window_hours", 24, int,
                  "Look-back window for receiver fan-in (mule collection accounts)", "behaviour", 1, 720, "h"),
         RuleSpec("cbn_ip_controls_enabled", True, bool,
@@ -79,6 +93,12 @@ RULE_SPECS: Dict[str, RuleSpec] = {
         RuleSpec("session_signals_enabled", True, bool,
                  "Use device and session signals from the bank's app (calls, remote-control apps, pasted details)",
                  "session"),
+        RuleSpec("session_signals_required", False, bool,
+                 "Treat app and web payments that arrive without session signals as riskier (NO_SESSION_SIGNALS, +10)",
+                 "session"),
+        RuleSpec("attestation_required", False, bool,
+                 "Treat native app sessions without a verified Play Integrity / App Attest verdict as riskier "
+                 "(UNVERIFIED_APP_SESSION, +15)", "session"),
         RuleSpec("customer_warnings_enabled", True, bool,
                  "Return a scam warning for the bank's app to show the customer before releasing risky payments",
                  "session"),
@@ -96,6 +116,9 @@ RULE_SPECS: Dict[str, RuleSpec] = {
         RuleSpec("investigation_sla_minutes", 30, int,
                  "Time allowed to decide an investigation (CBN expects a response within 30 minutes)",
                  "workflow", 1, 10_080, "min"),
+        RuleSpec("dispute_resolution_days", 14, int,
+                 "Days allowed to resolve a customer dispute before it is reported overdue (set to your "
+                 "regulatory and internal complaint-handling timeline)", "workflow", 1, 365, "days"),
         RuleSpec("kyc_watchlist_enabled", True, bool,
                  "Enable KYC/AML watchlist screening on all transactions", "kyc"),
         RuleSpec("notification_sms_enabled", True, bool,

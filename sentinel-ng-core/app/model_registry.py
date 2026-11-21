@@ -95,15 +95,18 @@ def build_dataset(session: Session, days: int = 180, include_unreviewed: bool = 
 
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     labels: Dict[str, int] = {}
-    sources = {"analyst_fraud": 0, "analyst_legit": 0, "dispute_fraud": 0, "dispute_legit": 0, "unreviewed_legit": 0}
+    sources = {"analyst_fraud": 0, "analyst_legit": 0, "audit_sample_fraud": 0, "audit_sample_legit": 0,
+               "dispute_fraud": 0, "dispute_legit": 0, "unreviewed_legit": 0}
 
-    for txn_id, status in session.exec(select(InvestigationReport.transaction_id, InvestigationReport.status)).all():
+    for txn_id, status, kind in session.exec(select(InvestigationReport.transaction_id, InvestigationReport.status,
+                                                    InvestigationReport.liability_assignment)).all():
+        prefix = "audit_sample" if kind == "AUDIT_SAMPLE" else "analyst"
         if status == "REVERSED_BY_ANALYST":
             labels[txn_id] = 1
-            sources["analyst_fraud"] += 1
+            sources[f"{prefix}_fraud"] += 1
         elif status == "DISMISSED_BY_ANALYST":
             labels.setdefault(txn_id, 0)
-            sources["analyst_legit"] += 1
+            sources[f"{prefix}_legit"] += 1
     for txn_id, status in session.exec(select(FraudClaim.transaction_id, FraudClaim.status)).all():
         if status in ("APPROVED", "REFUNDED"):
             labels[txn_id] = 1  # confirmed fraud wins over an earlier dismissal

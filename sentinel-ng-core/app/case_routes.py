@@ -184,8 +184,17 @@ async def upload_attachment(case_id: str, request: Request, file: UploadFile = F
     return {"id": attachment.id, "filename": filename, "size_bytes": len(data), "sha256": digest}
 
 
+def _visible_case_or_404(case_id: str) -> dict:
+    """The case, if the caller's tenant can see it (FraudCase reads are tenant-scoped)."""
+    case = case_service.get_case(case_id)
+    if not case:
+        raise HTTPException(404, "Case not found")
+    return case
+
+
 @router.get("/{case_id}/attachments/{attachment_id}")
 async def download_attachment(case_id: str, attachment_id: int):
+    _visible_case_or_404(case_id)
     with Session(engine) as session:
         attachment = session.get(CaseAttachment, attachment_id)
     if not attachment or attachment.case_id != case_id:
@@ -196,3 +205,90 @@ async def download_attachment(case_id: str, attachment_id: int):
     return FileResponse(path, filename=attachment.filename,
                         media_type="application/octet-stream",
                         headers={"X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/{case_id}/export")
+async def export_case_evidence(case_id: str, request: Request):
+    """Evidence bundle for law enforcement, a regulator or court (admin only; audited).
+
+    A ZIP with the case and its comments, the related payments with every decision and reason,
+    the audit trail for the case, account and payments, and the attachments. ``manifest.json`` lists
+    every file with its SHA-256; the manifest's own hash is returned in ``X-Evidence-Manifest-SHA256``
+    and written to the hash-chained audit log, so the bundle can later be shown to be unaltered.
+    """
+    import io
+    import json
+    import zipfile
+    from datetime import datetime, timezone
+
+    from fastapi.responses import Response
+
+    from app.audit import AuditLog
+    from app.decisioning import stored_reasons
+    from app.models import InvestigationReport, RiskAssessment, Transaction
+    from app.security import has_scope
+
+    principal = getattr(request.state, "principal", None) or {}
+    if not has_scope(principal, "admin"):
+        raise HTTPException(403, "Exporting evidence needs the 'admin' permission")
+    case = _visible_case_or_404(case_id)
+
+    with Session(engine) as session:
+        q = select(Transaction)
+        acct, txn_id = case.get("related_account_id"), case.get("related_transaction_id")
+        if acct:
+            q = q.where((Transaction.sender_id == acct) | (Transaction.receiver_id == acct))
+        elif txn_id:
+            q = q.where(Transaction.transaction_id == txn_id)
+        else:
+            q = q.where(Transaction.transaction_id == "__none__")
+        txns = session.exec(q.limit(1000)).all()
+        ids = [t.transaction_id for t in txns]
+        payments = []
+        for t in txns:
+            decisions = session.exec(select(RiskAssessment).where(RiskAssessment.transaction_id == t.transaction_id)).all()
+            reports = session.exec(select(InvestigationReport).where(
+                InvestigationReport.transaction_id == t.transaction_id)).all()
+            payments.append({
+                "transaction": t.model_dump(),
+                "decisions": [{"score": a.risk_score, "level": getattr(a.risk_level, "value", a.risk_level),
+                               "action": getattr(a.recommended_action, "value", a.recommended_action),
+                               "created_at": a.created_at, "reasons": stored_reasons(a),
+                               "customer_warning": a.customer_warning, "warning_response": a.warning_response}
+                              for a in decisions],
+                "investigations": [r.model_dump() for r in reports],
+            })
+        resources = {case_id, *(x for x in (acct, txn_id) if x), *ids}
+        audit = [e.model_dump() for e in session.exec(
+            select(AuditLog).where(AuditLog.resource_id.in_(list(resources))).order_by(AuditLog.id)).all()]
+        attachments = session.exec(select(CaseAttachment).where(CaseAttachment.case_id == case_id)).all()
+
+    files = {
+        "case.json": json.dumps(case, indent=2, default=str).encode(),
+        "payments.json": json.dumps(payments, indent=2, default=str).encode(),
+        "audit_trail.json": json.dumps(audit, indent=2, default=str).encode(),
+    }
+    for a in attachments:
+        path = (ATTACHMENT_DIR / (a.file_url or "")).resolve()
+        if ATTACHMENT_DIR.resolve() in path.parents and path.exists():
+            files[f"attachments/{a.id}_{a.filename}"] = path.read_bytes()
+
+    actor = current_actor(request, None)
+    manifest = {
+        "case_id": case_id, "generated_at": datetime.now(timezone.utc).isoformat(), "generated_by": actor,
+        "system": "SentinelNG", "files": [{"name": n, "sha256": hashlib.sha256(b).hexdigest(), "bytes": len(b)}
+                                          for n, b in sorted(files.items())],
+    }
+    manifest_bytes = json.dumps(manifest, indent=2).encode()
+    manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in sorted(files.items()):
+            zf.writestr(name, data)
+        zf.writestr("manifest.json", manifest_bytes)
+    audit_logger.log(AuditAction.EXPORT, actor_id=actor, resource_type="case", resource_id=case_id,
+                     details={"evidence_bundle": True, "manifest_sha256": manifest_hash,
+                              "files": len(files), "payments": len(payments)})
+    return Response(buf.getvalue(), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="evidence-{case_id}.zip"',
+        "X-Evidence-Manifest-SHA256": manifest_hash})

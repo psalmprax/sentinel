@@ -324,3 +324,62 @@ func ValidateScoreRequest(id, sender, receiver, channel string, amount float64) 
 	}
 	return problems
 }
+
+// ─────────────────────────────── CBN instant-payment controls ───────────────────────────────
+
+// PolicyFacts are the inputs to the CBN instant-payment controls (circular of 12 March 2026),
+// mirroring sentinel-ng-core/app/payment_controls.py so the edge and the core hold the same payments.
+type PolicyFacts struct {
+	ControlsEnabled bool
+	InstantDisabled bool    // the customer switched instant transfers off
+	InCoolDown      bool    // a new device was activated less than the cool-down ago
+	SentInCoolDown  float64 // outflows since that device was bound
+	CoolDownCap     float64 // NGN 20,000 by default
+	SentLast24h     float64
+	DailyLimit      float64 // 0 = no limit known
+}
+
+// Policy block codes (match the Python service).
+const (
+	PolicyInstantDisabled = "INSTANT_TRANSFERS_DISABLED"
+	PolicyNewDeviceLimit  = "NEW_DEVICE_LIMIT"
+	PolicyInstantLimit    = "INSTANT_LIMIT_EXCEEDED"
+)
+
+// PolicyBlocks returns the controls this payment breaches. Only mobile and web (instant) payments
+// are in scope; branch, POS and ATM payments are unaffected.
+func PolicyBlocks(t TxnFacts, p PolicyFacts) []string {
+	if !p.ControlsEnabled {
+		return nil
+	}
+	ch := strings.ToUpper(strings.TrimSpace(t.Channel))
+	if ch != "MOBILE" && ch != "WEB" {
+		return nil
+	}
+	var blocks []string
+	if p.InstantDisabled {
+		blocks = append(blocks, PolicyInstantDisabled)
+	}
+	if p.InCoolDown && p.SentInCoolDown+t.Amount > p.CoolDownCap {
+		blocks = append(blocks, PolicyNewDeviceLimit)
+	}
+	if p.DailyLimit > 0 && p.SentLast24h+t.Amount > p.DailyLimit {
+		blocks = append(blocks, PolicyInstantLimit)
+	}
+	return blocks
+}
+
+// ApplyPolicy records policy blocks on a result. A held payment is never approved; the risk level
+// is left alone because a policy hold is not a risk judgement.
+func ApplyPolicy(r *RiskResult, blocks []string) {
+	if len(blocks) == 0 {
+		return
+	}
+	for _, b := range blocks {
+		r.Flags = append(r.Flags, "POLICY:"+b)
+	}
+	if r.Action == ActionApprove {
+		r.Action = ActionReview
+	}
+	r.Analysis = strings.TrimSpace(r.Analysis + " Held by CBN instant-payment controls: " + strings.Join(blocks, ", ") + ".")
+}

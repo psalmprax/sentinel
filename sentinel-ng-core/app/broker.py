@@ -182,8 +182,10 @@ class SentinelBroker:
                             self.logger.error("Handler for %s failed (%s); will be redelivered", subject, exc)
                             await msg.nak(delay=5)
 
+                    # queue=durable: several worker replicas share one durable consumer, each event
+                    # going to exactly one of them (horizontal scaling without double processing).
                     await self.js.subscribe(
-                        subject, durable=durable, cb=_handle, manual_ack=True,
+                        subject, queue=durable, durable=durable, cb=_handle, manual_ack=True,
                         config=ConsumerConfig(ack_policy=AckPolicy.EXPLICIT, max_deliver=5, ack_wait=60),
                     )
                     self.logger.info("Durable subscription %s on %s", durable, subject)

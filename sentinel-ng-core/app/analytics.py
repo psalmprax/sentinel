@@ -108,6 +108,16 @@ def overview(session: Session, hours: int = 24) -> Dict[str, Any]:
         .group_by(RiskAssessment.warning_response)
     ).all()
     warned = {(k or "no_response"): v for k, v in warning_rows}
+    per_code: Dict[str, Dict[str, int]] = {}
+    for code, response, n in session.exec(
+        select(RiskAssessment.customer_warning, RiskAssessment.warning_response, func.count())
+        .where(RiskAssessment.created_at >= cutoff_iso, RiskAssessment.customer_warning.is_not(None))
+        .group_by(RiskAssessment.customer_warning, RiskAssessment.warning_response)
+    ).all():
+        entry = per_code.setdefault(code, {"shown": 0, "cancelled": 0, "proceeded": 0})
+        entry["shown"] += n
+        if response in ("cancelled", "proceeded"):
+            entry[response] += n
     cancelled_value = session.exec(
         select(func.coalesce(func.sum(Transaction.amount), 0.0))
         .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
@@ -144,6 +154,9 @@ def overview(session: Session, hours: int = 24) -> Dict[str, Any]:
             "proceeded": warned.get("proceeded", 0),
             "no_response": warned.get("no_response", 0),
             "cancelled_value": round(float(cancelled_value or 0), 2),
+            # A warning most customers click through is not working: watch proceed_rate per message.
+            "by_code": {c: {**v, "proceed_rate": round(v["proceeded"] / (v["cancelled"] + v["proceeded"]), 3)
+                            if (v["cancelled"] + v["proceeded"]) else None} for c, v in per_code.items()},
         },
     }
 

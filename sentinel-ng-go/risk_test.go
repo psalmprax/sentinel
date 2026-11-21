@@ -175,3 +175,46 @@ func TestListMatches(t *testing.T) {
 		t.Fatalf("watch list not applied: %+v", watched)
 	}
 }
+
+func TestPolicyBlocks(t *testing.T) {
+	base := PolicyFacts{ControlsEnabled: true, CoolDownCap: 20000, DailyLimit: 25_000_000}
+	mobile := TxnFacts{Channel: "MOBILE", Amount: 15000}
+
+	if got := PolicyBlocks(mobile, base); len(got) != 0 {
+		t.Fatalf("no controls breached, got %v", got)
+	}
+	cool := base
+	cool.InCoolDown, cool.SentInCoolDown = true, 10000
+	if got := PolicyBlocks(mobile, cool); len(got) != 1 || got[0] != PolicyNewDeviceLimit {
+		t.Fatalf("10k sent + 15k on a new device breaches the 20k cap, got %v", got)
+	}
+	off := base
+	off.InstantDisabled = true
+	if got := PolicyBlocks(TxnFacts{Channel: "POS", Amount: 1}, off); len(got) != 0 {
+		t.Fatalf("POS is not an instant channel, got %v", got)
+	}
+	if got := PolicyBlocks(TxnFacts{Channel: "web", Amount: 1}, off); len(got) != 1 || got[0] != PolicyInstantDisabled {
+		t.Fatalf("opted-out customer on web must be held, got %v", got)
+	}
+	limit := base
+	limit.SentLast24h = 24_990_000
+	if got := PolicyBlocks(mobile, limit); len(got) != 1 || got[0] != PolicyInstantLimit {
+		t.Fatalf("daily limit breached, got %v", got)
+	}
+	disabled := cool
+	disabled.ControlsEnabled = false
+	if got := PolicyBlocks(mobile, disabled); got != nil {
+		t.Fatalf("controls switched off, got %v", got)
+	}
+
+	r := RiskResult{Action: ActionApprove, Level: LevelLow}
+	ApplyPolicy(&r, []string{PolicyNewDeviceLimit})
+	if r.Action != ActionReview || r.Level != LevelLow || r.Flags[0] != "POLICY:NEW_DEVICE_LIMIT" {
+		t.Fatalf("held payment must be reviewed without changing the level: %+v", r)
+	}
+	frozen := RiskResult{Action: ActionFreeze}
+	ApplyPolicy(&frozen, []string{PolicyInstantLimit})
+	if frozen.Action != ActionFreeze {
+		t.Fatalf("a freeze stays a freeze")
+	}
+}

@@ -49,6 +49,7 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | [CONS](#epic-cons-consortium-intelligence) | Learn from other banks' fraud without sharing customer data | `app/consortium.py`, console **System** |
 | [INTEG](#epic-integ-provider-integrations) | Real SMS, email and core-banking actions | `app/integrations.py`, console **System** |
 | [DATA](#epic-data-data-protection) | Meet NDPA and record-keeping obligations | `app/compliance.py`, `docs/COMPLIANCE.md` |
+| [HARD](#epic-hard-hardening-after-self-review) | Close the flaws found in the 2.4 self-review | `tenancy.py`, `experimental.py`, `shared_state.py`, `sla.py`, `docs/OPERATIONS.md` |
 | [CHAN](#epic-chan-channel-specific-detection) | Catch channel-specific fraud (USSD, voice, wires, crypto) | `ussd_adapter.py`, `voice_biometrics.py`, `cross_border_adapter.py`, `crypto_monitor.py` |
 | [ID](#epic-id-identity-and-onboarding) | Keep synthetic and stolen identities out | `identity_scorer.py`, `liveness_service.py`, `nibss_adapter.py` |
 | [FED](#epic-fed-inter-bank-federation) | Share intelligence across banks | `tenant_api.py`, `federation_service.py`, `broker.py` |
@@ -693,6 +694,21 @@ The CBN circular of 12 March 2026 applies from 1 July 2026 to every institution 
 
 ---
 
+## Epic HARD: hardening after self-review
+
+| ID | Story | Priority | Status |
+|---|---|---|---|
+| HARD-01 | As a bank sharing a deployment, I want my data invisible to other banks, and theirs to me, in every screen, query and score, so that one bank's history never affects another's decisions. Row-level isolation; tenant-stamped audit; tenant-scoped keys; platform-only settings. | Must | Done |
+| HARD-02 | As a risk officer, I want simulated modules unable to touch live scores, so that customers are never flagged for invented reasons. `SENTINEL_EXPERIMENTAL` (off); `docs/MODULES.md`. | Must | Done |
+| HARD-03 | As a fraud lead, I want limits to hold when a fraudster fires payments in parallel. Per-customer advisory lock; test proves the race without it. | Must | Done |
+| HARD-04 | As an operator, I want several workers and pods to share limits and work safely. Redis-backed limits and USSD velocity; JetStream queue groups; schema lock; PDBs. | Must | Done |
+| HARD-05 | As a security officer, I want to retire the all-powerful master key and to tell tampered apps from genuine ones. Bootstrap CLI, master-key switch and rotation; Play Integrity verification and attestation rules. | Must | Done |
+| HARD-06 | As a fraud lead, I want thresholds set from evidence and labels that include what the rules miss. Calibration report; audit sampling; disputes in outcomes; full shadow re-runs. | Should | Done |
+| HARD-07 | As an analyst, I want to pause the SLA while waiting on a customer, have breaches escalated, export evidence for the police, and see dispute deadlines. | Should | Done |
+| HARD-08 | As an operator, I want to prove a backup restores. Backup and restore-drill scripts with audit-chain verification. | Must | Done |
+
+---
+
 ## Epic CHAN: channel-specific detection
 
 | ID | Story | Priority | Status |
@@ -818,5 +834,6 @@ The CBN circular of 12 March 2026 applies from 1 July 2026 to every institution 
 | **2.2 (this change set)** | Hardening and analyst console | SCORE-02/03/04, RULES-01–05, INV-01–05, CASE-01–03, ACCT-01–04, OBS-01–06, ACCESS-01–03/05/06, AUDIT-01/02, OPS-01–05 |
 | **2.3 (this change set)** | Competitive parity and explainability (see `COMPETITIVE_ANALYSIS.md`) | SCORE-08–11, LIST-01/02, ENT-01, RULES-06–08, INV-08–10, CASE-04, CLAIM-04, ACCESS-04/07, AUDIT-04, ID-05, FED-04, ML-05/06, OPS-06/07 |
 | **2.4 (this change set)** | Scam interception, regulation, real integrations | SESS-01–03, POL-01–04, CONS-01/02, INTEG-01/02, DATA-01–03, ML-07; JetStream durability and load evidence (`PERFORMANCE.md`) |
-| **2.5** | Bank pilot | Native SDKs in a bank app, live core facade and SMS, NIBSS onboarding, first promoted outcome model |
-| **2.6** | Scale and assurance | Policy checks in the Go edge, multi-node load test, external penetration test, ISO 27001 and PCI DSS readiness |
+| **2.5 (this change set)** | Hardening after self-review | HARD-01–08 |
+| **2.6** | Bank pilot | Native SDKs in a bank app, live core facade and SMS, NIBSS onboarding, first promoted outcome model |
+| **2.7** | Scale and assurance | Policy checks in the Go edge, multi-node load test, external penetration test, ISO 27001 and PCI DSS readiness |

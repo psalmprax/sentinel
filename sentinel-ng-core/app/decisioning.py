@@ -111,8 +111,12 @@ def _cutoff(hours: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
 
 
-def behavioural_profile(session: Session, sender_id: str, days: int = 90, limit: int = 500) -> Dict[str, Any]:
+PROFILE_ROW_LIMIT = int(__import__("os").getenv("PROFILE_ROW_LIMIT", "500"))
+
+
+def behavioural_profile(session: Session, sender_id: str, days: int = 90, limit: Optional[int] = None) -> Dict[str, Any]:
     """The sender's own baseline from their recent history (before this transaction)."""
+    limit = limit or PROFILE_ROW_LIMIT
     rows = session.exec(
         select(Transaction.amount, Transaction.receiver_id, Transaction.channel, Transaction.device_fingerprint,
                RiskAssessment.created_at)
@@ -152,7 +156,7 @@ def outflow_in_window(profile: Dict[str, Any], since_iso: str) -> Optional[Tuple
     return len(rows), float(sum(a for _, a in rows))
 
 
-def receiver_fan_in(session: Session, receiver_id: str, hours: int) -> int:
+def receiver_fan_in(session: Session, receiver_id: str, hours: int, min_amount: float = 0.0) -> int:
     """Distinct *new* senders that paid this receiver inside the window.
 
     Only first-time relationships count: a shop or utility is paid by many repeat
@@ -164,12 +168,32 @@ def receiver_fan_in(session: Session, receiver_id: str, hours: int) -> int:
         .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
         .where(Transaction.receiver_id == receiver_id)
     )
-    recent = set(session.exec(base.where(RiskAssessment.created_at >= cutoff).distinct()).all())
+    recent = set(session.exec(base.where(RiskAssessment.created_at >= cutoff, Transaction.amount >= min_amount)
+                              .distinct()).all())
     if not recent:
         return 0
     earlier = set(session.exec(base.where(RiskAssessment.created_at < cutoff,
                                           Transaction.sender_id.in_(list(recent))).distinct()).all())
     return len(recent - earlier)
+
+
+def lock_customer(session: Session, account_id: str) -> None:
+    """Serialise decisions for one customer until the current database transaction commits.
+
+    Limits that depend on what the customer already sent (new-device cap, 24-hour limit,
+    velocity) are otherwise racy: two simultaneous payments would each see the other as
+    not yet sent. PostgreSQL advisory locks are per transaction and cost one round trip;
+    SQLite already serialises writers.
+    """
+    bind = session.get_bind()
+    if bind.dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+
+    from .tenancy import current_tenant
+
+    session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                    {"k": f"{current_tenant() or ''}:{account_id}"})
 
 
 def recent_inflows(session: Session, account_id: str, minutes: int) -> Tuple[float, int]:
@@ -242,6 +266,13 @@ def ml_probability(txn: Transaction, profile: Dict[str, Any], sender: Optional[A
 
 # ─────────────────────────────── Replay ───────────────────────────────
 
+def needs_full_rerun(rules: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
+    """True when the candidate changes a rule that replaying stored reasons can't reproduce."""
+    from .rules_engine import REPLAYABLE_RULES
+
+    return any(candidate.get(k) != rules.get(k) for k in candidate if k not in REPLAYABLE_RULES)
+
+
 def recommend(score: float, rules: Dict[str, Any]) -> Tuple[RiskLevel, Action]:
     if score >= rules["auto_freeze_score"]:
         return RiskLevel.CRITICAL, Action.FREEZE
@@ -288,9 +319,10 @@ class DecisionEngine:
         self.scorer = scorer or Scorer()
 
     def decide(self, session: Session, txn: Transaction, rules: Dict[str, Any],
-               shadow_rules: Optional[Dict[str, Any]] = None) -> Decision:
+               shadow_rules: Optional[Dict[str, Any]] = None, evaluate_policy: bool = True) -> Decision:
         reasons: List[Dict[str, Any]] = []
         inflow = (getattr(txn, "direction", None) or "outflow") == "inflow"
+        lock_customer(session, txn.receiver_id if inflow else txn.sender_id)
         sender = session.get(AccountProfile, txn.sender_id)
 
         # 1. Hard stop: frozen sender (outflows). A credit to a frozen account is suspicious, not blocked.
@@ -353,8 +385,9 @@ class DecisionEngine:
 
         # 6. Receiver fan-in (mule collection accounts): only when this is a new relationship
         new_relationship = txn.receiver_id not in profile["known_receivers"]
-        if not receiver_allowed and new_relationship and txn.channel != "POS":
-            fan_in = receiver_fan_in(session, txn.receiver_id, rules["fan_in_window_hours"])
+        min_fan_in = float(rules.get("fan_in_min_amount", 0) or 0)
+        if not receiver_allowed and new_relationship and txn.channel != "POS" and txn.amount >= min_fan_in:
+            fan_in = receiver_fan_in(session, txn.receiver_id, rules["fan_in_window_hours"], min_fan_in)
             if fan_in + 1 >= rules["mule_fan_in_threshold"]:
                 reasons.append(_reason("MULE_FAN_IN_PATTERN", 25,
                                        detail=f"{fan_in + 1} different senders paid this receiver in {rules['fan_in_window_hours']} h"))
@@ -406,9 +439,10 @@ class DecisionEngine:
 
         # 7b. Session and device signals from the bank's app
         signals = None
-        if not inflow and rules.get("session_signals_enabled", True) and getattr(txn, "session_id", None):
-            signals = latest_session_signals(session, txn.session_id, txn.sender_id)
-            reasons.extend(session_reasons(signals, {r["code"] for r in reasons}, _reason))
+        if not inflow and rules.get("session_signals_enabled", True):
+            if getattr(txn, "session_id", None):
+                signals = latest_session_signals(session, txn.session_id, txn.sender_id)
+            reasons.extend(session_reasons(signals, {r["code"] for r in reasons}, _reason, rules, txn.channel))
 
         score = max(0.0, min(100.0, sum(r["points"] for r in reasons)))
 
@@ -440,7 +474,20 @@ class DecisionEngine:
                             if k not in ("known_receivers", "channels", "devices", "recent", "complete")}
         decision.session_signals = signals
         if not inflow and rules.get("customer_warnings_enabled", True):
-            decision.customer_warning = customer_warning(decision.reasons, decision.action.value)
+            from .payment_controls import PaymentPreference
+
+            pref = session.get(PaymentPreference, txn.sender_id)
+            language = (pref.language if pref and pref.language else None) or (signals or {}).get("language")
+            decision.customer_warning = customer_warning(decision.reasons, decision.action.value, language)
+
+        # 8b. Shadow: thresholds-only candidates are replayed; anything touching signal logic is re-run in full.
+        if shadow_rules and needs_full_rerun(rules, shadow_rules):
+            full = self.decide(session, txn, shadow_rules, None, evaluate_policy=False)
+            decision.shadow = {"score": full.score, "level": full.level.value, "action": full.action.value,
+                               "method": "full re-run"}
+
+        if not evaluate_policy:
+            return decision
 
         # 9. Policy: CBN instant-payment controls. Not a risk score: a breach holds the payment.
         from .payment_controls import evaluate as policy_blocks

@@ -46,6 +46,8 @@ class ListEntry(SQLModel, table=True):
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     expires_at: Optional[str] = None
     is_active: bool = True
+    # Owning tenant; NULL = deployment-wide entry visible to every tenant
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 
 def normalise(entity_type: str, value: str) -> str:
@@ -79,11 +81,15 @@ class ListService:
         snapshot: Dict[tuple, Dict] = {}
         try:
             with Session(engine) as session:
-                for e in session.exec(select(ListEntry).where(ListEntry.is_active == True)).all():  # noqa: E712
+                # The snapshot is shared by all tenants, so it is loaded unscoped and filtered in match().
+                rows = session.exec(select(ListEntry).where(ListEntry.is_active == True)  # noqa: E712
+                                    .execution_options(skip_tenant_scope=True)).all()
+                for e in rows:
                     if e.expires_at and e.expires_at < now:
                         continue
-                    snapshot[(e.entity_type, e.value)] = {
+                    snapshot[(e.tenant_id, e.entity_type, e.value)] = {
                         "id": e.id, "list_type": e.list_type, "reason": e.reason, "source": e.source,
+                        "tenant_id": e.tenant_id,
                     }
         except Exception:
             snapshot = {}
@@ -92,14 +98,22 @@ class ListService:
             self._loaded_at = time.monotonic()
         return snapshot
 
-    def match(self, candidates: Iterable[tuple]) -> List[Dict]:
-        """candidates: (entity_type, raw_value, role) -> matched entries with role."""
+    def match(self, candidates: Iterable[tuple], tenant_id: Optional[str] = None) -> List[Dict]:
+        """candidates: (entity_type, raw_value, role) -> matched entries with role.
+
+        The tenant's own entry wins over a deployment-wide one for the same value.
+        """
+        from .tenancy import current_tenant
+
+        tenant_id = tenant_id if tenant_id is not None else current_tenant()
         snapshot = self._load()
         hits = []
         for entity_type, raw, role in candidates:
             if not raw:
                 continue
-            entry = snapshot.get((entity_type, normalise(entity_type, raw)))
+            key = normalise(entity_type, raw)
+            entry = (snapshot.get((tenant_id, entity_type, key)) if tenant_id else None) \
+                or snapshot.get((None, entity_type, key))
             if entry:
                 hits.append({**entry, "entity_type": entity_type, "value": raw, "role": role})
         return hits
@@ -117,8 +131,12 @@ class ListService:
             (datetime.now(timezone.utc) + timedelta(days=expires_in_days)).isoformat() if expires_in_days else None
         )
         with Session(engine) as session:
+            from .tenancy import current_tenant
+
+            tenant = current_tenant()
             existing = session.exec(select(ListEntry).where(
-                ListEntry.entity_type == entity_type, ListEntry.value == normalised, ListEntry.is_active == True  # noqa: E712
+                ListEntry.entity_type == entity_type, ListEntry.value == normalised, ListEntry.is_active == True,  # noqa: E712
+                ListEntry.tenant_id == tenant if tenant else ListEntry.tenant_id.is_(None),
             )).first()
             if existing:
                 existing.list_type, existing.reason, existing.expires_at = list_type, reason, expires_at
@@ -138,6 +156,11 @@ class ListService:
             entry = session.get(ListEntry, entry_id)
             if not entry or not entry.is_active:
                 return False
+            from .tenancy import current_tenant
+
+            tenant = current_tenant()
+            if tenant and entry.tenant_id != tenant:
+                return False  # tenants can see deployment-wide entries but not remove them
             entry.is_active = False
             session.add(entry)
             session.commit()

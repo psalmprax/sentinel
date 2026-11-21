@@ -1,4 +1,5 @@
 import asyncio
+from starlette.concurrency import run_in_threadpool
 import json
 import logging
 import os
@@ -73,6 +74,9 @@ from .intel_routes import (  # noqa: E402
 from .model_routes import router as model_router  # noqa: E402
 # Register every table with the metadata before init_db() runs create_all.
 from . import compliance, consortium, model_registry, payment_controls, session_intel  # noqa: E402,F401
+from . import tenancy  # noqa: E402
+
+tenancy.install()
 from .security import (  # noqa: E402
     SentinelAuth,
     SentinelInsider,
@@ -87,7 +91,7 @@ from .ussd_adapter import ussd_adapter  # noqa: E402
 from .voice_biometrics import voice_scorer  # noqa: E402
 from .websockets import DASHBOARD_CHANNEL, notifier  # noqa: E402
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 SERVICE_SOURCE = "sentinel-ng-core"
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -138,17 +142,29 @@ async def _subscribe_when_connected() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from .compliance import install_log_redaction
+    from .experimental import experimental_enabled
+    from .security import master_key_enabled
 
     install_log_redaction()
+    if os.getenv("ENV") == "production":
+        if master_key_enabled():
+            logger.warning("The deployment master key is enabled. Create managed keys (python -m app.bootstrap) "
+                           "and set SENTINEL_MASTER_KEY_ENABLED=false.")
+        if experimental_enabled():
+            logger.warning("SENTINEL_EXPERIMENTAL is on in production: simulated modules can affect scores.")
     # Schema: "auto" (create tables + additive migrations, good for dev) or
     # "alembic" (production: run `alembic upgrade head` as a deploy step).
-    if os.getenv("SENTINEL_SCHEMA_MANAGEMENT", "auto").lower() != "alembic":
-        init_db()
-        from .migrations import run_migrations
+    from .database import schema_lock
 
-        run_migrations()
-    with Session(engine) as session:
-        rules_provider.seed(session)
+    # Several workers or pods start at once; only one may create the schema or seed rules at a time.
+    with schema_lock():
+        if os.getenv("SENTINEL_SCHEMA_MANAGEMENT", "auto").lower() != "alembic":
+            init_db()
+            from .migrations import run_migrations
+
+            run_migrations()
+        with Session(engine) as session:
+            rules_provider.seed(session)
 
     if OTEL_ENABLED:
         from .telemetry import init_telemetry
@@ -160,6 +176,10 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(broker.start_background_connector()),
         asyncio.create_task(_subscribe_when_connected()),
     ]
+    if os.getenv("SLA_MONITOR_ENABLED", "true").lower() == "true":
+        from . import sla
+
+        background.append(asyncio.create_task(sla.run_loop(int(os.getenv("SLA_MONITOR_SECONDS", "60")))))
     member = consortium.consortium
     if member.configured and member.peers():
         background.append(asyncio.create_task(member.run_sync_loop()))
@@ -182,7 +202,22 @@ async def lifespan(app: FastAPI):
     await broker.disconnect()
 
 
-limiter = Limiter(key_func=get_remote_address)
+def _rate_limit_key(request: Request) -> str:
+    """Limit per credential, not per IP: behind the gateway every caller shares the gateway's IP."""
+    principal = getattr(request.state, "principal", None) or {}
+    ident = principal.get("key_id") or principal.get("sub") or principal.get("name")
+    return f"cred:{ident}" if ident else f"ip:{get_remote_address(request)}"
+
+
+from .shared_state import rate_limit_storage_uri  # noqa: E402
+
+try:
+    # If Redis drops out, fall back to in-process counting instead of failing requests.
+    limiter = Limiter(key_func=_rate_limit_key, storage_uri=rate_limit_storage_uri(),
+                      in_memory_fallback_enabled=True, swallow_errors=True)
+except Exception as _exc:  # Redis URL unusable at import: fall back rather than refuse to start
+    logger.warning("Rate-limit storage unavailable (%s); using in-process limits", _exc)
+    limiter = Limiter(key_func=_rate_limit_key)
 app = FastAPI(
     title="SentinelNG Core Engine",
     version=APP_VERSION,
@@ -472,8 +507,19 @@ class ScoreResponse(BaseModel):
     policy_blocks: List[Dict[str, Any]] = []
 
 
+def _audit_sampled(transaction_id: str, rate: float) -> bool:
+    """Deterministic per transaction, so a retried request makes the same choice."""
+    if rate <= 0:
+        return False
+    import hashlib
+
+    bucket = int(hashlib.sha256(transaction_id.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    return bucket < rate
+
+
 def _open_investigation(session: Session, txn: Transaction, assessment: Dict[str, Any],
-                        reasons: List[Dict[str, Any]], rules: Dict[str, Any]) -> InvestigationReport:
+                        reasons: List[Dict[str, Any]], rules: Dict[str, Any],
+                        audit_sample: bool = False) -> InvestigationReport:
     """Create (or return) the queue item for a transaction, with its response SLA."""
     from sqlmodel import select
 
@@ -483,14 +529,21 @@ def _open_investigation(session: Session, txn: Transaction, assessment: Dict[str
     if existing:
         return existing
     now = datetime.now(timezone.utc)
+    if audit_sample:
+        narrative = (f"Random quality-control sample (score {assessment['risk_score']:.0f}). The rules did not flag "
+                     "this payment. Confirm whether it was genuine so detection can learn what the rules miss.")
+        due = now + timedelta(days=7)
+    else:
+        narrative = investigator.rule_based_narrative(
+            txn.transaction_id, assessment["risk_score"], [r["code"] for r in reasons if r["points"] > 0])
+        due = now + timedelta(minutes=int(rules["investigation_sla_minutes"]))
     report = InvestigationReport(
         transaction_id=txn.transaction_id,
-        narrative=investigator.rule_based_narrative(
-            txn.transaction_id, assessment["risk_score"], [r["code"] for r in reasons if r["points"] > 0]),
-        liability_assignment="PENDING_ANALYST_REVIEW",
+        narrative=narrative,
+        liability_assignment="AUDIT_SAMPLE" if audit_sample else "PENDING_ANALYST_REVIEW",
         status="OPEN",
         created_at=now.isoformat(),
-        sla_due_at=(now + timedelta(minutes=int(rules["investigation_sla_minutes"]))).isoformat(),
+        sla_due_at=due.isoformat(),
     )
     session.add(report)
     session.commit()
@@ -516,59 +569,75 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
     if not txn.sender_id or not txn.receiver_id:
         raise HTTPException(status_code=422, detail="sender_id and receiver_id must contain visible characters")
 
-    rules = rules_provider.get(session)
-    overrides = get_shadow_overrides(session)
-    shadow_rules = {**rules, **overrides} if overrides else None
+    def _decide_and_store():
+        """All database work for one score. Runs in a worker thread so the event loop keeps serving
+        other requests while this one waits on PostgreSQL."""
+        rules = rules_provider.get(session)
+        overrides = get_shadow_overrides(session)
+        shadow_rules = {**rules, **overrides} if overrides else None
 
-    if session.get(Transaction, txn.transaction_id):
-        raise HTTPException(status_code=409, detail=f"Transaction '{txn.transaction_id}' has already been scored")
+        if session.get(Transaction, txn.transaction_id):
+            raise HTTPException(status_code=409, detail=f"Transaction '{txn.transaction_id}' has already been scored")
 
-    # Decide on history *before* this transaction is written.
-    decision = decision_engine.decide(session, txn, rules, shadow_rules)
+        # Decide on history *before* this transaction is written.
+        decision = decision_engine.decide(session, txn, rules, shadow_rules)
 
-    # Snapshot before commit: committing expires ORM attributes (and refresh costs a round trip).
-    txn_data = txn.model_dump()
-    txn_id, sender_id, receiver_id, txn_amount = txn.transaction_id, txn.sender_id, txn.receiver_id, txn.amount
+        # Snapshot before commit: committing expires ORM attributes (and refresh costs a round trip).
+        txn_data = txn.model_dump()
+        txn_id, sender_id, receiver_id, txn_amount = txn.transaction_id, txn.sender_id, txn.receiver_id, txn.amount
 
-    flags = decision.flags
-    assessment = RiskAssessment(
-        transaction_id=txn.transaction_id,
-        risk_score=decision.score,
-        risk_level=decision.level,
-        recommended_action=decision.action,
-        flags=",".join(flags + [f"POLICY:{b['code']}" for b in decision.policy_blocks]),
-        analysis=scorer.analyze_behavior(txn, decision.score, flags),
-        reasons=json.dumps(decision.reasons),
-        ml_score=decision.ml_score,
-        shadow_score=decision.shadow["score"] if decision.shadow else None,
-        shadow_level=decision.shadow["level"] if decision.shadow else None,
-        customer_warning=decision.customer_warning["code"] if decision.customer_warning else None,
-    )
-    # The transaction and its assessment are written in one database transaction. The
-    # transaction row is flushed first so the assessment's foreign key is satisfied.
-    session.add(txn)
-    try:
-        session.flush()
-        session.add(assessment)
-        session.flush()
-    except IntegrityError:
-        session.rollback()
-        raise HTTPException(status_code=409, detail=f"Transaction '{txn_id}' has already been scored")
-    # Snapshot now (the id is assigned by the flush): later commits expire ORM attributes.
-    assessment_data = assessment.model_dump()
-    session.commit()
+        flags = decision.flags
+        assessment = RiskAssessment(
+            transaction_id=txn.transaction_id,
+            risk_score=decision.score,
+            risk_level=decision.level,
+            recommended_action=decision.action,
+            flags=",".join(flags + [f"POLICY:{b['code']}" for b in decision.policy_blocks]),
+            analysis=scorer.analyze_behavior(txn, decision.score, flags),
+            reasons=json.dumps(decision.reasons),
+            ml_score=decision.ml_score,
+            shadow_score=decision.shadow["score"] if decision.shadow else None,
+            shadow_level=decision.shadow["level"] if decision.shadow else None,
+            customer_warning=decision.customer_warning["code"] if decision.customer_warning else None,
+        )
+        # The transaction and its assessment are written in one database transaction. The
+        # transaction row is flushed first so the assessment's foreign key is satisfied.
+        session.add(txn)
+        try:
+            session.flush()
+            session.add(assessment)
+            session.flush()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(status_code=409, detail=f"Transaction '{txn_id}' has already been scored")
+        # Snapshot now (the id is assigned by the flush): later commits expire ORM attributes.
+        assessment_data = assessment.model_dump()
+        session.commit()
 
-    if decision.action == Action.FREEZE and rules["auto_freeze_enabled"] and "ACCOUNT_LOCKED" not in flags:
-        _set_account_status(session, txn.sender_id, AccountStatus.FROZEN)
-        asyncio.create_task(_core_restriction(txn.sender_id, f"SentinelNG auto-freeze on {txn_id}", lift=False))
-        audit_logger.log(AuditAction.FREEZE_ACCOUNT, actor_id="risk-engine", resource_type="account",
-                         resource_id=txn.sender_id, details={"transaction_id": txn.transaction_id, "score": decision.score})
+        if decision.action == Action.FREEZE and rules["auto_freeze_enabled"] and "ACCOUNT_LOCKED" not in flags:
+            _set_account_status(session, txn.sender_id, AccountStatus.FROZEN)
+            froze.append(txn_id)
+            audit_logger.log(AuditAction.FREEZE_ACCOUNT, actor_id="risk-engine", resource_type="account",
+                             resource_id=txn.sender_id, details={"transaction_id": txn.transaction_id, "score": decision.score})
 
-    investigation_id = None
-    if decision.score >= rules["auto_alert_score"]:
-        investigation_id = _open_investigation(session, txn, assessment_data, decision.reasons, rules).id
+        investigation_id = None
+        if decision.score >= rules["auto_alert_score"]:
+            investigation_id = _open_investigation(session, txn, assessment_data, decision.reasons, rules).id
+        elif _audit_sampled(txn_id, float(rules.get("audit_sample_rate", 0) or 0)):
+            # Random quality-control sample: labels for payments the rules did NOT flag, so models and
+            # calibration see the fraud the rules miss, not only the rules' own alerts.
+            investigation_id = _open_investigation(session, txn, assessment_data, decision.reasons, rules,
+                                                   audit_sample=True).id
 
-    metrics_service.record_transaction(decision.score, decision.action.value)
+        metrics_service.record_transaction(decision.score, decision.action.value)
+        return decision, rules, txn_data, assessment_data, investigation_id
+
+    froze: List[str] = []
+    decision, rules, txn_data, assessment_data, investigation_id = await run_in_threadpool(_decide_and_store)
+    txn_id, sender_id, receiver_id, txn_amount = (txn_data["transaction_id"], txn_data["sender_id"],
+                                                  txn_data["receiver_id"], txn_data["amount"])
+    if froze:
+        asyncio.create_task(_core_restriction(sender_id, f"SentinelNG auto-freeze on {txn_id}", lift=False))
 
     event = {
         **{k: v for k, v in assessment_data.items() if k not in ("reasons", "warning_response")},
@@ -596,7 +665,7 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
                 suspicion_reason=f"Automated SentinelNG Critical Alert: {assessment_data['analysis']}",
             )
         except Exception as exc:  # A reporting outage must not fail the scoring call
-            logger.error("NIBSS auto-report failed for %s: %s", txn.transaction_id, exc)
+            logger.error("NIBSS auto-report failed for %s: %s", txn_id, exc)
 
     return ScoreResponse(
         **{k: v for k, v in assessment_data.items()

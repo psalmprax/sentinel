@@ -1,38 +1,37 @@
 # Performance
 
-## Measured (2.4.0)
+## Measured (2.5.0)
 
-**Setup.** One machine with 2 vCPUs and 7 GB RAM. The setup was:
-- PostgreSQL 16 on the same machine;
-- `uvicorn app.main:app --workers 2`;
-- `loadtest/bench_score.py` as the client, also on the same machine, so the client competes for CPU.
+**Setup.** One machine with 2 vCPUs and 7 GB RAM. PostgreSQL 16, Redis (shared rate limits), `uvicorn --workers 2` and the load client (`loadtest/bench_score.py`) all ran on it, competing for the same two CPUs.
 
-**Load.** The full `/v1/score` path: lists, behavioural profile, velocity, fan-in, pass-through, consortium, policy controls, persistence and event publish. The traffic was a realistic mix of 2,000 customers with growing history (up to 27,000 scored transactions in the database).
+**Load.** The full `/v1/score` path, including lists, profile, velocity, fan-in, pass-through, consortium, policy controls with the per-customer lock, persistence and event publish. Traffic was a realistic mix of 2,000 customers.
 
 | Concurrent clients | Throughput | p50 | p95 | p99 | Errors |
 |---|---|---|---|---|---|
-| 1 | 64 TPS | 14 ms | 26 ms | 30 ms | 0 |
-| 2 | 64–127 TPS | 15–31 ms | 26–51 ms | 38–63 ms | 0 |
-| 4 | 66–123 TPS | 27–59 ms | 67–91 ms | 88–104 ms | 0 |
-| 8 | 61–110 TPS | 78–126 ms | 164–193 ms | 220–251 ms | 0 |
-
-Ranges show variation between runs. It depends on whether uvicorn spread the client's keep-alive connections across both workers.
+| 1 | 79 TPS | 12 ms | 18 ms | 22 ms | 0 |
+| 2 | 87 TPS | 22 ms | 32 ms | 37 ms | 0 |
+| 4 | 85 TPS | 45 ms | 70 ms | 85 ms | 0 |
+| 8 | 80 TPS | 99 ms | 139 ms | 168 ms | 0 |
+| 16 | 79 TPS | 198 ms | 296 ms | 357 ms | 0 |
 
 **What this means.**
-- One API worker sustains about **65 scores per second at a p50 of about 15 ms**. When both workers were used, throughput doubled (127 TPS).
-- Above that, latency is queueing on a saturated CPU.
-- The scoring path itself costs about 15 ms of CPU per request. The decision pipeline takes 5–8 ms of that; the rest is HTTP, validation and persistence.
+- A single stream is served in about 12 ms.
+- Above about 80 TPS the two CPUs are saturated by API, database and client together, so extra concurrency only adds queueing.
+- Divided by the CPUs, that is roughly 25 ms of whole-machine CPU per scored payment, including PostgreSQL's share.
 
-## Changes made for 2.4
+## Changes behind these numbers
 
-- Transaction and assessment are written in a single database transaction: two round trips and two re-reads removed. On PostgreSQL this halved p50 latency, from 29 ms to 15 ms.
-- Shadow-mode overrides are cached like the rules: one query removed per score.
-- Velocity and the policy windows (new-device cap, 24-hour limit) reuse the behavioural-profile query instead of separate sums.
+| Release | Change | Effect |
+|---|---|---|
+| 2.4 | Transaction and assessment written in one database transaction | PostgreSQL p50 fell from 29 ms to 15 ms |
+| 2.4 | Shadow overrides cached; velocity and policy windows reuse the profile query | Fewer queries per payment |
+| 2.5 | Scoring's database work runs in a worker thread | The event loop no longer blocks, so one worker overlaps requests instead of serialising them. Single-stream p50 fell to 12 ms. |
+| 2.5 | Schema creation runs under an advisory lock | Fixes a start-up race. Before this, one of two workers crashed on an empty database, and the 2.4 figures of 64–127 TPS partly reflect that. |
 
 ## Scaling to tier-1 volumes
 
-The core is stateless, so throughput scales by adding workers and nodes in front of one PostgreSQL primary. At the measured rate:
-- 5,000 TPS would need roughly 80 API workers;
+The core is stateless, so throughput scales by adding workers and nodes in front of one PostgreSQL primary. At the measured cost (about 25 ms of CPU per payment across API and database):
+- 5,000 TPS would need on the order of 125 vCPUs across API nodes and PostgreSQL;
 - PostgreSQL would need capacity for about 15,000 small writes per second (partitioning `riskassessment` by month and a connection pooler such as PgBouncer).
 
 This has **not** been demonstrated on multi-node hardware.

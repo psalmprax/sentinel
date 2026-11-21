@@ -76,8 +76,9 @@ export async function render(view, ctx) {
   const preview = h('section', { class: 'pane', style: { marginBottom: '20px' } });
   const lab = h('div', { class: 'lab-grid' });
   const perf = h('section', { class: 'pane', style: { marginBottom: '20px' } });
+  const calib = h('section', { class: 'pane', style: { marginBottom: '20px' } });
   const groups = h('div', {});
-  clear(view, preview, lab, perf, groups);
+  clear(view, preview, lab, perf, calib, groups);
   let allRules = [];
 
   resetBtn.addEventListener('click', async () => {
@@ -113,6 +114,7 @@ export async function render(view, ctx) {
       renderPreview();
       renderLab();
       renderPerformance();
+      renderCalibration();
       const byCategory = {};
       rules.forEach((r) => (byCategory[r.category] ||= []).push(r));
       const order = [...Object.keys(GROUPS), ...Object.keys(byCategory).filter((c) => !GROUPS[c])];
@@ -168,6 +170,7 @@ export async function render(view, ctx) {
           h('p', { style: { marginBottom: '8px' } }, r.current.transactions
             ? `Replayed ${r.current.transactions} transactions. ${r.delta.alerts === 0 ? 'Alert volume unchanged.' : `${Math.abs(r.delta.alerts)} ${r.delta.alerts > 0 ? 'more' : 'fewer'} alerts.`}`
             : 'No scored transactions in this period yet.'),
+          r.advice ? h('div', { class: 'notice', style: { marginBottom: '10px' } }, h('strong', {}, 'This change can\'t be backtested'), r.advice) : null,
           compareTable(r.current, r.proposed),
           h('p', { style: { color: 'var(--muted)', fontSize: 'var(--step--1)', marginTop: '8px' } }, r.method));
       } catch (err) {
@@ -244,6 +247,38 @@ export async function render(view, ctx) {
       clear(perf, perf.firstChild, body);
     } catch (err) {
       clear(perf, errorState(err));
+    }
+  }
+
+  async function renderCalibration() {
+    const head = h('div', { class: 'pane-head' }, h('div', {}, h('h2', {}, 'What scores mean on your traffic'),
+      h('p', { class: 'pane-sub' }, 'Share of labelled payments in each score band that were confirmed fraud, last 90 days. Use it to set thresholds from evidence.')));
+    clear(calib, head, skeletonRows(3));
+    try {
+      const c = await api('/v1/admin/rules/calibration', { query: { days: 90 } });
+      if (!c.labelled) {
+        clear(calib, head, h('div', { class: 'pane-body' }, h('p', { style: { color: 'var(--muted)' } },
+          'No labelled outcomes yet. Decisions on investigations and disputes build this table.')));
+        return;
+      }
+      const max = Math.max(...c.bands.map((b) => b.fraud_rate || 0), 0.01);
+      const rows = c.bands.map((b) => h('tr', {},
+        h('td', {}, b.band), h('td', { class: 'num' }, b.transactions), h('td', { class: 'num' }, b.labelled),
+        h('td', { class: 'num' }, b.fraud),
+        h('td', {}, b.fraud_rate === null ? '—' : h('div', { class: 'bar-cell' },
+          h('i', { style: { width: `${Math.round((b.fraud_rate / max) * 100)}%` } }), `${(b.fraud_rate * 100).toFixed(0)}%`))));
+      const s = c.suggestion;
+      clear(calib, head,
+        h('div', { class: 'pane-body stack' },
+          s ? h('div', { class: 'notice info' }, h('strong', {}, `Evidence supports an alert threshold of ${s.auto_alert_score} (now ${c.current_alert_score})`),
+            `${s.note} It would alert on ${(s.alert_rate * 100).toFixed(1)}% of payments and catch ${s.recall === null ? '—' : `${(s.recall * 100).toFixed(0)}%`} of known fraud.`)
+            : h('div', { class: 'notice' }, h('strong', {}, 'Not enough labelled outcomes for a recommendation'), 'Keep deciding investigations and disputes.'),
+          h('p', { style: { color: 'var(--muted)', fontSize: 'var(--step--1)' } }, c.caveat)),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
+          h('thead', {}, h('tr', {}, ['Score band', 'Payments', 'Labelled', 'Fraud', 'Fraud rate'].map((t, i) => h('th', { class: i && i < 4 ? 'num' : undefined }, t)))),
+          h('tbody', {}, rows))));
+    } catch (err) {
+      clear(calib, head, errorState(err));
     }
   }
 
