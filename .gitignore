@@ -14,3 +14,11 @@ dist/
 # IDE
 .vscode/
 .idea/
+
+# Local databases & build output
+*.db
+sentinel-ng-go/sentinel-ng-go
+sentinel-ng-go/sentinel-go
+.pytest_cache/
+.ruff_cache/
+coverage/

@@ -1,0 +1,4 @@
+sentinel-ng-go
+sentinel-go
+*.db
+.env

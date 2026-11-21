@@ -4,6 +4,205 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.5.0] - 2026-11-21
+
+Fixes the flaws found in a self-review of 2.4. Several were serious: cross-bank data mixing, simulated modules adding points to live scores, a race that let parallel payments beat the ₦20,000 cap, and a start-up crash with several workers.
+
+### Security and isolation
+- **Row-level tenant isolation** (`app/tenancy.py`):
+  - every query made with a tenant credential is filtered to that tenant, including joins, counts and lookups by ID; new rows are stamped automatically;
+  - lists support deployment-wide entries that tenants can see but not remove;
+  - tenant admins can only manage their own keys and can't change deployment-wide settings;
+  - audit entries are stamped and filtered by tenant.
+- **Cross-tenant attachment download closed:** attachments were reachable by ID across tenants.
+- **Simulated modules switched off by default** (`SENTINEL_EXPERIMENTAL`). Voice, deepfake, crypto, merchant-tenure, cross-border, chaos and other demonstration modules no longer add points to live scores, and their endpoints answer 404.
+- **Crypto detection fixed:** it was triggered by any narration containing "bit" ("orbit", "habit"); it now needs a real crypto word.
+- **Hard-coded example data removed:** the mule accounts (`ACC001`, `ACC999`) and locations are now configuration, empty by default.
+- **Master key controls:** it can be switched off (`SENTINEL_MASTER_KEY_ENABLED`), rotated with a cut-off (`SENTINEL_API_KEY_PREVIOUS[_UNTIL]`), and the first admin key can be created with `python -m app.bootstrap`.
+- **Session attestation:**
+  - a server-side Play Integrity verifier, bound to the session with a hash and a freshness check;
+  - App Attest and Play verdicts accepted from the bank backend;
+  - `TAMPERED_APP_OR_DEVICE`, and the optional rules `session_signals_required` and `attestation_required` (`NO_SESSION_SIGNALS`, `UNVERIFIED_APP_SESSION`);
+  - attestation tokens are never stored.
+
+### Concurrency and scale
+- Scoring's database work runs off the event loop.
+- A per-customer PostgreSQL advisory lock makes the new-device cap and limits hold under parallel payments: without it, 4 payments of ₦8,000 passed a ₦20,000 cap.
+- Schema creation is serialised across workers (an empty database crashed all but one worker).
+- Rate limits are per credential and stored in Redis, with a fallback; USSD velocity is shared through Redis.
+- Workers can run as replicas (JetStream queue groups). PodDisruptionBudgets, a worker HPA and pod spreading added.
+- The core counts payments the Go edge scored when applying limits, and the Go edge applies the same CBN controls from both sets of records.
+
+### Detection quality
+- **Calibration report** (a threshold is suggested only where labelled evidence covers that score band; without this guard it would have suggested alerting on every payment): fraud rate per score band, a precision/recall curve and a threshold suggestion, shown under **Rules & lab**.
+- **Audit sampling** (`audit_sample_rate`): random low-risk payments go to the queue as quality-control cases, to counter label bias. Disputes now feed backtests and calibration.
+- **Shadow mode** re-runs the full pipeline when a candidate changes signal rules. Backtests list the rules they can't replay and point to shadow mode.
+- **Fan-in minimum amount** (`fan_in_min_amount`): a shop's many small new customers no longer look like a collection account.
+
+### Operations
+- SLA clock pause and resume, and one-time escalation of breaches (audit, event, dashboard, email). An import error in the escalation path, found while checking the console, is fixed and now tested.
+- Evidence bundle export for authorities: a ZIP with a SHA-256 manifest whose hash is written to the audit log.
+- Dispute resolution deadlines (`dispute_resolution_days`) with overdue reporting.
+- Customer warnings per language (`WARNING_TEMPLATES_DIR`, customer `language`) and a per-warning `proceed_rate`.
+- PostgreSQL backup and restore-drill scripts (checksum, restore, row counts, audit-chain check).
+- New docs: `docs/MODULES.md` (status of every module) and `docs/OPERATIONS.md`.
+
+### Testing
+- SQLite now enforces foreign keys. Under PostgreSQL the suite exposed two fixture bugs that SQLite had hidden.
+- CI gained a stage that runs the suite and `alembic check` against PostgreSQL, Redis and NATS JetStream.
+- 34 new tests in `test_platform_v25.py`, including a concurrency test shown to fail without the lock. Results: 244 passed on PostgreSQL; 243 passed on SQLite, where the PostgreSQL-only lock test is skipped. The JetStream server test is skipped when nats-server isn't installed.
+- Alembic revision `0003_v25`, verified up, down and up on PostgreSQL.
+
+---
+
+## [2.4.0] - 2026-11-21
+
+Closes the gaps left open in the 2.3 competitive evaluation and implements the CBN instant-payment circular of 12 March 2026 (in force from 1 July 2026).
+
+### Added: scam interception
+- **Session intelligence**: `POST /v1/session/signals`, `session_id` on transactions, and eight session reason codes (active call, remote control, screen sharing, automation/emulator, rooted device, pasted details, app switching, new device), plus `SCAM_COACHING_PATTERN`.
+- **Web session SDK** (`/sdk/sentinel-session.js`, no dependencies) and an interactive demo (`/sdk/demo.html`); Android and iOS reference code in `docs/SESSION_SDK.md`.
+- **Customer scam warnings**: `customer_warning` on every score (stop or caution), with bank-replaceable wording; `POST /v1/session/warning-response`; "Stopped by scam warnings" on the overview.
+
+### Added: CBN instant-payment controls
+- Device binding (one device at a time), the ₦20,000 / 24-hour cool-down on new devices and new accounts, customer opt-out, and 24-hour instant limits (₦25m / ₦250m by default) as **policy holds** (`policy_blocks`).
+- `/v1/channel/devices/bind` and `/v1/channel/customers/{id}/payment-settings`.
+- **Inflow monitoring** (`direction: "inflow"`): credits to frozen accounts, inflow spikes, and `RAPID_PASS_THROUGH` mule layering on the next outflow.
+
+### Added: intelligence and models
+- **Consortium**: keyed-hash indicators, signed feeds (`/v1/consortium/feed`), verified ingest, peer sync, and `CONSORTIUM_REPORTED` scoring with sharing and use switches.
+- **Outcome-trained models**: training on analyst and dispute labels, out-of-time evaluation against the rules, versioned registry with promote, retire and roll back, integrity-checked model files. The champion is served in the ML blend; the console shows provenance and the comparison.
+
+### Added: integrations and operations
+- Resilient outbound HTTP (retries, circuit breaker, idempotency, mTLS, HMAC signing).
+- SMS via Termii, Africa's Talking or Twilio; SMTP email.
+- Signed core-banking facade (reversal, Post-No-Debit on freeze and unfreeze, contact lookup); customer alerts use real contact details only.
+- **System** page: integration health (live or simulated), consortium status, data retention.
+- **Data protection**: log redaction, retention with legal hold, data-subject export (audited).
+- **JetStream** durable delivery with de-duplication and acknowledged, retried worker consumption. Compose enables it with persistent storage.
+- Load-test tool (`loadtest/bench_score.py`) and measured results (`docs/PERFORMANCE.md`).
+- Alembic revision `0002_v24`.
+
+### Changed
+- Scoring writes the transaction and assessment in one database transaction, and shadow overrides are cached. On PostgreSQL, p50 latency fell from about 29 ms to 15 ms.
+- Velocity and policy windows reuse the behavioural-profile query.
+
+### Fixed
+- New tables imported lazily were missing from the schema at start-up (the device-binding table caused 500s on a fresh database).
+- On PostgreSQL the assessment could be inserted before its transaction (foreign key); the insert order is now explicit.
+- Policy flags showed as raw codes in "Rules firing most" and on entity pages.
+- The test suite shared the production rate limit and failed when run in full.
+
+### Tests
+- 40 new tests in `test_platform_v24.py` and 3 in `test_jetstream.py` (one runs against a real nats-server and is skipped when none is installed). **210 passed, 1 skipped**.
+
+---
+
+## [2.3.0] - 2026-11-21
+
+Closes every open gap from the 2.2 backlog and adds the capabilities identified in `docs/COMPETITIVE_ANALYSIS.md` (Featurespace, Feedzai, NICE Actimize, BioCatch, Sardine, Unit21/Flagright, SEON).
+
+### Added: decisioning
+- **Reason codes** on every score (`reason_codes`: code, points, description), stored and replayable. New `app/decisioning.py` pipeline: hard stops, base rules, velocity, behavioural profile, fan-in, screening, lists, ML blend, decision, shadow.
+- **Behavioural profile** signals: `AMOUNT_SPIKE_VS_PROFILE`, `FIRST_TIME_BENEFICIARY`, `NEW_CHANNEL_FOR_CUSTOMER`.
+- **Mule collection detection**: `MULE_FAN_IN_PATTERN`, which counts only new sender relationships so merchants with repeat customers aren't flagged.
+- **Lists** (block, watch, allow) for accounts, devices, IPs, phones, BVNs and terminals, with expiry and CSV import. Enforced by both the core and the Go edge.
+- **ML blend** behind `ml_enabled` and `ml_blend_weight`; the probability is stored per decision.
+- The KYC/AML watchlist screening rule is now honoured on every score.
+
+### Added: rule lab and governance
+- **Backtesting** (`POST /v1/admin/rules/simulate`) against up to 90 days of history and analyst outcomes.
+- **Shadow mode** (`GET/PUT /v1/admin/rules/shadow`, `POST /v1/admin/rules/shadow/promote`) with an agreement matrix and one-click publish.
+- **Rule performance** (`GET /v1/admin/rules/performance`): precision per signal with recommendations.
+- **Model health** (`GET /v1/admin/model-health`): PSI drift, alert-rate trend and model metadata.
+
+### Added: operations
+- Investigations open automatically at `auto_alert_score` with a **30-minute SLA** (the CBN response rule). Includes assign, claim and release, filters for mine and unassigned, **bulk dismiss**, and an SLA-breach KPI.
+- **Entity 360** (`GET /v1/admin/entities/{id}`) with a two-hop counterparty graph.
+- **Case evidence attachments** with type and size limits, SHA-256 and audit.
+- Console: new **Entity profile**, **Lists**, **Model health** and **Disputes** views; **Rules & lab**; reason-code panels; SLA badges; bulk actions; integrity check in **Audit log**; navigation that follows the user's permissions.
+
+### Added: security and platform
+- **Enforced least privilege**: a central scope policy (`read`, `write`, `score`, `admin`).
+- **OIDC single sign-on** with PKCE in the console, JWKS or pinned-key verification, role-to-scope mapping, and `/v1/auth/config` and `/v1/auth/whoami`. SSO identities can't be overridden in the audit trail.
+- **Hash-chained audit log** with `GET /v1/admin/audit/verify`.
+- Tenant onboarding fixed: platform-admin only, the bank key is returned once, and banks can be approved or suspended.
+- **Alembic** migrations with a baseline (`SENTINEL_SCHEMA_MANAGEMENT=alembic` for production).
+- **OpenTelemetry** request spans when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
+### Fixed
+- USSD session velocity was a random number, so about half of all USSD traffic was flagged. It is now a real 2-minute sliding window.
+- `/v1/score` returned 500 whenever an auto-alert or auto-freeze committed after the assessment (expired ORM state).
+- `PUT /v1/admin/rules/{key}` shadowed the new `/rules/shadow` route; router precedence is now fixed.
+- Claims were unordered when filtered by status, and resolutions recorded "AUTO" instead of the analyst.
+- The background worker created duplicate investigations; it now enriches the existing queue item.
+
+### Tests
+- 25 new tests (`tests/test_platform_v23.py`), 168 in total. The Go edge risk tests now cover list enforcement.
+
+---
+
+## [2.2.0] - 2026-11-20
+
+Hardening release plus a rebuilt analyst console. Story IDs refer to `docs/USER_STORIES.md`.
+
+### Added
+- **Analyst console** (`/admin.html`), rebuilt from scratch: sign-in with a personal API key; overview KPIs, hourly volume, risk mix, top rules and a live WebSocket feed; investigation queue with an evidence pane, reverse/dismiss with notes and confirmation; transaction search with a detail drawer; score tester with presets; case management; typed rule editor with validation; API key management (create, rotate, revoke, show once); audit log. Responsive and keyboard accessible.
+- Rules engine (`app/rules_engine.py`): typed, range-checked, cached rules that actually drive scoring, plus cross-field ordering checks and `POST /v1/admin/rules/reset`.
+- Velocity detection (`VELOCITY_LIMIT_EXCEEDED`) and optional auto-freeze at the freeze threshold.
+- Console endpoints: `GET /v1/admin/overview`, `GET /v1/admin/transactions`, `GET /v1/admin/accounts/frozen`, `WS /ws/dashboard`.
+- Rule-based investigation narratives when no LLM is configured or the LLM fails.
+- Audit entries for case decisions, rule changes, freezes and unfreezes, exports, and API key create, rotate and revoke.
+- `docs/USER_STORIES.md`: personas, epics, more than 70 stories with acceptance criteria and traceability.
+- Go edge: pure, unit-tested risk engine (`risk.go`, `risk_test.go`), helper tests (`netutil_test.go`), graceful shutdown, `/ready` with a database check, `latency_ms` in responses.
+- 31 new backend tests (`tests/test_console_api.py`).
+
+### Fixed (core)
+- The admin console never rendered: it relied on Tailwind, which wasn't installed, and it wasn't included in the Vite build.
+- `GET /v1/cases/stats/summary` was shadowed by `/{case_id}`, and its `.count()` call crashed.
+- Managed API keys were never accepted for authentication, and rotation left the old key active.
+- Rule changes in the UI had no effect on scoring.
+- A resolved investigation could be resolved again, which could trigger a double reversal.
+- A duplicate `transaction_id` returned `500`; it now returns `409`.
+- Invalid enum values on case and audit routes returned `500`; they now return `422`.
+- Every score waited up to 5 seconds when NATS was down; the initial NATS connect could hang forever.
+- The `/ws/alerts/{account_id}` handler referenced an undefined `notifier`, and the socket was unauthenticated.
+- Worker alerts were sent to the receiver instead of the account holder, through a WebSocket manager the API process didn't own.
+- The Gemini call awaited the synchronous client, so every LLM narrative failed.
+- `graphql_schema.py` was a syntax error, and its resolvers built ORM objects instead of GraphQL types.
+- `api_gateway.py` had missing typing imports; `telemetry.py` crashed on import without optional packages.
+- Request payloads bypassed validation (table models aren't validated), which allowed negative amounts.
+- `bleach.clean` corrupted identifiers by HTML-encoding `&`.
+- Dashboard metrics were never recorded and the endpoint returned `500` without Redis.
+- Several services created a new database engine per call; all now share one pooled engine.
+- The IP allowlist trusted spoofable `X-Forwarded-For`, allowed an "unknown" client, and returned `500` instead of `403`.
+- Insider-risk scores were random; they are now deterministic, and the `RESTRICED` typo is fixed.
+
+### Fixed (Go edge)
+- The rate limit was 5 requests per minute per IP, and behind the gateway every client shared one IP.
+- `REDIS_URL` in URL form was passed as a host address, so BotShield silently never worked.
+- Analyst freezes in the core were ignored at the edge.
+- Thresholds flagged almost all real traffic: anything over ₦5,000, or an ATM withdrawal over ₦2,000. Defaults now match the core and can be set with `EDGE_*` environment variables.
+- Merchant daily volume never reset.
+- IPv6 clients all shared one BotShield bucket.
+- Location matching was case-sensitive and non-deterministic because of map iteration order.
+- Actions now use the core vocabulary (`APPROVE`, `MANUAL_REVIEW`, `MFA_REQUIRED`, `ACCOUNT_FREEZE`); previously the edge used `PASS`, `MONITOR` and `BLOCK`.
+- The 37 MB compiled binary is no longer committed.
+
+### Security
+- The gateway no longer injects the master API key, which had left the gateway effectively unauthenticated.
+- Constant-time key comparison in the core and the edge; BotShield now counts authentication failures.
+- CSP and security headers on the UI; CORS restricted to explicit methods and headers.
+- Chaos-injection endpoints are disabled when `ENV=production` unless `ALLOW_CHAOS=true`.
+
+### Infrastructure
+- `docker-compose.yml`: health-checked start order, a Redis URL for the edge, persistent volumes, infrastructure ports bound to localhost, and `.env.example`.
+- k8s: backend readiness probe pointed at a non-existent `/ready`; the ingress rewrote every API path to `/`.
+- Dockerfiles: non-root users and health checks; the edge runs `go vet` and `go test` during the build and enables CGO for SQLite.
+- Vite multi-page build with a same-origin dev proxy; the hard-coded `:8010` and the API key were removed from the frontend.
+
+---
+
 ## [2.0.0] - 2026-03-05
 
 ### Changed — Port Remapping (Avoids conflicts with NSP, Viral Forge, AfroAgric)

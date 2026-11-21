@@ -19,10 +19,18 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
 from opentelemetry.sdk.resources import Resource, SERVICE_NAME
-from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from opentelemetry.instrumentation.logging import LoggingInstrumentor
 from opentelemetry.trace import Status, StatusCode
+
+# Optional exporters/instrumentors: the core SDK is always available (pulled in by
+# the agent stack), but the OTLP exporter and instrumentation packages are optional.
+try:
+    from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+except ImportError:  # pragma: no cover - optional dependency
+    OTLPSpanExporter = None
+try:
+    from opentelemetry.instrumentation.logging import LoggingInstrumentor
+except ImportError:  # pragma: no cover - optional dependency
+    LoggingInstrumentor = None
 
 logger = logging.getLogger("sentinel.telemetry")
 
@@ -73,7 +81,7 @@ class SentinelTelemetry:
             self.provider = TracerProvider(resource=resource)
             
             # Add OTLP exporter if configured
-            if self.config.otlp_endpoint:
+            if self.config.otlp_endpoint and OTLPSpanExporter is not None:
                 try:
                     otlp_exporter = OTLPSpanExporter(
                         endpoint=self.config.otlp_endpoint,
@@ -98,8 +106,9 @@ class SentinelTelemetry:
             # Get tracer
             self.tracer = trace.get_tracer(__name__)
             
-            # Instrument logging
-            LoggingInstrumentor().instrument(set_logging_format=True)
+            # Instrument logging (optional package)
+            if LoggingInstrumentor is not None:
+                LoggingInstrumentor().instrument(set_logging_format=True)
             
             logger.info(f"Telemetry initialized for service: {self.config.service_name}")
             

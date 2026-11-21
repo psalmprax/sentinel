@@ -1,6 +1,13 @@
-from sqlmodel import SQLModel, Field, Relationship
-from typing import Optional, List
+from pydantic import field_validator
+from datetime import datetime, timezone
 from enum import Enum
+from typing import List, Optional
+
+from sqlmodel import Field, SQLModel
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 class RiskLevel(str, Enum):
     LOW = "LOW"
@@ -29,14 +36,16 @@ class AccountProfile(SQLModel, table=True):
     last_known_device_id: Optional[str] = None
     last_activity: Optional[str] = None
     home_branch: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
-class Transaction(SQLModel, table=True):
-    transaction_id: str = Field(primary_key=True)
-    sender_id: str
-    receiver_id: str
-    amount: float
-    currency: str = "NGN"
-    channel: str  # ATM, POS, WEB, MOBILE
+class TransactionBase(SQLModel):
+    """Validated transaction payload (shared by the request schema and the table)."""
+    transaction_id: str = Field(min_length=1, max_length=128)
+    sender_id: str = Field(min_length=1, max_length=128)
+    receiver_id: str = Field(min_length=1, max_length=128)
+    amount: float = Field(ge=0)
+    currency: str = Field(default="NGN", min_length=3, max_length=8)
+    channel: str = Field(min_length=1, max_length=32)  # ATM, POS, WEB, MOBILE, USSD, SWIFT
     terminal_id: Optional[str] = None
     hardware_imei: Optional[str] = None
     ip_address: Optional[str] = None
@@ -49,7 +58,32 @@ class Transaction(SQLModel, table=True):
     ussd_imsi: Optional[str] = None
     ussd_lac: Optional[str] = None
     voice_sample_hash: Optional[str] = None
+    # Links the payment to device/session signals sent with the session SDK
+    session_id: Optional[str] = Field(default=None, max_length=128)
+    # "outflow" (our customer is paying) or "inflow" (our customer is being paid)
+    direction: str = Field(default="outflow", max_length=8)
     timestamp: str
+
+
+class Transaction(TransactionBase, table=True):
+    transaction_id: str = Field(primary_key=True, min_length=1, max_length=128)
+    sender_id: str = Field(min_length=1, max_length=128, index=True)
+    receiver_id: str = Field(min_length=1, max_length=128, index=True)
+    # Set from the caller's credential, never from the request body
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+
+
+class TransactionIn(TransactionBase):
+    """Request body for /v1/score. Table models skip validation, so requests use this."""
+
+    @field_validator("direction")
+    @classmethod
+    def _direction(cls, value: str) -> str:
+        value = (value or "outflow").lower()
+        if value not in ("outflow", "inflow"):
+            raise ValueError("direction must be 'outflow' or 'inflow'")
+        return value
+
 
 class RiskAssessment(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -57,8 +91,20 @@ class RiskAssessment(SQLModel, table=True):
     risk_score: float = Field(..., ge=0, le=100)
     risk_level: RiskLevel
     recommended_action: Action
-    flags: str # Stored as comma-separated string for simplicity in SQLite
+    flags: str  # Comma-separated for portability across SQLite/PostgreSQL
     analysis: str
+    created_at: Optional[str] = Field(default_factory=utc_now_iso)
+    # Explainability: JSON list of {code, points, description}
+    reasons: Optional[str] = None
+    # Probability from the ML model (0-1) when the model is enabled
+    ml_score: Optional[float] = None
+    # Shadow-mode decision for the candidate rule set (never enforced)
+    shadow_score: Optional[float] = None
+    shadow_level: Optional[str] = None
+    # Scam warning returned to the bank's app, and the customer's answer (cancelled / proceeded)
+    customer_warning: Optional[str] = None
+    warning_response: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 class InvestigationReport(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -66,6 +112,18 @@ class InvestigationReport(SQLModel, table=True):
     narrative: str
     liability_assignment: str
     status: str
+    # Workflow: ownership and the CBN response-time SLA
+    assigned_to: Optional[str] = None
+    created_at: Optional[str] = Field(default_factory=utc_now_iso)
+    sla_due_at: Optional[str] = None
+    resolved_at: Optional[str] = None
+    resolved_by: Optional[str] = None
+    resolution_notes: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    # SLA clock control: paused while waiting on the customer; escalated once breached
+    paused_at: Optional[str] = None
+    paused_reason: Optional[str] = None
+    escalated_at: Optional[str] = None
 
 class SystemRule(SQLModel, table=True):
     """Dynamic risk engine configuration - adjustable without code deployment."""

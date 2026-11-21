@@ -1,0 +1,55 @@
+# High availability for the request path and the worker.
+# - At least one API, edge and worker pod survives voluntary disruption (node drains, upgrades).
+# - Pods spread across nodes so one node failure doesn't take a whole tier.
+# - Workers run as several replicas: they share durable JetStream consumers (queue groups), so each
+#   event is processed once and a crashed worker's unacknowledged events are redelivered.
+# PostgreSQL itself needs an HA setup (managed service with a standby, or an operator such as
+# CloudNativePG / Patroni); see docs/OPERATIONS.md.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sentinel-backend-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: sentinel-backend
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sentinel-worker-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: sentinel-worker
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sentinel-go-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: sentinel-go
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: sentinel-worker-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: sentinel-worker
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70

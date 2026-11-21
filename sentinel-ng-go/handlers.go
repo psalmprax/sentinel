@@ -1,39 +1,60 @@
 package main
 
 import (
+	"errors"
+	"log"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
+// riskConfig is loaded once at startup (see main.go).
+var riskConfig = DefaultRiskConfig()
+
+// alertPublishScore mirrors the core's alert_publish_score default.
+const alertPublishScore = 20.0
+
+func errorJSON(c *fiber.Ctx, status int, detail string, extra ...fiber.Map) error {
+	body := fiber.Map{"detail": detail}
+	for _, m := range extra {
+		for k, v := range m {
+			body[k] = v
+		}
+	}
+	return c.Status(status).JSON(body)
+}
+
 func handleScoreTransaction(c *fiber.Ctx) error {
+	started := time.Now()
+	ctx := c.UserContext()
+
+	if botShield.IsBlocked(ctx, c.IP()) {
+		return errorJSON(c, fiber.StatusForbidden, "Access denied: BotShield is blocking this subnet.")
+	}
+
 	var req ScoreRequest
-
-	// Parse incoming JSON
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"error": "Cannot parse JSON",
-		})
+		return errorJSON(c, fiber.StatusBadRequest, "Request body must be valid JSON")
 	}
 
-	// 0. INSTITUTIONAL BOT SHIELD
-	// Check if this subnet is currently blacklisted
-	if botShield.IsBlocked(c.IP()) {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-			"error": "Access Denied: Institutional BotShield active for this subnet.",
-		})
-	}
-
-	// Basic Input Sanitization (equivalent to Python's bleach.clean but manual for speed)
-	req.ReceiverID = strings.TrimSpace(req.ReceiverID)
+	req.TransactionID = strings.TrimSpace(req.TransactionID)
 	req.SenderID = strings.TrimSpace(req.SenderID)
-	req.Location = strings.TrimSpace(req.Location)
+	req.ReceiverID = strings.TrimSpace(req.ReceiverID)
+	req.Channel = strings.ToUpper(strings.TrimSpace(req.Channel))
+	req.Currency = strings.ToUpper(strings.TrimSpace(req.Currency))
+	if req.Currency == "" {
+		req.Currency = "NGN"
+	}
+	if problems := ValidateScoreRequest(req.TransactionID, req.SenderID, req.ReceiverID, req.Channel, req.Amount); len(problems) > 0 {
+		return errorJSON(c, fiber.StatusUnprocessableEntity, "Invalid transaction", fiber.Map{"errors": problems})
+	}
 
-	// Build Transaction Model
-	parsedTime, _ := time.Parse(time.RFC3339, req.Timestamp)
-	if parsedTime.IsZero() {
-		parsedTime = time.Now()
+	ts, err := time.Parse(time.RFC3339, req.Timestamp)
+	if err != nil || ts.IsZero() {
+		ts = time.Now().UTC()
 	}
 
 	txn := Transaction{
@@ -42,286 +63,178 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		Currency:          req.Currency,
 		SenderID:          req.SenderID,
 		ReceiverID:        req.ReceiverID,
-		Channel:           strings.ToUpper(strings.TrimSpace(req.Channel)),
+		Channel:           req.Channel,
 		TerminalID:        strings.TrimSpace(req.TerminalID),
 		HardwareIMEI:      strings.TrimSpace(req.HardwareIMEI),
 		IPAddress:         strings.TrimSpace(req.IPAddress),
 		DeviceFingerprint: strings.TrimSpace(req.DeviceFingerprint),
-		Location:          req.Location,
+		Location:          strings.TrimSpace(req.Location),
 		Description:       strings.TrimSpace(req.Description),
 		MandateID:         strings.TrimSpace(req.MandateID),
-		Timestamp:         parsedTime,
+		Timestamp:         ts,
 	}
 
-	// 0. Pre-Check: Account Lockdown & Behavioral Profiling
-	var profile AccountProfile
-	// Attempt to load the sender's profile
-	result := DB.First(&profile, "account_id = ?", txn.SenderID)
-	if result.Error != nil {
-		// New account, create an active profile
-		profile = AccountProfile{
-			AccountID:             txn.SenderID,
-			Status:                "ACTIVE",
-			TotalDepositVolume:    0,
-			TotalWithdrawalVolume: 0,
-			LastKnownIMEI:         txn.HardwareIMEI,
-			LastKnownIP:           txn.IPAddress,
-			LastKnownDeviceID:     txn.DeviceFingerprint,
-			LastActivity:          txn.Timestamp.Format(time.RFC3339),
+	// Freezes applied by analysts in the core console are honoured at the edge.
+	// (Checked outside the transaction: a missing core table must not abort it.)
+	frozenInCore := coreAccountFrozen(DB, txn.SenderID)
+	listMatch, listValue := coreListMatch(DB,
+		[]string{txn.SenderID, txn.ReceiverID},
+		[]string{txn.DeviceFingerprint, txn.HardwareIMEI},
+		[]string{txn.IPAddress})
+	policyDevice := txn.DeviceFingerprint
+	if policyDevice == "" {
+		policyDevice = txn.HardwareIMEI
+	}
+	policy := corePolicyFacts(DB, txn.SenderID, policyDevice, time.Now().UTC())
+
+	var result RiskResult
+	var assessment RiskAssessment
+	today := time.Now().UTC().Format("2006-01-02")
+
+	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Duplicate protection: a transaction is scored exactly once.
+		var existing int64
+		if err := tx.Model(&Transaction{}).Where("transaction_id = ?", txn.TransactionID).Count(&existing).Error; err != nil {
+			return err
 		}
-		DB.Create(&profile)
-	}
+		if existing > 0 {
+			return errDuplicate
+		}
 
-	// 1. Persist Transaction
-	if result := DB.Create(&txn); result.Error != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": "Failed to persist transaction",
-		})
-	}
+		// Sender profile (row-locked on PostgreSQL so concurrent updates don't race).
+		var profile AccountProfile
+		perr := forUpdate(tx).First(&profile, "account_id = ?", txn.SenderID).Error
+		if errors.Is(perr, gorm.ErrRecordNotFound) {
+			profile = AccountProfile{AccountID: txn.SenderID, Status: StatusActive}
+		} else if perr != nil {
+			return perr
+		}
+		effectiveStatus := profile.Status
+		if frozenInCore {
+			effectiveStatus = StatusFrozen
+		}
 
-	// 1.5 Merchant Profiling
-	var merchant MerchantProfile
-	if txn.ReceiverID != "" {
-		if err := DB.First(&merchant, "merchant_id = ?", txn.ReceiverID).Error; err != nil {
-			// Create new merchant profile if it doesn't exist
+		// Receiver/merchant profile with a daily volume that resets each UTC day.
+		var merchant MerchantProfile
+		merr := forUpdate(tx).First(&merchant, "merchant_id = ?", txn.ReceiverID).Error
+		if errors.Is(merr, gorm.ErrRecordNotFound) {
 			merchant = MerchantProfile{
 				MerchantID:      txn.ReceiverID,
 				BusinessName:    "Merchant_" + txn.ReceiverID,
-				DailyVolume:     0,
-				VolumeThreshold: 1000000.0, // Default 1M NGN threshold
-				Status:          "ACTIVE",
+				VolumeThreshold: 1_000_000,
+				Status:          StatusActive,
+				VolumeDate:      today,
 			}
-			DB.Create(&merchant)
+		} else if merr != nil {
+			return merr
 		}
-	}
-
-	// 2. High-Speed Static Scoring (Now includes Profile & Merchant context)
-	score, flags, level, action, analysis := calculateStaticRisk(txn, profile, merchant)
-
-	// Update Behavioral Profile Volumes
-	profile.TotalWithdrawalVolume += txn.Amount
-	profile.LastKnownIMEI = txn.HardwareIMEI
-	profile.LastKnownIP = txn.IPAddress
-	profile.LastKnownDeviceID = txn.DeviceFingerprint
-	profile.LastActivity = txn.Timestamp.Format(time.RFC3339)
-	DB.Save(&profile)
-
-	// Update Merchant Volumes
-	if merchant.MerchantID != "" {
-		merchant.DailyVolume += txn.Amount
-		// Tag as high risk if threshold is smashed
-		if merchant.DailyVolume > merchant.VolumeThreshold {
-			merchant.RiskFlags = "VOLUME_THRESHOLD_EXCEEDED"
+		if merchant.VolumeDate != today {
+			merchant.DailyVolume = 0
+			merchant.VolumeDate = today
 		}
-		DB.Save(&merchant)
+
+		result = ScoreTransaction(
+			TxnFacts{
+				Amount: txn.Amount, Currency: txn.Currency, SenderID: txn.SenderID, ReceiverID: txn.ReceiverID,
+				Channel: txn.Channel, TerminalID: txn.TerminalID, HardwareIMEI: txn.HardwareIMEI,
+				IPAddress: txn.IPAddress, DeviceFingerprint: txn.DeviceFingerprint, Location: txn.Location,
+				Description: txn.Description, MandateID: txn.MandateID,
+			},
+			ProfileFacts{
+				Status: effectiveStatus, ListMatch: listMatch, ListValue: listValue, TotalDepositVolume: profile.TotalDepositVolume,
+				TotalWithdrawalVolume: profile.TotalWithdrawalVolume, LastKnownIMEI: profile.LastKnownIMEI,
+				LastKnownIP: profile.LastKnownIP, LastKnownDeviceID: profile.LastKnownDeviceID,
+			},
+			MerchantFacts{Status: merchant.Status, DailyVolume: merchant.DailyVolume, VolumeThreshold: merchant.VolumeThreshold},
+			riskConfig,
+		)
+		// Same CBN instant-payment controls as the core, so a payment can't avoid them by going via the edge.
+		ApplyPolicy(&result, PolicyBlocks(TxnFacts{Channel: txn.Channel, Amount: txn.Amount}, policy))
+
+		if err := tx.Create(&txn).Error; err != nil {
+			return err
+		}
+
+		// Blocked transactions do not move money, so they must not shift baselines.
+		if result.Action != ActionFreeze {
+			profile.TotalWithdrawalVolume += txn.Amount
+			if txn.HardwareIMEI != "" {
+				profile.LastKnownIMEI = txn.HardwareIMEI
+			}
+			if txn.IPAddress != "" {
+				profile.LastKnownIP = txn.IPAddress
+			}
+			if txn.DeviceFingerprint != "" {
+				profile.LastKnownDeviceID = txn.DeviceFingerprint
+			}
+			merchant.DailyVolume += txn.Amount
+			if merchant.DailyVolume > merchant.VolumeThreshold {
+				merchant.RiskFlags = "VOLUME_THRESHOLD_EXCEEDED"
+			}
+		}
+		profile.LastActivity = txn.Timestamp.Format(time.RFC3339)
+		if err := tx.Save(&profile).Error; err != nil {
+			return err
+		}
+		if err := tx.Save(&merchant).Error; err != nil {
+			return err
+		}
+
+		assessment = RiskAssessment{
+			TransactionID:     txn.TransactionID,
+			RiskScore:         result.Score,
+			RiskLevel:         result.Level,
+			RecommendedAction: result.Action,
+			Flags:             strings.Join(result.Flags, ","),
+			Analysis:          result.Analysis,
+		}
+		return tx.Create(&assessment).Error
+	})
+
+	if errors.Is(err, errDuplicate) {
+		return errorJSON(c, fiber.StatusConflict, "Transaction '"+txn.TransactionID+"' has already been scored")
+	}
+	if err != nil {
+		log.Printf("score %s failed: %v", txn.TransactionID, err)
+		return errorJSON(c, fiber.StatusInternalServerError, "Failed to score transaction")
 	}
 
-	assessment := RiskAssessment{
-		TransactionID:     txn.TransactionID,
-		RiskScore:         score,
-		RiskLevel:         level,
-		RecommendedAction: action,
-		Flags:             strings.Join(flags, ","),
-		Analysis:          analysis,
-	}
-
-	// 3. Persist Assessment
-	if result := DB.Create(&assessment); result.Error != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": "Failed to persist risk assessment",
-		})
-	}
-
-	// 4. Publish Event if High Risk
-	if score > 20 {
-		// Needs to match Python Pydantic output exactly for the worker
-		eventPayload := map[string]interface{}{
+	if result.Score > alertPublishScore {
+		PublishEvent("sentinel.risk.alert", map[string]interface{}{
 			"transaction_id":     assessment.TransactionID,
 			"risk_score":         assessment.RiskScore,
 			"risk_level":         assessment.RiskLevel,
 			"recommended_action": assessment.RecommendedAction,
 			"flags":              assessment.Flags,
 			"analysis":           assessment.Analysis,
-		}
-		PublishEvent("sentinel.risk.alert", eventPayload)
+			"sender_id":          txn.SenderID,
+			"receiver_id":        txn.ReceiverID,
+			"amount":             txn.Amount,
+			"currency":           txn.Currency,
+			"channel":            txn.Channel,
+			"location":           txn.Location,
+		})
 	}
 
-	return c.JSON(assessment)
+	return c.JSON(ScoreResponse{
+		TransactionID:     assessment.TransactionID,
+		RiskScore:         assessment.RiskScore,
+		RiskLevel:         assessment.RiskLevel,
+		RecommendedAction: assessment.RecommendedAction,
+		Flags:             assessment.Flags,
+		FlagList:          result.Flags,
+		Analysis:          assessment.Analysis,
+		LatencyMs:         float64(time.Since(started).Microseconds()) / 1000.0,
+		ScoredBy:          "sentinel-ng-go",
+	})
 }
 
-// calculateStaticRisk implements a Tier 1 heuristic risk matrix with Contextual Profiling.
-func calculateStaticRisk(txn Transaction, profile AccountProfile, merchant MerchantProfile) (float64, []string, string, string, string) {
-	score := 0.0
-	var flags []string
-	analysis := "Tier 1 Edge Heuristic Analysis: "
+var errDuplicate = errors.New("duplicate transaction")
 
-	// --- 0. IMMEDIATE LOCKDOWN CHECK ---
-	if profile.Status == "FROZEN" {
-		flags = append(flags, "ACCOUNT_LOCKED")
-		return 100.0, flags, "CRITICAL", "BLOCK", analysis + "Transaction rejected; account is frozen due to prior compromise."
+// forUpdate adds SELECT ... FOR UPDATE on PostgreSQL (SQLite has no row locks).
+func forUpdate(tx *gorm.DB) *gorm.DB {
+	if tx.Dialector.Name() == "postgres" {
+		return tx.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-
-	// Track failure velocity for BotShield if score is high (MOCK TRIGGER)
-	if profile.Status == "UNDER_INVESTIGATION" {
-		score += 50
-		flags = append(flags, "ACTIVE_INVESTIGATION")
-	}
-
-	if merchant.Status == "SUSPENDED" {
-		score += 60
-		flags = append(flags, "SUSPENDED_MERCHANT_LINK")
-	}
-
-	if merchant.DailyVolume > merchant.VolumeThreshold {
-		score += 40
-		flags = append(flags, "MERCHANT_VOLUME_SPIKE")
-	}
-
-	// --- 1. IDENTITY & DEVICE HEURISTICS ---
-	// High Confidence Hardware Spoof Check
-	if txn.HardwareIMEI != "" && profile.LastKnownIMEI != "" && txn.HardwareIMEI != profile.LastKnownIMEI {
-		score += 35
-		flags = append(flags, "HARDWARE_IMEI_MISMATCH")
-	}
-
-	if txn.DeviceFingerprint != "" && profile.LastKnownDeviceID != "" && txn.DeviceFingerprint != profile.LastKnownDeviceID {
-		score += 25
-		flags = append(flags, "NEW_DEVICE_FINGERPRINT")
-	}
-
-	if txn.IPAddress != "" && profile.LastKnownIP != "" && txn.IPAddress != profile.LastKnownIP {
-		score += 15
-		flags = append(flags, "NEW_IP_ADDRESS")
-	}
-
-	// --- 2. BEHAVIORAL VELOCITY ---
-	// If cumulative withdrawals suddenly exceed cumulative deposits by a massive margin
-	if profile.TotalDepositVolume > 0 && (profile.TotalWithdrawalVolume+txn.Amount) > (profile.TotalDepositVolume*2.0) {
-		score += 30
-		flags = append(flags, "EXCESSIVE_WITHDRAWAL_VELOCITY")
-	}
-
-	// --- 3. TRANSACTION VALUE & CHANNEL HEURISTICS ---
-	if txn.Amount > 50000 {
-		score += 45
-		flags = append(flags, "CRITICAL_AMOUNT")
-	} else if txn.Amount > 10000 {
-		score += 25
-		flags = append(flags, "HIGH_AMOUNT")
-	} else if txn.Amount > 5000 {
-		score += 10
-		flags = append(flags, "ELEVATED_AMOUNT")
-	}
-
-	if txn.Channel == "ATM" && txn.Amount > 2000 {
-		score += 30
-		flags = append(flags, "SUSPICIOUS_ATM_WITHDRAWAL_VELOCITY")
-	}
-
-	// --- 4. GEOGRAPHIC / TERRITORIAL INTELLIGENCE ---
-	// High-Risk International Jurisdictions
-	highRiskCountries := []string{"North Korea", "Iran", "Syria", "Russia", "Belarus"}
-	for _, country := range highRiskCountries {
-		if strings.Contains(txn.Location, country) {
-			score += 35
-			flags = append(flags, "HIGH_RISK_JURISDICTION")
-			break
-		}
-	}
-
-	// Nigerian State-Level Risk Heatmap (mirrors Python geo_intelligence.py)
-	highRiskNGStates := map[string]float64{
-		"Lagos": 5.0, "Rivers": 4.0, "Edo": 4.0, "Abuja": 4.5,
-		"Delta": 3.5, "Anambra": 3.5, "Ogun": 3.0, "Oyo": 3.0,
-	}
-	for state, riskBoost := range highRiskNGStates {
-		if strings.Contains(txn.Location, state) && txn.Amount > 20000 {
-			score += riskBoost
-			flags = append(flags, "HIGH_RISK_REGION_"+strings.ToUpper(state))
-			break
-		}
-	}
-
-	// Cross-City / Inter-State anomaly (location doesn't match profile history)
-	if profile.LastKnownIP != "" && txn.IPAddress != "" && txn.IPAddress != profile.LastKnownIP {
-		// Different IP + different location = possible device theft or SIM clone
-		if txn.Location != "" && !strings.Contains(txn.Location, "Lagos") {
-			score += 10
-			flags = append(flags, "GEO_IP_LOCATION_DRIFT")
-		}
-	}
-
-	// POS Inter-City Anomaly
-	if txn.Channel == "POS" && strings.Contains(txn.Description, "Inter-City") {
-		score += 20
-		flags = append(flags, "INTER_CITY_POS_ANOMALY")
-	}
-
-	// International transaction from a domestic-only account
-	internationalIndicators := []string{"London", "Dubai", "New York", "Accra", "Johannesburg", "Nairobi"}
-	for _, city := range internationalIndicators {
-		if strings.Contains(txn.Location, city) {
-			score += 20
-			flags = append(flags, "INTERNATIONAL_TRANSACTION")
-			break
-		}
-	}
-
-	// --- 5. NETWORK SENDER/RECEIVER HEURISTICS ---
-	if strings.HasPrefix(txn.ReceiverID, "NEW_") {
-		score += 20
-		flags = append(flags, "NEW_RECIPIENT_ACCOUNT")
-	}
-
-	if txn.SenderID == txn.ReceiverID && txn.Channel == "WEB" {
-		score += 15
-		flags = append(flags, "WEB_SELF_TRANSFER_ANOMALY")
-	}
-
-	if strings.HasPrefix(txn.TerminalID, "TERM_BLACK_") {
-		score += 50
-		flags = append(flags, "BLACKLISTED_TERMINAL")
-	}
-
-	if txn.Currency != "USD" && txn.Currency != "EUR" && txn.Currency != "NGN" {
-		score += 10
-		flags = append(flags, "UNUSUAL_CURRENCY")
-	}
-
-	// --- 6. MICRO-MANDATE DETECTION (The Final 8% Gap) ---
-	if txn.MandateID != "" {
-		if txn.Amount < 2000 {
-			score += 15
-			flags = append(flags, "MICRO_MANDATE_PROBATION")
-		}
-		if strings.Contains(strings.ToUpper(txn.Description), "MANDATE") {
-			score += 10
-			flags = append(flags, "MANDATE_INTENT_CONFIRMED")
-		}
-	}
-
-	// Determine final action thresholds
-
-	level := "LOW"
-	action := "PASS"
-
-	if score >= 75 {
-		level = "CRITICAL"
-		action = "BLOCK"
-	} else if score >= 50 {
-		level = "HIGH"
-		action = "MANUAL_REVIEW"
-	} else if score >= 20 {
-		level = "MEDIUM"
-		action = "MONITOR"
-	}
-
-	if len(flags) > 0 {
-		analysis += "Triggered rules: " + strings.Join(flags, ", ")
-	} else {
-		analysis += "No anomalies detected."
-		flags = append(flags, "NONE")
-	}
-
-	return score, flags, level, action, analysis
+	return tx
 }

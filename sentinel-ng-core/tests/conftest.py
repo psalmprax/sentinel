@@ -2,6 +2,17 @@ import os
 import pytest
 import warnings
 
+# Hermetic test configuration (set before the app is imported).
+os.environ.setdefault("SENTINEL_API_KEY", "2348000000101")
+os.environ.setdefault("NATS_URL", "nats://127.0.0.1:4299")
+# The suite scores hundreds of transactions; production keeps its own limit.
+os.environ.setdefault("SCORING_RATE_LIMIT", "100000/minute")
+# The legacy suites exercise the simulated modules and the old example mule/location data.
+os.environ.setdefault("SENTINEL_EXPERIMENTAL", "true")
+os.environ.setdefault("SCORER_MULE_ACCOUNTS", "ACC001,ACC999")
+os.environ.setdefault("SCORER_BLACKLISTED_LOCATIONS", "LAGOS_OFFSHORE_IP,PROXIED_VPN_01")
+os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6399/0")
+
 # Disable CrewAI telemetry and tracing globally before any imports
 os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
 os.environ["OTEL_SDK_DISABLED"] = "true"
@@ -53,6 +64,17 @@ def setup_database():
     from sqlmodel import SQLModel
     
     # Force drop and recreate for clean slate in test env
+    from app.rules_engine import rules_provider
+
     SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)
+    from app.consortium import consortium
+    from app.lists import list_service
+
+    rules_provider.invalidate()
+    list_service.invalidate()
+    consortium.invalidate()
+    from app.model_registry import model_registry
+
+    model_registry.invalidate()
     yield

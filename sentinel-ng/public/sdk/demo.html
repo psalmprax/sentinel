@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session SDK demo · SentinelNG</title>
+<link rel="icon" href="/favicon.svg">
+<style>
+  :root {
+    --ink: #0f2622; --paper: #f3f5f2; --pane: #fff; --rule: #d6ddd7; --text: #14211e; --muted: #5a6a65;
+    --action: #0e7a5a; --focus: #1f6feb; --stop: #b42318; --stop-tint: #fbe2df; --caution: #8a6410; --caution-tint: #f8efd6;
+    --font: "Public Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 var(--font); color: var(--text); background: var(--paper); }
+  button, input, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  main { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 48px;
+         max-width: 1120px; margin: 0 auto; padding: 40px 24px 64px; align-items: start; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+
+  /* The bank app */
+  .phone { background: var(--pane); border: 1px solid var(--rule); border-radius: 28px; padding: 28px 22px 22px;
+           box-shadow: 0 18px 40px rgba(15, 38, 34, .12); position: relative; overflow: hidden; min-height: 600px; }
+  .bank { display: flex; align-items: center; gap: 10px; margin-bottom: 26px; }
+  .bank-mark { width: 28px; height: 28px; border-radius: 8px; background: #2b4c9a; }
+  .bank-name { font-weight: 650; }
+  .phone h1 { font-size: 1.375rem; margin: 0 0 18px; letter-spacing: -.01em; }
+  .phone label { display: block; font-size: .8125rem; color: var(--muted); margin: 14px 0 4px; }
+  .phone input { width: 100%; padding: 11px 12px; border: 1px solid #c9d1cb; border-radius: 10px; background: #fbfcfb; }
+  .pay { width: 100%; margin-top: 24px; padding: 13px; border: 0; border-radius: 12px; background: #2b4c9a;
+         color: #fff; font-weight: 600; cursor: pointer; }
+  .pay[disabled] { opacity: .6; cursor: progress; }
+  .result { margin-top: 18px; padding: 12px 14px; border-radius: 10px; background: #eef3f0; font-size: .875rem; }
+
+  /* Warning sheet the SDK response drives */
+  .sheet { position: absolute; inset: auto 0 0 0; background: var(--pane); border-top-left-radius: 22px;
+           border-top-right-radius: 22px; padding: 22px; box-shadow: 0 -12px 32px rgba(15, 38, 34, .22);
+           transform: translateY(105%); transition: transform .28s ease-out; }
+  .sheet.open { transform: none; }
+  .scrim { position: absolute; inset: 0; background: rgba(15, 38, 34, .35); opacity: 0; pointer-events: none; transition: opacity .2s; }
+  .scrim.open { opacity: 1; pointer-events: auto; }
+  .sheet .sev { display: inline-block; font-size: .75rem; font-weight: 650; padding: 2px 8px; border-radius: 999px; margin-bottom: 10px; }
+  .sheet.stop .sev { background: var(--stop-tint); color: var(--stop); }
+  .sheet.caution .sev { background: var(--caution-tint); color: var(--caution); }
+  .sheet h2 { font-size: 1.125rem; margin: 0 0 8px; line-height: 1.3; }
+  .sheet p { margin: 0 0 18px; color: #33423e; }
+  .sheet .cancel { width: 100%; padding: 12px; border-radius: 12px; border: 0; background: #2b4c9a; color: #fff; font-weight: 600; cursor: pointer; }
+  .sheet .confirm { width: 100%; padding: 10px; margin-top: 8px; border: 0; background: none; color: var(--muted); cursor: pointer; text-decoration: underline; }
+  @media (prefers-reduced-motion: reduce) { .sheet, .scrim { transition: none; } }
+
+  /* Developer side */
+  .dev h2 { font-size: 1.375rem; margin: 0 0 6px; letter-spacing: -.01em; }
+  .dev > p { color: var(--muted); max-width: 62ch; margin: 0 0 22px; }
+  fieldset { border: 1px solid var(--rule); border-radius: 8px; background: var(--pane); padding: 14px 16px 16px; margin: 0 0 16px; }
+  legend { font-weight: 650; padding: 0 6px; }
+  .row { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+  .row input[type=text], .row input[type=password] { flex: 1; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; }
+  .check { display: flex; gap: 10px; align-items: flex-start; margin-top: 10px; }
+  .check small { display: block; color: var(--muted); }
+  .reasons { list-style: none; margin: 0; padding: 0; }
+  .reasons li { display: grid; grid-template-columns: 52px 1fr; gap: 10px; padding: 8px 0; border-top: 1px solid var(--rule); }
+  .reasons li:first-child { border-top: 0; }
+  .pts { font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
+  .pts.neg { color: var(--action); }
+  .code { font-size: .8125rem; color: var(--muted); }
+  .verdict { display: flex; gap: 18px; align-items: baseline; margin-bottom: 10px; }
+  .verdict strong { font-size: 1.875rem; font-variant-numeric: tabular-nums; }
+  .empty { color: var(--muted); }
+  .err { color: var(--stop); }
+  pre { background: #0f2622; color: #cfe0da; padding: 12px; border-radius: 8px; overflow: auto; font-size: .75rem; max-height: 240px; }
+</style>
+</head>
+<body>
+<main>
+  <section class="phone" aria-label="Example bank app">
+    <div class="bank"><span class="bank-mark" aria-hidden="true"></span><span class="bank-name">Example Bank</span></div>
+    <h1>Send money</h1>
+    <form id="pay-form" autocomplete="off">
+      <label for="acct">Account number</label>
+      <input id="acct" inputmode="numeric" value="0123456789" required>
+      <label for="amount">Amount (₦)</label>
+      <input id="amount" inputmode="decimal" value="250000" required>
+      <label for="narration">Narration</label>
+      <input id="narration" value="">
+      <button class="pay" id="pay" type="submit">Pay</button>
+    </form>
+    <div id="phone-result" class="result" hidden></div>
+    <div class="scrim" id="scrim"></div>
+    <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
+      <span class="sev" id="sheet-sev"></span>
+      <h2 id="sheet-title"></h2>
+      <p id="sheet-msg"></p>
+      <button class="cancel" id="sheet-cancel"></button>
+      <button class="confirm" id="sheet-confirm"></button>
+    </div>
+  </section>
+
+  <section class="dev">
+    <h2>What SentinelNG sees</h2>
+    <p>The web SDK records how the payment form is used: pasting, typing rhythm, switching away. A mobile app adds
+       what only the phone knows, such as an active call or a remote-control app. Try paying with and without
+       those signals.</p>
+
+    <fieldset>
+      <legend>Connection</legend>
+      <div class="row">
+        <label for="key">API key</label>
+        <input id="key" type="password" placeholder="Key with score permission">
+      </div>
+      <div class="row">
+        <label for="sender">Paying customer</label>
+        <input id="sender" type="text" value="DEMO_CUSTOMER">
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Signals from the mobile app</legend>
+      <label class="check"><input type="checkbox" id="sig-call">
+        <span>Customer is on a phone call<small>Android TelephonyManager, iOS CXCallObserver</small></span></label>
+      <label class="check"><input type="checkbox" id="sig-remote">
+        <span>Remote-control app running<small>Accessibility service such as AnyDesk</small></span></label>
+      <label class="check"><input type="checkbox" id="sig-share">
+        <span>Screen is being shared<small>iOS UIScreen.isCaptured, Android MediaProjection</small></span></label>
+    </fieldset>
+
+    <fieldset aria-live="polite">
+      <legend>Decision</legend>
+      <div id="decision"><p class="empty">Press Pay to score the payment.</p></div>
+    </fieldset>
+
+    <details>
+      <summary>Signals sent</summary>
+      <pre id="sent">—</pre>
+    </details>
+  </section>
+</main>
+
+<script src="/sdk/sentinel-session.js"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const keyInput = $('key');
+  try { keyInput.value = sessionStorage.getItem('sentinel_demo_key') || ''; } catch (_) {}
+
+  let tracker = null;
+  function begin() {
+    tracker && tracker.stop();
+    tracker = SentinelSession.start({
+      accountId: $('sender').value || 'DEMO_CUSTOMER',
+      fields: { beneficiary_account: '#acct', amount: '#amount', narration: '#narration' },
+    });
+  }
+  begin();
+  $('sender').addEventListener('change', begin);
+
+  async function call(path, body) {
+    // Demo only: production apps send through the bank's backend, never with a key in the browser.
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sentinel-Key': keyInput.value.trim() },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Request failed (${res.status})`);
+    return data;
+  }
+
+  function el(tag, attrs, ...kids) {
+    const node = document.createElement(tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => (k === 'class' ? (node.className = v) : node.setAttribute(k, v)));
+    kids.flat().forEach((k) => node.append(k));
+    return node;
+  }
+
+  function renderDecision(r) {
+    const box = $('decision');
+    box.replaceChildren(
+      el('div', { class: 'verdict' }, el('strong', {}, String(Math.round(r.risk_score))),
+        el('span', {}, `${r.risk_level.toLowerCase()} risk · ${r.recommended_action.replace('_', ' ').toLowerCase()}`)),
+      r.reason_codes.length
+        ? el('ul', { class: 'reasons' }, r.reason_codes.map((rc) => el('li', {},
+            el('span', { class: 'pts' + (rc.points < 0 ? ' neg' : '') }, (rc.points > 0 ? '+' : '') + Math.round(rc.points)),
+            el('span', {}, rc.description, el('br'), el('span', { class: 'code' }, rc.code)))))
+        : el('p', { class: 'empty' }, 'No risk signals.'),
+    );
+  }
+
+  function closeSheet() {
+    $('sheet').classList.remove('open');
+    $('scrim').classList.remove('open');
+    setTimeout(() => { $('sheet').hidden = true; }, 300);
+  }
+
+  function showSheet(warning, txnId) {
+    const sheet = $('sheet');
+    sheet.className = 'sheet ' + warning.severity;
+    $('sheet-sev').textContent = warning.severity === 'stop' ? 'Stop and check' : 'Take care';
+    $('sheet-title').textContent = warning.title;
+    $('sheet-msg').textContent = warning.message;
+    $('sheet-cancel').textContent = warning.cancel_label;
+    $('sheet-confirm').textContent = warning.confirm_label;
+    sheet.hidden = false;
+    requestAnimationFrame(() => { sheet.classList.add('open'); $('scrim').classList.add('open'); });
+    $('sheet-cancel').focus();
+    const answer = async (response) => {
+      closeSheet();
+      try { await call('/v1/session/warning-response', { transaction_id: txnId, response }); } catch (_) {}
+      phoneResult(response === 'cancelled' ? 'Payment cancelled. Nothing was sent.' : 'Payment sent.');
+    };
+    $('sheet-cancel').onclick = () => answer('cancelled');
+    $('sheet-confirm').onclick = () => answer('proceeded');
+  }
+
+  function phoneResult(text) {
+    const box = $('phone-result');
+    box.textContent = text;
+    box.hidden = false;
+  }
+
+  $('pay-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!keyInput.value.trim()) { $('decision').replaceChildren(el('p', { class: 'err' }, 'Enter an API key with score permission first.')); keyInput.focus(); return; }
+    try { sessionStorage.setItem('sentinel_demo_key', keyInput.value.trim()); } catch (_) {}
+    $('pay').disabled = true;
+    $('phone-result').hidden = true;
+    try {
+      const native = {};
+      if ($('sig-call').checked) Object.assign(native, { on_call: true, call_duration_seconds: 720 });
+      if ($('sig-remote').checked) Object.assign(native, { remote_access: true, remote_access_apps: ['AnyDesk'] });
+      if ($('sig-share').checked) native.screen_sharing = true;
+      const payload = await tracker.payload(native);
+      $('sent').textContent = JSON.stringify(payload, null, 2);
+      await call('/v1/session/signals', payload);
+      const result = await call('/v1/score', {
+        transaction_id: 'DEMO-' + Date.now().toString(36).toUpperCase(),
+        sender_id: payload.account_id,
+        receiver_id: $('acct').value.trim(),
+        amount: Number($('amount').value.replace(/[^0-9.]/g, '')) || 0,
+        currency: 'NGN',
+        channel: 'MOBILE',
+        description: $('narration').value,
+        device_fingerprint: payload.device_id,
+        session_id: payload.session_id,
+        timestamp: new Date().toISOString(),
+      });
+      renderDecision(result);
+      if (result.recommended_action === 'ACCOUNT_FREEZE') phoneResult('Payment held. The bank will contact you.');
+      else if (result.customer_warning) showSheet(result.customer_warning, result.transaction_id);
+      else phoneResult('Payment sent.');
+      begin();
+    } catch (err) {
+      $('decision').replaceChildren(el('p', { class: 'err' }, err.message));
+    } finally {
+      $('pay').disabled = false;
+    }
+  });
+  $('scrim').addEventListener('click', () => $('sheet-cancel').click());
+</script>
+</body>
+</html>

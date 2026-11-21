@@ -74,9 +74,17 @@ class USSDAdapter:
         # Mock: In prod, fetch from Core Banking or MNO API
         return f"SIM_{msisdn[-4:]}"
 
-    def _track_session_velocity(self, msisdn: str) -> int:
-        # Mock velocity tracking
-        return random.randint(1, 10) if msisdn else 1
+    VELOCITY_WINDOW_SECONDS = 120
 
-import random
+    def _track_session_velocity(self, msisdn: str) -> int:
+        """Sessions for this MSISDN in the last two minutes (sliding window shared by all workers via Redis)."""
+        if not msisdn:
+            return 1
+        from .shared_state import SlidingWindow
+
+        if not hasattr(self, "_velocity_window"):
+            self._velocity_window = SlidingWindow("ussd_velocity", self.VELOCITY_WINDOW_SECONDS)
+        return self._velocity_window.hit(msisdn)
+
+
 ussd_adapter = USSDAdapter()

@@ -108,19 +108,34 @@ go run .
 # Runs on port 8081
 ```
 
-### 4. Frontend Dashboard
+### 4. Frontend (public site + analyst console)
 
 ```bash
 cd sentinel-ng
 npm install
 npm run dev
-# Runs on port 5173
+# http://localhost:5173           public site
+# http://localhost:5173/admin.html analyst console (sign in with SENTINEL_API_KEY or an sk_ key)
 ```
 
-### 5. Docker Compose (All-in-One)
+The dev server proxies `/v1` and `/ws` to the core (`:8000`) and `/ingest` to the Go edge (`:8081`), mirroring the production gateway. Nothing is hard-coded in the bundle.
+
+### 5. Docker Compose (all-in-one)
 
 ```bash
-docker-compose up -d
+cp .env.example .env        # set SENTINEL_API_KEY
+docker compose up -d --build
+# http://localhost:8010/            public site
+# http://localhost:8010/admin.html  analyst console
+# http://localhost:8010/docs        API reference
+```
+
+### 6. Tests
+
+```bash
+cd sentinel-ng-core && pytest -q        # 244 tests on PostgreSQL (DATABASE_URL=postgresql://…), 243 on SQLite
+cd sentinel-ng-core && alembic check    # schema matches migrations
+cd sentinel-ng-go && go test ./...      # edge risk engine (also runs in the Docker build)
 ```
 
 ---
@@ -305,7 +320,37 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `REDIS_URL` | Redis connection URL | `redis://localhost:6380/0` |
 | `JWT_SECRET` | JWT signing secret | auto-generated |
 | `JWT_TTL_HOURS` | JWT token expiry (hours) | `24` |
-| `CORS_ALLOWED_ORIGINS` | Allowed CORS origins | `*` |
+| `CORS_ALLOWED_ORIGINS` | Allowed CORS origins (comma-separated) | `*` |
+| `TRUSTED_PROXY_HOPS` | Reverse proxies in front of the core whose `X-Forwarded-For` entry is trusted | `0` |
+| `GEMINI_MODEL` | Gemini model used for investigation narratives | `gemini-2.5-flash` |
+| `ALLOW_CHAOS` | Allow chaos-injection endpoints when `ENV=production` | `false` |
+| `EDGE_RATE_LIMIT_PER_MINUTE` | Go edge: requests per client per minute | `600` |
+| `EDGE_CRITICAL_AMOUNT` / `EDGE_HIGH_AMOUNT` / `EDGE_ELEVATED_AMOUNT` | Go edge amount bands (NGN) | `1000000` / `500000` / `100000` |
+| `TRUSTED_PROXIES` | Go edge: CIDRs allowed to set `X-Real-IP` | — |
+| `OIDC_ISSUER` / `OIDC_AUDIENCE` | Enable SSO: expected token issuer and audience | — |
+| `OIDC_JWKS_URL` or `OIDC_PUBLIC_KEY` | Where token signing keys come from | `<issuer>/.well-known/jwks.json` |
+| `OIDC_CLIENT_ID` / `OIDC_AUTHORIZE_URL` / `OIDC_TOKEN_URL` | Console PKCE sign-in endpoints | — |
+| `OIDC_ROLES_CLAIM` / `OIDC_ROLE_SCOPES` | Claim holding roles; JSON role→scopes map | `roles` / `sentinel-*` roles |
+| `SENTINEL_SCHEMA_MANAGEMENT` | `auto` (create + additive migrations) or `alembic` | `auto` |
+| `ATTACHMENT_DIR` / `MAX_ATTACHMENT_MB` | Case evidence storage and size limit | `/tmp/sentinel_attachments` / `10` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Enable OpenTelemetry request tracing | — |
+| `NATS_JETSTREAM` | Durable, acknowledged event delivery | `false` (`true` in Compose) |
+| `CORE_BANKING_URL` (+ `_SIGNING_SECRET`, `_CLIENT_CERT/KEY`, `_CA_BUNDLE`) | Core-banking facade for reversals, Post-No-Debit and contacts | simulated |
+| `SMS_PROVIDER` (`termii`, `africastalking`, `twilio`) + provider keys | Customer SMS alerts | simulated |
+| `SMTP_HOST` / `SMTP_FROM` (+ `SMTP_USER`, `SMTP_PASSWORD`) | Customer email alerts | simulated |
+| `CONSORTIUM_MEMBER_ID` / `CONSORTIUM_KEY` / `CONSORTIUM_SIGNING_SECRET` / `CONSORTIUM_PEERS` | Shared intelligence with other banks | off |
+| `DATA_RETENTION_DAYS` / `SESSION_SIGNAL_RETENTION_DAYS` | Retention periods | `1825` / `90` |
+| `LOG_REDACTION` | Mask card numbers, BVN, phones and emails in logs | `true` |
+| `WARNING_TEMPLATES_PATH` | Custom wording (and languages) for customer scam warnings | built-in English |
+| `MODEL_MIN_LABELS` | Labelled outcomes needed before a model can be trained | `200` |
+| `SENTINEL_EXPERIMENTAL` | Enable simulated/demonstration modules (never in production) | `false` |
+| `SENTINEL_MASTER_KEY_ENABLED` | Accept the deployment master key; switch off after `python -m app.bootstrap` | `true` |
+| `SENTINEL_API_KEY_PREVIOUS` / `_UNTIL` | Previous master key accepted until a cut-off, for rotation | — |
+| `SCORER_MULE_ACCOUNTS` / `SCORER_BLACKLISTED_LOCATIONS` | Extra static rules (prefer block/watch lists) | empty |
+| `RATE_LIMIT_STORAGE_URI` | Shared rate-limit storage | `REDIS_URL` |
+| `PLAY_INTEGRITY_PACKAGE` + `GOOGLE_APPLICATION_CREDENTIALS` | Verify Android attestation tokens server-side | off |
+| `SLA_ESCALATION_EMAILS` | Who is emailed when an investigation breaches its SLA | — |
+| `WARNING_TEMPLATES_DIR` | Per-language customer warning templates | built-in English |
 | `ENV` | Environment (development/production) | `development` |
 | `MODEL_DIR` | ML model persistence directory | `/tmp/sentinel_models` |
 | `PAYSIM_CSV_PATH` | Path to PaySim CSV dataset | `/tmp/paysim/PS_*.csv` |
@@ -371,16 +416,17 @@ sentinel/
 │       ├── graphql_schema.py  # GraphQL API
 │       └── migrations.py       # Schema migrations
 ├── sentinel-ng-go/            # Go high-throughput ingestion
-│   ├── main.go
+│   ├── main.go                # Server, auth, rate limits, shutdown
+│   ├── risk.go / risk_test.go # Pure, unit-tested edge risk engine
 │   ├── handlers.go            # Transaction scoring
 │   ├── models.go              # GORM models
 │   ├── database.go
 │   └── broker.go             # NATS publisher
-├── sentinel-ng/               # Frontend dashboard
-│   ├── index.html             # Main dashboard
-│   ├── admin.html             # Analyst dashboard
-│   ├── admin.js               # Admin logic
-│   └── style.css
+├── sentinel-ng/               # Frontend (Vite, vanilla JS)
+│   ├── index.html / main.js   # Public site with live scoring demo
+│   ├── admin.html             # Analyst console entry
+│   ├── console/               # Console app: views, UI kit, styles
+│   └── shared/api.js          # API client (same-origin, session keys)
 ├── infra/
 │   └── k8s/                   # Kubernetes manifests
 │       ├── backend.yaml
@@ -420,6 +466,14 @@ sentinel/
 | [Security](docs/SECURITY.md) | Authentication, encryption, compliance |
 | [PCI-DSS](docs/PCI_DSS.md) | PCI-DSS v4.0 compliance mapping |
 | [Roadmap](docs/ROADMAP.md) | 12-month strategic plan (87→95) |
+| [User Stories](docs/USER_STORIES.md) | Personas, epics, stories and acceptance criteria |
+| [Operations](docs/OPERATIONS.md) | Production checklist, tenancy, credentials, shared state, availability, backups, SLA |
+| [Modules](docs/MODULES.md) | Status of every module: core, platform, integration, experimental, not wired |
+| [Session SDK](docs/SESSION_SDK.md) | Session signals, web SDK, Android and iOS reference, customer warnings |
+| [Integrations](docs/INTEGRATIONS.md) | Core banking contract, SMS and email, NIBSS, consortium, JetStream |
+| [Compliance](docs/COMPLIANCE.md) | CBN instant-payment controls, NDPA, MLPPA, PCI DSS and ISO 27001 mapping |
+| [Performance](docs/PERFORMANCE.md) | Measured throughput and latency, scaling plan, how to reproduce |
+| [Competitive Analysis](docs/COMPETITIVE_ANALYSIS.md) | SentinelNG vs Featurespace, Feedzai, Actimize, BioCatch, Sardine, Unit21/Flagright, SEON |
 | [Changelog](docs/CHANGELOG.md) | Version history |
 
 ---

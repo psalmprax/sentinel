@@ -11,53 +11,70 @@ import (
 
 var nc *nats.Conn
 
+// InitBroker connects to NATS and keeps reconnecting in the background.
+// Scoring never depends on the broker: events are dropped while it is down.
 func InitBroker() {
 	natsURL := os.Getenv("NATS_URL")
 	if natsURL == "" {
 		natsURL = nats.DefaultURL
 	}
 
-	var err error
-	nc, err = nats.Connect(natsURL)
+	conn, err := nats.Connect(natsURL,
+		nats.Name("sentinel-ng-go"),
+		nats.Timeout(2*time.Second),
+		nats.RetryOnFailedConnect(true),
+		nats.MaxReconnects(-1),
+		nats.ReconnectWait(2*time.Second),
+		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
+			if err != nil {
+				log.Printf("NATS disconnected: %v", err)
+			}
+		}),
+		nats.ReconnectHandler(func(c *nats.Conn) {
+			log.Printf("NATS reconnected to %s", c.ConnectedUrl())
+		}),
+	)
 	if err != nil {
-		log.Printf("Warning: Failed to connect to NATS at %s: %v", natsURL, err)
+		log.Printf("Warning: NATS client could not be created for %s: %v", natsURL, err)
 		return
 	}
-	log.Printf("Connected to NATS at %s", natsURL)
+	nc = conn
+	log.Printf("NATS client started for %s (connected=%v)", natsURL, nc.IsConnected())
 }
 
+// BrokerConnected reports whether events can currently be published.
+func BrokerConnected() bool {
+	return nc != nil && nc.IsConnected()
+}
+
+// PublishEvent wraps payload in the same envelope the Python core uses.
 func PublishEvent(subject string, payload interface{}) {
-	if nc == nil || !nc.IsConnected() {
-		log.Println("Cannot publish event: NATS is not connected")
+	if !BrokerConnected() {
+		log.Printf("NATS not connected; dropped event on %s", subject)
 		return
 	}
 
-	// Enrich data with production metadata matching Python
-	enrichedData := map[string]interface{}{
+	data, err := json.Marshal(map[string]interface{}{
 		"payload": payload,
 		"metadata": map[string]interface{}{
 			"timestamp":   time.Now().Unix(),
 			"source":      "sentinel-ng-go",
 			"environment": os.Getenv("ENV"),
+			"subject":     subject,
 		},
-	}
-
-	data, err := json.Marshal(enrichedData)
+	})
 	if err != nil {
-		log.Printf("Failed to marshal event data: %v", err)
+		log.Printf("Failed to marshal event for %s: %v", subject, err)
 		return
 	}
-
-	err = nc.Publish(subject, data)
-	if err != nil {
+	if err := nc.Publish(subject, data); err != nil {
 		log.Printf("Failed to publish event to %s: %v", subject, err)
-	} else {
-		log.Printf("Published event to %s", subject)
 	}
 }
 
+// CloseBroker flushes pending messages and closes the connection.
 func CloseBroker() {
 	if nc != nil {
-		nc.Close()
+		_ = nc.Drain()
 	}
 }

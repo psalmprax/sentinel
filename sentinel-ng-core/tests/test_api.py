@@ -67,7 +67,7 @@ def test_get_staff_risk():
     assert data["branch_id"] == "B099"
     assert data["risk_score"] > 80
     assert "OFF_HOURS_SYSTEM_ACCESS" in data["alerts"]
-    assert "RESTRICED_BRANCH_ACCESS_ATTEMPT" in data["alerts"]
+    assert "RESTRICTED_BRANCH_ACCESS_ATTEMPT" in data["alerts"]
 
 def test_ato_session_validation():
     """Verify ATO session detection (token/device fraud)."""

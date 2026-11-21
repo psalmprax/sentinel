@@ -1,43 +1,86 @@
-from fastapi import APIRouter, Depends
-from typing import Optional, List
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+
 from app.api_key_manager import api_key_manager
+from app.audit import AuditAction, audit_logger
 from app.security import verify_api_key
 
-router = APIRouter(prefix="/v1/admin/api-keys", tags=["API Keys"])
+router = APIRouter(
+    prefix="/v1/admin/api-keys",
+    tags=["API Keys"],
+    dependencies=[Depends(verify_api_key)],
+)
+
+ALLOWED_SCOPES = {"read", "write", "score", "admin"}
 
 
-def get_api_key(api_key: str = Depends(verify_api_key)):
-    return api_key
+def _caller_tenant(request: Request) -> Optional[str]:
+    principal = getattr(request.state, "principal", None) or {}
+    return principal.get("tenant_id")
 
 
-@router.post("/", dependencies=[Depends(get_api_key)])
+def _own_key_or_404(request: Request, key_id: str) -> None:
+    """Tenant administrators can only manage their own tenant's keys."""
+    tenant = _caller_tenant(request)
+    if tenant and not any(k["key_id"] == key_id for k in api_key_manager.list_keys(tenant_id=tenant)):
+        raise HTTPException(404, f"API key '{key_id}' not found")
+
+
+@router.post("/", status_code=201)
 async def create_api_key(
-    name: str,
+    request: Request,
+    name: str = Query(..., min_length=2, max_length=100),
     tenant_id: Optional[str] = None,
-    scopes: Optional[List[str]] = None,
-    rate_limit: int = 100,
-    expires_days: Optional[int] = None
+    scopes: Optional[List[str]] = Query(None),
+    rate_limit: int = Query(100, ge=1, le=100_000),
+    expires_days: Optional[int] = Query(None, ge=1, le=3650),
 ):
-    return api_key_manager.create_key(
+    # Accept both ?scopes=read&scopes=write and ?scopes=read,write
+    flat = [s.strip().lower() for raw in (scopes or ["read"]) for s in raw.split(",") if s.strip()]
+    invalid = sorted(set(flat) - ALLOWED_SCOPES)
+    if invalid:
+        raise HTTPException(422, f"Unknown scopes {invalid}. Allowed: {sorted(ALLOWED_SCOPES)}")
+    caller_tenant = _caller_tenant(request)
+    if caller_tenant:
+        if tenant_id and tenant_id != caller_tenant:
+            raise HTTPException(403, "Tenant administrators can only create keys for their own tenant")
+        tenant_id = caller_tenant
+    created = api_key_manager.create_key(
         name=name,
         tenant_id=tenant_id,
-        scopes=scopes,
+        scopes=flat,
         rate_limit=rate_limit,
-        expires_days=expires_days
+        expires_days=expires_days,
     )
+    _audit(request, AuditAction.API_KEY_CREATE, created["key_id"], {"name": name, "scopes": flat})
+    return created
 
 
-@router.get("/", dependencies=[Depends(get_api_key)])
-async def list_api_keys(tenant_id: Optional[str] = None):
-    return api_key_manager.list_keys(tenant_id=tenant_id)
+@router.get("/")
+async def list_api_keys(request: Request, tenant_id: Optional[str] = None):
+    return api_key_manager.list_keys(tenant_id=_caller_tenant(request) or tenant_id)
 
 
-@router.delete("/{key_id}", dependencies=[Depends(get_api_key)])
-async def revoke_api_key(key_id: str):
-    success = api_key_manager.revoke_key(key_id)
-    return {"success": success}
+@router.delete("/{key_id}")
+async def revoke_api_key(key_id: str, request: Request):
+    _own_key_or_404(request, key_id)
+    if not api_key_manager.revoke_key(key_id):
+        raise HTTPException(404, f"API key '{key_id}' not found")
+    _audit(request, AuditAction.API_KEY_REVOKE, key_id)
+    return {"success": True}
 
 
-@router.post("/{key_id}/rotate", dependencies=[Depends(get_api_key)])
-async def rotate_api_key(key_id: str):
-    return api_key_manager.rotate_key(key_id)
+@router.post("/{key_id}/rotate")
+async def rotate_api_key(key_id: str, request: Request):
+    _own_key_or_404(request, key_id)
+    rotated = api_key_manager.rotate_key(key_id)
+    if rotated is None:
+        raise HTTPException(404, f"Active API key '{key_id}' not found")
+    _audit(request, AuditAction.API_KEY_ROTATE, key_id, {"replaced_by": rotated["key_id"]})
+    return rotated
+
+
+def _audit(request: Request, action: AuditAction, key_id: str, details: Optional[dict] = None) -> None:
+    audit_logger.log(action, actor_ip=request.client.host if request.client else None,
+                     resource_type="api_key", resource_id=key_id, details=details)

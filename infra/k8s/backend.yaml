@@ -14,6 +14,13 @@ spec:
       labels:
         app: sentinel-backend
     spec:
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app: sentinel-backend
       containers:
       - name: sentinel-backend
         image: sentinel-backend:latest # Placeholder for registry image
@@ -48,7 +55,7 @@ spec:
           periodSeconds: 20
         readinessProbe:
           httpGet:
-            path: /ready
+            path: /v1/ready   # the core exposes readiness under /v1
             port: 8000
           initialDelaySeconds: 5
           periodSeconds: 10

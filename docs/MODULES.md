@@ -1,0 +1,70 @@
+# Module inventory
+
+`sentinel-ng-core/app` has grown to about 100 modules, and not all of them are equally real. This page records the status of each one, so nobody mistakes a demonstration for a control.
+
+**Status key**
+
+| Status | Meaning |
+|---|---|
+| **Core** | In the live decision or case path. Reviewed and covered by the 2.3–2.5 test suites. |
+| **Platform** | Infrastructure every request relies on. Reviewed and tested. |
+| **Integration** | Talks to an outside system. Live when configured, simulated otherwise; the **System** page shows which. |
+| **Experimental** | Uses fixed, random or synthetic inputs. Switched off unless `SENTINEL_EXPERIMENTAL=true`: its endpoints return 404 and it adds nothing to scores. |
+| **Not wired** | Not imported by any live path. Kept for reference; candidates for removal. |
+
+## Core
+
+| Module | Role |
+|---|---|
+| `decisioning.py` | The decision pipeline: hard stops, base rules, velocity, profile, fan-in, pass-through, consortium, screening, session signals, ML, policy, shadow |
+| `scorers.py` | Base rules: amount bands, narration markers, configured mule accounts and locations, USSD (with experimental contributors gated) |
+| `rules_engine.py` | Runtime rules, validation, caching, shadow overrides |
+| `lists.py`, `lists_routes.py` | Block, watch and allow lists (tenant-aware) |
+| `session_intel.py` | Session signals, attestation verdicts, customer warnings |
+| `payment_controls.py` | CBN instant-payment controls: device binding, cool-down, opt-out, limits |
+| `consortium.py` | Shared fraud indicators between banks |
+| `model_registry.py`, `model_routes.py` | Models trained on outcomes; evaluation, promotion, rollback |
+| `insights.py` | Backtesting, shadow mode, rule performance, calibration, entity 360, model health |
+| `admin.py`, `analytics.py` | Investigation queue, SLA, assignment, overview figures |
+| `sla.py` | SLA breach escalation |
+| `case_management.py`, `case_routes.py` | Cases, notes, attachments, evidence export |
+| `claims.py` | Disputes and resolution deadlines |
+| `ussd_adapter.py` | USSD session velocity (shared via Redis) and SIM-swap markers |
+| `kyc_screening.py` | Watch-list screening (lists are simulated until a screening provider is connected) |
+| `investigator.py` | Case narratives (LLM with a deterministic fallback) |
+| `compliance.py` | Log redaction, retention, data-subject export |
+
+## Platform
+
+`main.py`, `database.py`, `migrations.py` (plus Alembic), `security.py`, `tenancy.py`, `ip_allowlist.py`, `tenant_service.py`, `multi_tenant.py`, `shared_state.py`, `audit.py`, `audit_routes.py`, `api_key_manager.py`, `api_key_routes.py`, `tenant_api.py`, `broker.py`, `worker.py`, `websockets.py`, `metrics.py`, `metrics_routes.py`, `telemetry.py`, `experimental.py`, `bootstrap.py`, `models.py`.
+
+## Integration
+
+| Module | Live when |
+|---|---|
+| `integrations.py` | Core banking (`CORE_BANKING_URL`), SMS (`SMS_PROVIDER`), SMTP, Play Integrity |
+| `notifications.py`, `core_banking_adapter.py` | Thin wrappers over `integrations.py` |
+| `nibss_adapter.py` | NIBSS keys are set (requires NIBSS onboarding) |
+| `cbn_reporter.py`, `sar_generator.py`, `regulatory_reporter.py` | Produce report files; filing is done by the bank |
+
+## Experimental (off by default)
+
+| Module | Why it is experimental |
+|---|---|
+| `voice_biometrics.py`, `deepfake_video_detector.py`, `liveness_service.py`, `identity_scorer.py`, `biometric_adapter.py` | Score from fixed or hashed placeholder values; no biometric vendor connected |
+| `crypto_monitor.py`, `cross_border_adapter.py` | Hard-coded asset and jurisdiction inputs |
+| `merchant_risk_scorer.py` | Assumed every terminal was one day old |
+| `chaos_mesh_defender.py` | Can silently adjust scores under simulated stress |
+| `ato_scorer.py`, insider and mesh endpoints in `main.py` | Demonstration scoring |
+| `graph_network.py`, `graph_agent_tool.py` | In-memory graph rebuilt per process; superseded by the database-backed entity graph in `insights.py` |
+| `ml_pipeline.py`, `ml_scorer.py`, `ensemble_scorer.py`, `lstm_model.py`, `realtime_trainer.py`, `paysim_loader.py`, `h2o_adapter.py`, `feature_store.py` | Synthetic-data training. The bundled model remains only as a fallback when no outcome-trained model is promoted, and is labelled "synthetic" in the console. |
+| `ab_testing.py` | In-memory A/B harness; shadow mode replaces it for rules |
+| `council_of_investigators.py`, `red_team_agent.py`, `mpc_federation.py`, `mcp_server.py`, `agent_guard.py` | Agent and MPC demonstrations |
+| `federation_service.py` | Simulated peer mesh; the consortium (`consortium.py`) is the real exchange |
+| `mobile_sdk.py` | In-memory sessions; the session SDK (`session_intel.py`) replaces it |
+
+## Not wired
+
+`alert_routing.py`, `backup_restore.py` (SQLite only; use `infra/backup/`), `device_fingerprint_v2.py`, `geo_intelligence.py`, `graphql_schema.py`, `kafka_adapter.py`, `merchant_analytics.py`, `oauth2.py` (SSO lives in `security.py`), `threeds_adapter.py`, `tenant_rate_limiter.py` (limits now live in `shared_state.py`), `webhooks.py`.
+
+`api_gateway.py`, `audit_export.py` and `chargeback.py` are imported by a few admin endpoints but have not been reviewed; none is reachable from scoring.

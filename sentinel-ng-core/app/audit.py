@@ -4,8 +4,14 @@ import hashlib
 import re
 from datetime import datetime
 from typing import Optional, List, Dict, Any
-from sqlmodel import SQLModel, Field
+import logging
+import threading
+from sqlmodel import SQLModel, Field, Session, select
 from enum import Enum
+
+from .database import engine
+
+_log = logging.getLogger("sentinel.audit")
 
 
 class AuditAction(str, Enum):
@@ -23,6 +29,14 @@ class AuditAction(str, Enum):
     TENANT_CREATE = "tenant_create"
     ALERT_ACKNOWLEDGE = "alert_acknowledge"
     FREEZE_ACCOUNT = "freeze_account"
+    UNFREEZE_ACCOUNT = "unfreeze_account"
+    API_KEY_ROTATE = "api_key_rotate"
+    CASE_RESOLVE = "case_resolve"
+    CONFIG_CHANGE = "config_change"
+    MODEL_TRAIN = "model_train"
+    MODEL_PROMOTE = "model_promote"
+    DATA_SUBJECT_EXPORT = "data_subject_export"
+    DATA_RETENTION_PURGE = "data_retention_purge"
 
 
 class AuditLog(SQLModel, table=True):
@@ -39,6 +53,21 @@ class AuditLog(SQLModel, table=True):
     details: Optional[str] = None
     outcome: str = "success"
     request_id: Optional[str] = None
+    # Tamper evidence: each entry commits to the previous entry's hash
+    prev_hash: Optional[str] = None
+    entry_hash: Optional[str] = None
+
+
+GENESIS_HASH = "0" * 64
+_HASHED_FIELDS = ("timestamp", "action", "actor_id", "actor_ip", "tenant_id", "resource_type",
+                  "resource_id", "details", "outcome", "request_id")
+
+
+def compute_entry_hash(entry: "AuditLog", prev_hash: str) -> str:
+    payload = {f: getattr(entry, f) for f in _HASHED_FIELDS}
+    payload["prev_hash"] = prev_hash
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 class DataMasker:
@@ -133,11 +162,11 @@ class DataMasker:
             return "***INVALID_JSON***"
 
 
+_chain_lock = threading.Lock()
+
+
 class AuditLogger:
     """Centralized audit logging for compliance."""
-    
-    def __init__(self):
-        self.db_url = os.getenv("DATABASE_URL", "sqlite:///sentinel.db")
     
     def log(
         self,
@@ -152,9 +181,10 @@ class AuditLogger:
         request_id: Optional[str] = None
     ):
         try:
-            from sqlmodel import create_engine, Session
-            engine = create_engine(self.db_url, echo=False)
-            
+            if tenant_id is None:
+                from .tenancy import current_tenant
+
+                tenant_id = current_tenant()
             masked_details = None
             if details:
                 masked_details = json.dumps(DataMasker.mask_dict(details))
@@ -171,12 +201,37 @@ class AuditLogger:
                 request_id=request_id
             )
             
-            with Session(engine) as session:
+            # Serialise writers in-process so the chain stays linear.
+            with _chain_lock, Session(engine) as session:
+                last = session.exec(
+                    select(AuditLog.entry_hash).where(AuditLog.entry_hash.is_not(None)).order_by(AuditLog.id.desc()).limit(1)
+                ).first()
+                audit_entry.prev_hash = last or GENESIS_HASH
+                audit_entry.entry_hash = compute_entry_hash(audit_entry, audit_entry.prev_hash)
                 session.add(audit_entry)
                 session.commit()
-                
+
         except Exception as e:
-            print(f"Audit logging failed: {e}")
+            _log.error("Audit logging failed: %s", e)
+
+    def verify_chain(self, limit: int = 100_000) -> Dict[str, Any]:
+        """Recompute every hash and check each entry links to its predecessor."""
+        checked = 0
+        expected_prev = GENESIS_HASH
+        with Session(engine) as session:
+            entries = session.exec(
+                select(AuditLog).where(AuditLog.entry_hash.is_not(None)).order_by(AuditLog.id).limit(limit)
+            ).all()
+            for entry in entries:
+                checked += 1
+                if entry.prev_hash != expected_prev:
+                    return {"valid": False, "checked": checked, "broken_at_id": entry.id,
+                            "reason": "Entry does not link to the previous entry (deleted or reordered)"}
+                if compute_entry_hash(entry, entry.prev_hash) != entry.entry_hash:
+                    return {"valid": False, "checked": checked, "broken_at_id": entry.id,
+                            "reason": "Entry content does not match its hash (edited)"}
+                expected_prev = entry.entry_hash
+        return {"valid": True, "checked": checked, "head_hash": expected_prev}
     
     def get_logs(
         self,
@@ -186,9 +241,6 @@ class AuditLogger:
         limit: int = 100
     ) -> List[AuditLog]:
         try:
-            from sqlmodel import create_engine, Session, select
-            engine = create_engine(self.db_url, echo=False)
-            
             with Session(engine) as session:
                 query = select(AuditLog)
                 
@@ -199,11 +251,11 @@ class AuditLogger:
                 if action:
                     query = query.where(AuditLog.action == action.value)
                     
-                query = query.order_by(AuditLog.timestamp.desc()).limit(limit)
-                return session.exec(query).all()
-                
+                query = query.order_by(AuditLog.id.desc()).limit(limit)
+                return list(session.exec(query).all())
+
         except Exception as e:
-            print(f"Audit retrieval failed: {e}")
+            _log.error("Audit retrieval failed: %s", e)
             return []
 
 
