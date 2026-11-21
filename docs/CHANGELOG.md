@@ -27,6 +27,23 @@ Merges the `stage` branch (production hardening, jurisdiction packs, mTLS, the g
 - Channel signals on `/v1/score` (`crypto_asset`, `vasp_*`, `mcc`, `terminal_tenure_days`, `video_*`) replace the hard-coded placeholders.
 - Kubernetes: gateway with configurable upstreams, network policy, Redis, Helm chart, Grafana dashboard; GitHub Actions CI. Alembic revision `0004_v26`.
 
+### Fixed after the merge (audit of the combined code)
+- **Impossible travel never fired**: the device's last position was overwritten with the current one before the comparison. Geography now compares against prior history and the transaction's own time, and every listed Nigerian city counts as domestic.
+- **Scoring no longer writes history.** Base rules recorded geography and terminal activity on every call, including backtests, shadow rules, explanations and bulk jobs. Analysis is read-only; the live path records once, after the decision is stored.
+- **Payment holds now work.** They were never created. A `MANUAL_REVIEW` decision returns a `hold` (also on replay); analysts release or decline it in the console's **Held payments** page or `POST /v1/holds/{id}/decision`; one decision wins, it is audited, and the outcome (or the expiry) is published on `sentinel.hold.decided`.
+- **Bulk scoring gives live decisions** (lists, velocity, consortium, screening, ML, policy and the rules in force, not base rules with defaults), stores results with the job so any worker serves them, and fails jobs a restart interrupted.
+- **Entity clusters**: a payment's device and IP are linked to the session owner only; linking the payee made every merchant look like shared infrastructure.
+- **Explanations** read the stored decision; a recheck under today's rules is labelled as such.
+- **Shadow replay** evaluates outcome-trained candidates on their own features (it used the synthetic ensemble and failed with a 500).
+- **Behavioural baselines** need five sessions, not five keystrokes.
+- **Trace-driven freezes** apply Post-No-Debit in the core and are audited.
+- **Tenant isolation** for holds, entity links, behaviour profiles, graph edges, bulk jobs, voice enrolments, geography and replay runs.
+- **Models**: outcome-trained models are stored in the database (a file on one pod was invisible to the others) and replicas pick up promotions within `CHAMPION_RECHECK_SECONDS`; legacy model files are unpickled only when their SHA-256 matches an approved governance record (refused in production).
+- **Outboxes** claim rows with `SKIP LOCKED`, so replicas never publish an event twice.
+- **Kubernetes**: writable `/tmp` and model volumes under the read-only root filesystem (start-up crashed), a ReadWriteMany claim for case evidence, and the watch list production requires.
+- **Dependencies**: 2 critical and 34 high CVEs patched (anyio, certifi, mcp, starlette, strawberry, urllib3; pgx, x/crypto, x/text, compress, otel; jackson-databind in the Java SDK); Go 1.26; Dependabot, `go mod tidy`/`verify`, race tests and `govulncheck` in CI.
+- The Go edge did not compile against the real Fiber library (`HeaderXRealIP`); CI now builds and tests it.
+
 ### Changed behaviour
 - PEP / sanctions screening runs once, in the base rules (it ran twice when both pipelines were active).
 - The fixed regional risk table (e.g. +5 for Lagos) only scores with experimental modules on; impossible travel and device territory always count.

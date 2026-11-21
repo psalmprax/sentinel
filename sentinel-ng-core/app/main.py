@@ -87,6 +87,7 @@ from .bulk_scoring import BulkJob as _BulkJob  # noqa: E402,F401
 from .platform_routes import router as platform_router, admin_router as platform_admin_router  # noqa: E402
 from .jurisdiction_routes import router as jurisdiction_router  # noqa: E402
 from .jurisdictions import get_jurisdiction  # noqa: E402
+from .experimental import experimental_enabled  # noqa: E402
 from . import tenancy  # noqa: E402
 
 tenancy.install()
@@ -199,10 +200,11 @@ async def lifespan(app: FastAPI):
         logger.warning("Bulk job recovery skipped: %s", exc)
 
     # Rebuild the in-memory transaction graph from persisted edges so network analysis survives restarts.
-    try:
-        _graph_store.restore_into(_get_fraud_graph())
-    except Exception as exc:
-        logger.warning("Graph restore skipped: %s", exc)
+    if experimental_enabled():
+        try:
+            _graph_store.restore_into(_get_fraud_graph())
+        except Exception as exc:
+            logger.warning("Graph restore skipped: %s", exc)
 
     background = [
         asyncio.create_task(broker.start_background_connector()),
@@ -767,8 +769,10 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         edge = dict(sender=sender_id, receiver=receiver_id, amount=float(txn_amount),
                     timestamp=txn_data.get("timestamp") or "", transaction_id=txn_id,
                     channel=txn_data.get("channel") or "")
-        _graph_store.persist_edge(**edge)
-        _get_fraud_graph().add_transaction(**edge)
+        _graph_store.persist_edge(**edge)  # the funds tracer reads persisted edges
+        if experimental_enabled():
+            # The in-memory pattern graph is experimental and unbounded; production never feeds it.
+            _get_fraud_graph().add_transaction(**edge)
     except Exception as exc:
         logger.warning("Enrichment hooks skipped for %s: %s", txn_id, exc)
 

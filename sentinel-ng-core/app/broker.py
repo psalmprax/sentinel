@@ -28,6 +28,7 @@ class SentinelBroker:
         # consumes them with acknowledgements, so a worker restart or crash loses nothing.
         self.jetstream_enabled = os.getenv("NATS_JETSTREAM", "false").lower() == "true"
         self.stream_name = os.getenv("NATS_STREAM", "SENTINEL")
+        self._flush_lock = None  # created lazily inside the running event loop
         self.stats = {"published": 0, "published_durable": 0, "dropped": 0, "redelivered": 0,
                       "spooled": 0, "outbox_delivered": 0}
         self._last_attempt = 0.0
@@ -213,6 +214,14 @@ class SentinelBroker:
         """Publish waiting events in order; stop at the first failure so ordering is kept."""
         if not self.is_connected():
             return 0
+        if self._flush_lock is None:
+            self._flush_lock = asyncio.Lock()
+        if self._flush_lock.locked():
+            return 0  # already draining in this process
+        async with self._flush_lock:
+            return await self._flush(limit)
+
+    async def _flush(self, limit: int) -> int:
         from datetime import datetime, timezone
 
         from sqlmodel import Session, select
@@ -222,8 +231,12 @@ class SentinelBroker:
 
         sent = 0
         with Session(engine) as session:
-            rows = session.exec(select(EventOutbox).where(EventOutbox.published_at.is_(None))
-                                .order_by(EventOutbox.id).limit(limit)).all()
+            query = (select(EventOutbox).where(EventOutbox.published_at.is_(None))
+                     .order_by(EventOutbox.id).limit(limit))
+            if session.get_bind().dialect.name == "postgresql":
+                # Workers on other replicas skip rows this one is publishing: no event goes out twice.
+                query = query.with_for_update(skip_locked=True)
+            rows = session.exec(query).all()
             for row in rows:
                 row.attempts = (row.attempts or 0) + 1
                 if not await self._send(row.subject, json.loads(row.payload), spool_on_failure=False):

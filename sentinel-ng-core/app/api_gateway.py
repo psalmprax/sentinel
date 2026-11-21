@@ -354,7 +354,7 @@ class APIGateway:
         self.request_count += 1
 
         # Generate correlation ID
-        correlation_id = hashlib.md5(f"{time.time()}:{self.request_count}".encode()).hexdigest()[:12]
+        correlation_id = hashlib.md5(f"{time.time()}:{self.request_count}".encode(), usedforsecurity=False).hexdigest()[:12]
 
         # 1. Authenticate
         auth = self.authenticate_request(api_key, jwt_token)

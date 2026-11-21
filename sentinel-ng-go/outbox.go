@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // EdgeOutbox holds alert events written in the same database transaction as the
@@ -34,30 +36,50 @@ func enqueueEvent(tx *gorm.DB, subject string, payload interface{}) error {
 	return tx.Create(&EdgeOutbox{Subject: subject, Payload: string(data)}).Error
 }
 
+var flushMu sync.Mutex
+
 // FlushOutbox publishes up to limit pending events in insertion order and
 // returns how many were published. It stops at the first failure so ordering is kept.
+//
+// Rows are claimed with SELECT ... FOR UPDATE SKIP LOCKED on PostgreSQL, so several edge
+// replicas (and the request path and the background flusher in one process) never publish
+// the same event twice.
 func FlushOutbox(ctx context.Context, db *gorm.DB, limit int) int {
 	if db == nil || !BrokerConnected() {
 		return 0
 	}
-	var pending []EdgeOutbox
-	if err := db.WithContext(ctx).Where("published_at IS NULL").Order("id").Limit(limit).Find(&pending).Error; err != nil {
-		return 0
+	if !flushMu.TryLock() {
+		return 0 // another flush in this process is already draining the outbox
 	}
+	defer flushMu.Unlock()
+
 	sent := 0
-	for _, row := range pending {
-		var payload interface{}
-		if err := json.Unmarshal([]byte(row.Payload), &payload); err != nil {
-			payload = row.Payload
+	_ = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Where("published_at IS NULL").Order("id").Limit(limit)
+		if tx.Dialector.Name() == "postgres" {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 		}
-		if err := PublishEvent(row.Subject, payload); err != nil {
-			db.Model(&row).Updates(map[string]interface{}{"attempts": row.Attempts + 1, "last_error": truncate(err.Error(), 500)})
-			break
+		var pending []EdgeOutbox
+		if err := q.Find(&pending).Error; err != nil {
+			return err
 		}
-		now := time.Now().UTC()
-		db.Model(&row).Updates(map[string]interface{}{"published_at": &now, "attempts": row.Attempts + 1, "last_error": ""})
-		sent++
-	}
+		for _, row := range pending {
+			var payload interface{}
+			if err := json.Unmarshal([]byte(row.Payload), &payload); err != nil {
+				payload = row.Payload
+			}
+			if err := PublishEvent(row.Subject, payload); err != nil {
+				tx.Model(&EdgeOutbox{}).Where("id = ?", row.ID).
+					Updates(map[string]interface{}{"attempts": row.Attempts + 1, "last_error": truncate(err.Error(), 500)})
+				break
+			}
+			now := time.Now().UTC()
+			tx.Model(&EdgeOutbox{}).Where("id = ?", row.ID).
+				Updates(map[string]interface{}{"published_at": &now, "attempts": row.Attempts + 1, "last_error": ""})
+			sent++
+		}
+		return nil
+	})
 	return sent
 }
 

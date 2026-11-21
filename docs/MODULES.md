@@ -35,12 +35,12 @@
 | `compliance.py` | Log redaction, retention, data-subject export |
 | `geo_intelligence.py`, `merchant_analytics.py` | Observed geography (impossible travel, device territory) and terminal history in the base rules; the fixed regional risk table only scores when experimental modules are on |
 | `entity_resolution.py`, `graph_store.py`, `funds_tracer.py` | Identifier clusters, the persisted transaction graph (restored at start-up) and follow-the-money tracing |
-| `payment_hold.py` | Settlement holds with a review deadline and an expiry sweeper |
+| `payment_hold.py` | Holds for payments decided `MANUAL_REVIEW`: one-winner decisions, expiry sweeper, `sentinel.hold.decided` events |
 | `explainer.py` | Line-by-line score explanations from the base rules' trace |
 | `behavioral_biometrics.py` | Per-account typing and navigation baselines |
-| `drift_monitor.py`, `shadow_replay.py` | Feature drift (PSI) and replay of stored history against a candidate model |
+| `drift_monitor.py`, `shadow_replay.py` | Feature drift (PSI, per process) and replay of stored decisions against an outcome-trained candidate |
 | `model_governance.py` | Lineage (SHA-256) and approval workflow for model files on disk; outcome-trained models stay in `model_registry.py` |
-| `bulk_scoring.py` | Asynchronous batch scoring jobs |
+| `bulk_scoring.py` | Asynchronous batch scoring with the live pipeline (read-only); results stored with the job |
 
 ## Platform
 
@@ -65,7 +65,7 @@
 | `merchant_risk_scorer.py` | Assumed every terminal was one day old |
 | `chaos_mesh_defender.py` | Can silently adjust scores under simulated stress |
 | `ato_scorer.py`, insider and mesh endpoints in `main.py` | Demonstration scoring |
-| `graph_network.py`, `graph_agent_tool.py` | In-memory graph rebuilt per process; superseded by the database-backed entity graph in `insights.py` |
+| `graph_network.py`, `graph_agent_tool.py` | In-memory, unbounded graph per process (fed only when experimental modules are on); the funds tracer uses persisted edges (`graph_store.py`) and `insights.py` the database-backed entity graph |
 | `ml_pipeline.py`, `ml_scorer.py`, `ensemble_scorer.py`, `lstm_model.py`, `realtime_trainer.py`, `paysim_loader.py`, `h2o_adapter.py`, `feature_store.py` | Synthetic-data training. The bundled model remains only as a fallback when no outcome-trained model is promoted, and is labelled "synthetic" in the console. |
 | `ab_testing.py` | In-memory A/B harness; shadow mode replaces it for rules |
 | `council_of_investigators.py`, `red_team_agent.py`, `mpc_federation.py`, `mcp_server.py`, `agent_guard.py` | Agent and MPC demonstrations |

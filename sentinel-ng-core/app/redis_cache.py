@@ -344,7 +344,7 @@ class RedisCache:
     @staticmethod
     def hash_key(data: str) -> str:
         """Hash long data into a fixed-length cache key."""
-        return hashlib.md5(data.encode()).hexdigest()
+        return hashlib.md5(data.encode(), usedforsecurity=False).hexdigest()  # cache key, not security
 
 
 # ── Singleton ──

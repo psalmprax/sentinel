@@ -5,7 +5,7 @@ Multi-bank scoring and case management with tenant isolation.
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from sqlmodel import Session, select
 
 from .audit import AuditAction, audit_logger
@@ -151,8 +151,9 @@ async def list_banks(
 # TENANT-AWARE TRANSACTION SCORING
 # ============================================================================
 
-@router.post("/score")
+@router.post("/score", deprecated=True)
 async def score_transaction_tenant(
+    response: Response,
     transaction_id: str,
     sender_id: str,
     receiver_id: str,
@@ -165,9 +166,13 @@ async def score_transaction_tenant(
     tenant: TenantContext = Depends(get_current_bank)
 ):
     """
-    Score a transaction with tenant isolation.
-    Each bank's transactions are isolated by bank_id.
+    Legacy per-bank scoring (base rules only). Deprecated: it does not run the decision
+    pipeline (lists, velocity, consortium, screening, session signals, ML, policy) and
+    cannot hold payments. Use POST /v1/score with a tenant-scoped key, which applies the
+    same isolation to every query.
     """
+    response.headers["Deprecation"] = "true"
+    response.headers["Link"] = '</v1/score>; rel="successor-version"'
     # Create tenant-scoped transaction
     txn = TenantTransaction(
         bank_id=tenant.bank_id,

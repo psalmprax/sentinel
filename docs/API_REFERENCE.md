@@ -112,21 +112,48 @@ X-Sentinel-Key: sk_your_key
 **Response:**
 ```json
 {
+  "id": 4182,
   "transaction_id": "TXN_123456",
-  "risk_score": 25.0,
+  "risk_score": 55.0,
   "risk_level": "MEDIUM",
-  "recommended_action": "MONITOR",
-  "flags": ["HIGH_AMOUNT"],
-  "analysis": "Elevated risk detected (25%). Triggered rules: HIGH_AMOUNT"
+  "recommended_action": "MANUAL_REVIEW",
+  "flags": "SUBSTANTIAL_AMOUNT,NEW_DEVICE",
+  "analysis": "Elevated risk detected (55%) ...",
+  "reason_codes": [
+    {"code": "NEW_DEVICE", "points": 35.0, "description": "First payment from this device", "related": []},
+    {"code": "SUBSTANTIAL_AMOUNT", "points": 20.0, "description": "Amount above the substantial threshold", "related": []}
+  ],
+  "investigation_id": 917,
+  "customer_warning": null,
+  "policy_blocks": [],
+  "hold": {
+    "hold_id": "hold_3f9c1a0b5e7d2c4a8b61",
+    "state": "PENDING_HELD",
+    "expires_at": "2026-11-21T10:45:00+00:00",
+    "expiry_action": "auto_release"
+  }
 }
 ```
 
-#### Score Transaction (Tenant-Aware)
+`recommended_action` is one of `APPROVE`, `MANUAL_REVIEW`, `MFA_REQUIRED`, `ACCOUNT_FREEZE`.
+
+**Retries are safe.** Sending the same transaction again (same ID, parties and amount), for example after a timeout, returns the original decision with the header `Idempotent-Replayed: true`. Reusing an ID for a different payment returns `409`.
+
+**Holds.** When the decision is `MANUAL_REVIEW`, `hold` is present: keep the funds until the hold is decided. The outcome is published on NATS subject `sentinel.hold.decided` (`state` is `RELEASED`, `DECLINED`, `AUTO_RELEASED_TIMEOUT` or `AUTO_DECLINED_TIMEOUT`); you can also poll `GET /v1/holds/{hold_id}`. Expiry follows `HOLD_EXPIRY_ACTION` after `HOLD_TTL_SECONDS` (default 15 minutes). Set `PAYMENT_HOLDS_ENABLED=false` to turn holds off.
+
+#### Decide a held payment
+```http
+POST /v1/holds/{hold_id}/decision
+{"action": "RELEASE" | "DECLINE", "analyst": "a.okafor", "notes": "Customer confirmed by call-back"}
+```
+Requires `write`. SSO users are always recorded as themselves; `analyst` names the person for key-authenticated case systems. Only one decision can win (`409` for the rest). Audited.
+
+#### Score Transaction (Tenant-Aware) — deprecated
 ```http
 POST /v1/tenant/score
 ```
 
-Same as above, but with automatic tenant isolation.
+Base rules only (no lists, velocity, consortium, screening, ML or holds). Use `POST /v1/score` with a tenant-scoped key instead; it isolates every query to the tenant. Responses carry `Deprecation: true`.
 
 ---
 
