@@ -61,7 +61,7 @@ func newApp(apiKey string) *fiber.App {
 	trusted := trustedProxies()
 	proxyHeader := "" // direct exposure: use the socket address
 	if len(trusted) > 0 {
-		proxyHeader = fiber.HeaderXRealIP
+		proxyHeader = "X-Real-IP" // fiber has no constant for this header
 	}
 
 	app := fiber.New(fiber.Config{

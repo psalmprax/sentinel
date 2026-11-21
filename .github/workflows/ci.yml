@@ -9,8 +9,8 @@ jobs:
   python-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -51,8 +51,8 @@ jobs:
       TEST_REDIS_URL: redis://localhost:6379/15
       NATS_SERVER_BIN: /usr/local/bin/nats-server
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -75,10 +75,11 @@ jobs:
       run:
         working-directory: sentinel-ng-go
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.24"
+          cache-dependency-path: sentinel-ng-go/go.sum
       - name: Vet
         run: go vet ./...
       - name: Tests
@@ -90,10 +91,10 @@ jobs:
       run:
         working-directory: sentinel-ng
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: sentinel-ng/package-lock.json
       - run: npm ci
@@ -102,11 +103,12 @@ jobs:
   manifests-and-images:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Validate Kubernetes manifests (structural)
         run: python3 infra/validate_manifests.py
       - name: Trivy filesystem scan (high/critical gate)
-        uses: aquasecurity/trivy-action@0.24.0
+        # Pinned by commit (v0.36.0): action tags have been re-pointed in past supply-chain incidents.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           scan-type: fs
           severity: HIGH,CRITICAL
@@ -121,8 +123,8 @@ jobs:
         image: nats:2.10-alpine
         ports: ["14222:4222"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
