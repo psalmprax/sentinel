@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlmodel import Session, select
 
@@ -169,8 +170,12 @@ async def upload_attachment(case_id: str, request: Request, file: UploadFile = F
     digest = hashlib.sha256(data).hexdigest()
     key = f"{re.sub(r'[^A-Za-z0-9_]', '_', case_id)}/{secrets.token_hex(8)}{ext}"
     path = ATTACHMENT_DIR / key
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+
+    def _store() -> None:  # off the event loop: evidence files are up to MAX_ATTACHMENT_MB
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    await run_in_threadpool(_store)
 
     actor = current_actor(request, uploaded_by) or "analyst"
     attachment = CaseAttachment(case_id=case_id, filename=filename, file_url=key, uploaded_by=actor,
@@ -268,10 +273,24 @@ async def export_case_evidence(case_id: str, request: Request):
         "payments.json": json.dumps(payments, indent=2, default=str).encode(),
         "audit_trail.json": json.dumps(audit, indent=2, default=str).encode(),
     }
-    for a in attachments:
+    def _read(a):
         path = (ATTACHMENT_DIR / (a.file_url or "")).resolve()
         if ATTACHMENT_DIR.resolve() in path.parents and path.exists():
-            files[f"attachments/{a.id}_{a.filename}"] = path.read_bytes()
+            return path.read_bytes()
+        return None
+
+    integrity = []
+    for a in attachments:
+        blob = await run_in_threadpool(_read, a)
+        if blob is None:
+            integrity.append({"attachment_id": a.id, "filename": a.filename, "status": "MISSING"})
+            continue
+        ok = not a.sha256 or hashlib.sha256(blob).hexdigest() == a.sha256
+        integrity.append({"attachment_id": a.id, "filename": a.filename, "sha256": a.sha256,
+                          "status": "VERIFIED" if ok else "ALTERED_SINCE_UPLOAD"})
+        files[f"attachments/{a.id}_{a.filename}"] = blob
+    # Evidence must be shown to be what was uploaded; an altered file is flagged, never silently included.
+    files["attachments_integrity.json"] = json.dumps(integrity, indent=2).encode()
 
     actor = current_actor(request, None)
     manifest = {
