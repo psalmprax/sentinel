@@ -138,7 +138,7 @@ def build_dataset(session: Session, days: int = 180, include_unreviewed: bool = 
     """Labelled rows ``(created_at, amount, timestamp, channel, reasons, rule_score, label)``, oldest first."""
     from .claims import FraudClaim
     from .decisioning import stored_reasons
-    from .models import InvestigationReport, RiskAssessment, Transaction
+    from .models import InvestigationReport, RiskAssessment, Transaction, amount_in_reporting
 
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     labels, sources = _outcome_labels(session)
@@ -166,7 +166,7 @@ def build_dataset(session: Session, days: int = 180, include_unreviewed: bool = 
             sources["unreviewed_legit"] += 1
         reasons = stored_reasons(assessment)
         rule_score = max(0.0, min(100.0, sum(r["points"] for r in reasons if r["code"] not in EXCLUDED_CODES)))
-        data.append({"created_at": assessment.created_at, "amount": txn.amount, "timestamp": txn.timestamp,
+        data.append({"created_at": assessment.created_at, "amount": amount_in_reporting(txn), "timestamp": txn.timestamp,
                      "channel": txn.channel, "reasons": reasons, "rule_score": rule_score, "label": label})
     return {"rows": data, "sources": sources}
 

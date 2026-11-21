@@ -21,6 +21,8 @@ bank's channel can refuse the payment with the right message.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from .fx import money
+
 from sqlalchemy import func
 from sqlmodel import Field, Session, SQLModel, select
 
@@ -28,7 +30,9 @@ INSTANT_CHANNELS = {"MOBILE", "WEB"}
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    from .clock import now
+
+    return now()
 
 
 class DeviceBinding(SQLModel, table=True):
@@ -88,10 +92,10 @@ def bind_device(session: Session, account_id: str, device_id: str, commit: bool 
 
 
 def _outflow_since(session: Session, account_id: str, since: str) -> float:
-    from .models import RiskAssessment, Transaction
+    from .models import RiskAssessment, Transaction, reporting_amount
 
     total = session.exec(
-        select(func.coalesce(func.sum(Transaction.amount), 0.0))
+        select(func.coalesce(func.sum(reporting_amount()), 0.0))
         .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
         .where(Transaction.sender_id == account_id, RiskAssessment.created_at >= since,
                Transaction.direction != "inflow")
@@ -124,10 +128,10 @@ def _edge_outflow_since(session: Session, account_id: str, since: str) -> float:
 
 
 def _inflow_since(session: Session, account_id: str, since: str) -> float:
-    from .models import RiskAssessment, Transaction
+    from .models import RiskAssessment, Transaction, reporting_amount
 
     total = session.exec(
-        select(func.coalesce(func.sum(Transaction.amount), 0.0))
+        select(func.coalesce(func.sum(reporting_amount()), 0.0))
         .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
         .where(Transaction.receiver_id == account_id, RiskAssessment.created_at >= since)
     ).one()
@@ -169,8 +173,8 @@ def evaluate(session: Session, txn, rules: Dict[str, Any], profile: Optional[Dic
         if moved + txn.amount > cap:
             verb = "receive" if direction == "inflow" else "send"
             blocks.append({"code": "NEW_ACCOUNT_LIMIT", "message":
-                           f"New accounts can {verb} at most NGN {cap:,.0f} in their first {hours} hours "
-                           f"(NGN {moved:,.0f} already, this payment NGN {txn.amount:,.0f})."})
+                           f"New accounts can {verb} at most {money(cap)} in their first {hours} hours "
+                           f"({money(moved)} already, this payment {money(txn.amount)})."})
 
     if direction == "inflow" or channel not in INSTANT_CHANNELS:
         return blocks
@@ -197,8 +201,8 @@ def evaluate(session: Session, txn, rules: Dict[str, Any], profile: Optional[Dic
             sent = sent_since(binding.bound_at)
             if sent + txn.amount > cap:
                 blocks.append({"code": "NEW_DEVICE_LIMIT", "message":
-                               f"Transfers from a newly activated device are limited to NGN {cap:,.0f} for "
-                               f"{hours} hours (NGN {sent:,.0f} already sent, this payment NGN {txn.amount:,.0f})."})
+                               f"Transfers from a newly activated device are limited to {money(cap)} for "
+                               f"{hours} hours ({money(sent)} already sent, this payment {money(txn.amount)})."})
 
     kind = pref.account_type if pref else "individual"
     limit = pref.daily_limit if pref and pref.daily_limit else float(
@@ -206,8 +210,8 @@ def evaluate(session: Session, txn, rules: Dict[str, Any], profile: Optional[Dic
     sent_today = sent_since((_now() - timedelta(hours=24)).isoformat())
     if sent_today + txn.amount > limit:
         blocks.append({"code": "INSTANT_LIMIT_EXCEEDED", "message":
-                       f"Instant transfers are limited to NGN {limit:,.0f} per 24 hours for this customer "
-                       f"(NGN {sent_today:,.0f} already sent). Higher limits need enhanced due diligence."})
+                       f"Instant transfers are limited to {money(limit)} per 24 hours for this customer "
+                       f"({money(sent_today)} already sent). Higher limits need enhanced due diligence."})
     return blocks
 
 

@@ -63,6 +63,18 @@ ADDITIVE_COLUMNS = [
     ("transaction", "video_audio_sync_diff_ms", "FLOAT"),
     ("voiceenrollment", "tenant_id", "VARCHAR(64)"),
     ("oauth_access_token", "refresh_expires_at", "VARCHAR(40)"),
+    # 2.7: reporting-currency amounts, party names for sanctions screening, scam signals
+    ("transaction", "base_amount", "FLOAT"),
+    ("transaction", "base_currency", "VARCHAR(5)"),
+    ("transaction", "fx_rate", "FLOAT"),
+    ("transaction", "sender_name", "VARCHAR(200)"),
+    ("transaction", "receiver_name", "VARCHAR(200)"),
+    ("transaction", "sender_country", "VARCHAR(2)"),
+    ("transaction", "receiver_country", "VARCHAR(2)"),
+    ("transaction", "payee_name_verdict", "VARCHAR(16)"),
+    ("transaction", "sender_balance", "FLOAT"),
+    ("transaction", "initiation", "VARCHAR(20)"),
+    ("transaction", "sender_phone", "VARCHAR(20)"),
     # Tenant scoping for the platform tables merged from stage
     ("entity_link", "tenant_id", "VARCHAR(64)"),
     ("behavior_profile", "tenant_id", "VARCHAR(64)"),

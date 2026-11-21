@@ -4,6 +4,41 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.7.0] - 2026-11-22
+
+Global platform and scam typologies.
+
+### Fixed
+- **Payments in foreign currencies were compared with naira thresholds**: a USD 50,000 transfer counted as "₦50,000", far below the high-value threshold. Amounts are now converted to the reporting currency before scoring and stored as `base_amount`; profiles, velocity, fan-in, backtests, training and drift all use it. A currency with no published rate goes to review (`FX_RATE_UNAVAILABLE`).
+- **Sanctions screening only matched account IDs**, which never appear on a sanctions list. Payer and payee names are now screened (see below).
+- The scam-wording check only knew two English words ("urgent", "immediately").
+
+### Global
+- **Country packs** for the EU (SEPA, Verification of Payee with IBAN check digits, goAML), the UK (Confirmation of Payee, UK SAR worksheet), the US (FinCEN SAR worksheet with FinCEN categories) and `intl` (any market, configured by environment), alongside Nigeria. Each carries its reporting currency, starting thresholds in that currency, required sanctions lists, large-transaction threshold, domestic countries and data region. The CBN instant-payment controls are on only in Nigeria.
+- **Exchange rates** published to `PUT /v1/admin/fx/rates` and shared by every replica (`FX_RATES_PATH` seeds them, `FX_MAX_AGE_HOURS` flags stale ones); `GET /v1/fx/convert`.
+- **goAML export** (`/v1/admin/regulatory/export?format=goaml`, a ZIP of STR XML files) in every pack, for the FIUs of more than 60 countries.
+- Generic provider adapters (payee-name check, identity) speaking one documented JSON contract, with retries, circuit breaker and mTLS.
+
+### Sanctions screening
+- Loads the publishers' own files: **UN** consolidated XML, **OFAC** SDN (sdn.csv + alt.csv), **EU** FSF XML, the **UK Sanctions List** CSV (the single UK list since 28 January 2026) and a generic CSV (national or internal lists). Versions are stored in the database, swapped atomically, and a file under half the size of the loaded list is refused as truncated.
+- Fuzzy name matching: accents, case, titles and legal-form suffixes ignored; reordered names, missing middle names, initials, typos and transliteration variants (Iwan/Ivan, Mohammed/Muhamad) matched; one shared given name is not a match; country raises or lowers the score.
+- A potential match **holds the payment for compliance review** (`SANCTIONS_POTENTIAL_MATCH`); step-up authentication can't release it. Analysts record clearances for false positives (`POST /v1/sanctions/clearances`). In production, a named payment that can't be screened is held too.
+- `POST /v1/sanctions/screen` for onboarding and beneficiary checks; `GET /v1/admin/sanctions/lists` shows loaded lists against the market's required ones.
+
+### Scam typologies
+- A catalogue of **40 scam and fraud typologies** (docs/SCAM_TYPOLOGIES.md): push-payment scams (safe account, impersonation, investment and pig butchering, romance, purchase, rental, invoice redirection, payroll diversion, CEO fraud, advance fee, prizes, job and task scams, family emergency, tech support, "sent by mistake" reversals, fake alerts, recovery, charity, sextortion, loan apps, collect-request and QR scams, Pix scams, elder exploitation), account takeover (SIM swap, phishing, remote access, malware, insider), card, first-party, identity, mules and laundering, with regional variants.
+- Every decision names the likely typologies (`typologies` in the response), and customer warnings are specific to the scam.
+- New signals, each used only when the payment carries the data: **scam wording in 16 languages**; **payee-name mismatch** from the bank's CoP/VoP check; **changed bank details** for a payee paid before by name (invoice redirection); **sending on money just received** to someone else; **escalating payments** to a recently added payee; **account draining**; **crypto on-ramps**; **new payee abroad**; **approving a payment request** from a new requester; **structuring** under the reporting threshold; **operator SIM-swap check** through the CAMARA SIM Swap API; and **established payee** (lowers the risk of large payments to long-standing payees).
+- `GET /v1/typologies/coverage` shows, per typology, which signals this deployment raises and what data or integration is missing. Extend the catalogue and lexicon without a release (`TYPOLOGY_EXTRA_PATH`, `SCAM_LEXICON_PATH`).
+
+### Benchmarking
+- `scripts/benchmark.py` replays labelled history through the full pipeline on a throwaway database, using each payment's own time for every window, and reports recall, precision, false positives per fraud caught, value caught, AUC, recall at fixed alert rates, latency, and a head-to-head with the bank's current system at the same alert volume. See docs/BENCHMARK.md for the comparison protocol and the synthetic results.
+
+### Changed behaviour
+- New payload fields (all optional): `sender_name`, `receiver_name`, `sender_country`, `receiver_country`, `payee_name_verdict`, `sender_balance`, `initiation`, `sender_phone`. `currency` is validated (ISO 4217 or a 4-5 letter digital currency) and defaults to the reporting currency.
+- Rule units "NGN" are now "money" (shown in the pack's currency). New rules: `amount_spike_min_amount`, `inflow_spike_min_amount`, `pass_through_min_amount` (were hard-coded naira amounts), `scam_signals_enabled`, `sim_swap_check_enabled`, `sanctions_screening_enabled`, `sanctions_match_threshold`.
+- Schema: run `alembic upgrade head` (revision `0005_v27`).
+
 ## [2.6.0] - 2026-11-21
 
 Merges the `stage` branch (production hardening, jurisdiction packs, mTLS, the gateway and eleven platform capabilities) into `master` (2.3–2.5). Where both branches built the same thing, the stronger version was kept or the two were combined.

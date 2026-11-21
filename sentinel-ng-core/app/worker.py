@@ -106,6 +106,7 @@ async def process_risk_alert(msg):
                 action=action_enum,
                 amount=payload.get("amount", 0.0),
                 location=payload.get("location") or "Unknown Location",
+                currency=payload.get("currency"),  # the customer sees the currency they paid in
             )
         except Exception as exc:
             logger.error("Notification dispatch failed for %s: %s", txn_id, exc)

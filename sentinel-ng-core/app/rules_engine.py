@@ -27,7 +27,7 @@ class RuleSpec:
     category: str
     minimum: Optional[Number] = None
     maximum: Optional[Number] = None
-    unit: str = ""
+    unit: str = ""   # "money" = the reporting currency (shown as e.g. EUR in the console)
 
 
 # Rules whose effect can be recomputed exactly from stored reason codes (backtests replay these).
@@ -47,15 +47,21 @@ def _env_amount(name: str, default: int) -> Union[int, float]:
     return int(value) if value.is_integer() else value
 
 
+# Money rules overridable per deployment through the environment (these win over the pack).
+_ENV_OVERRIDES = {"high_amount_threshold": "SCORING_HIGH_VALUE_THRESHOLD",
+                  "medium_amount_threshold": "SCORING_SUBSTANTIAL_THRESHOLD"}
+
+
 # Defaults reproduce the engine's historical hard-coded behaviour exactly.
 RULE_SPECS: Dict[str, RuleSpec] = {
     spec.key: spec
     for spec in [
-        # Starting points per market (SCORING_*_THRESHOLD, e.g. from a jurisdiction pack); analysts tune them live.
-        RuleSpec("high_amount_threshold", _env_amount("SCORING_HIGH_VALUE_THRESHOLD", 1_000_000), float,
-                 "Amount at or above which HIGH_VALUE_TRANSACTION (+40) is raised", "scoring", 0, 1e12, "NGN"),
-        RuleSpec("medium_amount_threshold", _env_amount("SCORING_SUBSTANTIAL_THRESHOLD", 500_000), float,
-                 "Amount above which SUBSTANTIAL_AMOUNT (+20) is raised", "scoring", 0, 1e12, "NGN"),
+        # Built-in defaults are the Nigerian (NGN) values. Every other market's pack supplies its own
+        # starting points (JurisdictionPack.rule_defaults) and analysts tune them live.
+        RuleSpec("high_amount_threshold", 1_000_000, float,
+                 "Amount at or above which HIGH_VALUE_TRANSACTION (+40) is raised", "scoring", 0, 1e12, "money"),
+        RuleSpec("medium_amount_threshold", 500_000, float,
+                 "Amount above which SUBSTANTIAL_AMOUNT (+20) is raised", "scoring", 0, 1e12, "money"),
         RuleSpec("review_threshold_score", 30, float,
                  "Score at or above which a transaction is sent to manual review", "scoring", 0, 100, "pts"),
         RuleSpec("mfa_threshold_score", 50, float,
@@ -80,24 +86,32 @@ RULE_SPECS: Dict[str, RuleSpec] = {
                  "behaviour", 2, 10_000, "senders"),
         RuleSpec("fan_in_min_amount", 10_000, float,
                  "Only payments of at least this amount count towards fan-in (a corner shop's many small new "
-                 "customers are not a collection account)", "behaviour", 0, 1e9, "NGN"),
+                 "customers are not a collection account)", "behaviour", 0, 1e9, "money"),
         RuleSpec("audit_sample_rate", 0.0, float,
                  "Share of low-risk payments sent to the queue as a random quality-control sample, so analysts "
                  "label fraud the rules miss (recommended 0.005 once analysts have capacity)", "workflow", 0, 0.1, "ratio"),
         RuleSpec("fan_in_window_hours", 24, int,
                  "Look-back window for receiver fan-in (mule collection accounts)", "behaviour", 1, 720, "h"),
         RuleSpec("cbn_ip_controls_enabled", True, bool,
-                 "Enforce the CBN instant-payment controls (device binding, new-device and new-account caps, "
-                 "customer opt-out, instant limits)", "policy"),
+                 "Enforce instant-payment controls: device binding, new-device and new-account caps, customer "
+                 "opt-out and instant limits (mandatory CBN rules in Nigeria; good practice elsewhere)", "policy"),
         RuleSpec("new_device_limit_amount", 20_000, float,
-                 "Most a new device or new account may move in the cool-down window (CBN: NGN 20,000; banks may go lower)",
-                 "policy", 0, 1e9, "NGN"),
+                 "Most a new device or new account may move in the cool-down window (Nigeria: CBN sets NGN 20,000)",
+                 "policy", 0, 1e9, "money"),
         RuleSpec("new_device_cooldown_hours", 24, int,
                  "Cool-down window after a new device is activated or an account is opened", "policy", 1, 720, "h"),
         RuleSpec("instant_limit_individual", 25_000_000, float,
-                 "Default 24-hour instant transfer limit for individual customers", "policy", 0, 1e12, "NGN"),
+                 "Default 24-hour instant transfer limit for individual customers", "policy", 0, 1e12, "money"),
         RuleSpec("instant_limit_corporate", 250_000_000, float,
-                 "Default 24-hour instant transfer limit for corporate customers", "policy", 0, 1e12, "NGN"),
+                 "Default 24-hour instant transfer limit for corporate customers", "policy", 0, 1e12, "money"),
+        RuleSpec("amount_spike_min_amount", 10_000, float,
+                 "Smallest payment that can raise AMOUNT_SPIKE_VS_PROFILE (ignores spikes in pocket money)",
+                 "behaviour", 0, 1e12, "money"),
+        RuleSpec("inflow_spike_min_amount", 50_000, float,
+                 "Smallest incoming payment that can raise INFLOW_SPIKE_VS_PROFILE", "behaviour", 0, 1e12, "money"),
+        RuleSpec("pass_through_min_amount", 50_000, float,
+                 "Least received in the window before money sent straight on counts as RAPID_PASS_THROUGH",
+                 "behaviour", 0, 1e12, "money"),
         RuleSpec("pass_through_window_minutes", 60, int,
                  "Window for RAPID_PASS_THROUGH: money received and sent straight on (mule layering)",
                  "behaviour", 5, 1440, "min"),
@@ -130,6 +144,19 @@ RULE_SPECS: Dict[str, RuleSpec] = {
         RuleSpec("dispute_resolution_days", 14, int,
                  "Days allowed to resolve a customer dispute before it is reported overdue (set to your "
                  "regulatory and internal complaint-handling timeline)", "workflow", 1, 365, "days"),
+        RuleSpec("scam_signals_enabled", True, bool,
+                 "Scam typology signals: scam wording in 16 languages, payee-name mismatch, changed bank details, "
+                 "reversal requests, escalating payments, account draining, crypto on-ramps, request-to-pay "
+                 "approvals", "behaviour"),
+        RuleSpec("sim_swap_check_enabled", True, bool,
+                 "Ask the mobile operator (CAMARA SIM Swap API, SIM_SWAP_API_URL) whether the customer's SIM was "
+                 "changed recently, when the payment carries sender_phone", "behaviour"),
+        RuleSpec("sanctions_screening_enabled", True, bool,
+                 "Screen payer and payee names against the loaded sanctions lists (UN, OFAC, EU, UK, custom)", "kyc"),
+        RuleSpec("sanctions_match_threshold", 88, float,
+                 "Name similarity (0-100) at or above which a party is a potential sanctions match and the payment is "
+                 "held for compliance review. Lower catches more spelling variants and raises more false positives",
+                 "kyc", 70, 100, "pts"),
         RuleSpec("kyc_watchlist_enabled", True, bool,
                  "Enable KYC/AML watchlist screening on all transactions", "kyc"),
         RuleSpec("notification_sms_enabled", True, bool,
@@ -139,16 +166,43 @@ RULE_SPECS: Dict[str, RuleSpec] = {
     ]
 }
 
-# Backwards-compatible shape consumed by the admin seeding code.
-DEFAULT_RULES = [
-    {
-        "rule_key": spec.key,
-        "rule_value": str(spec.default).lower() if spec.kind is bool else str(spec.default),
-        "description": spec.description,
-        "category": spec.category,
-    }
-    for spec in RULE_SPECS.values()
-]
+def default_for(key: str) -> Any:
+    """The starting value of a rule in this deployment: the environment override, else the active
+    jurisdiction pack's value (in its currency), else the built-in default."""
+    spec = RULE_SPECS[key]
+    env = _ENV_OVERRIDES.get(key)
+    if env and os.getenv(env):
+        return spec.kind(_env_amount(env, spec.default))
+    try:
+        from .jurisdictions import get_jurisdiction
+
+        pack_value = get_jurisdiction().rule_defaults.get(key)
+    except Exception:
+        pack_value = None
+    return spec.kind(pack_value) if pack_value is not None else spec.default
+
+
+def default_rules() -> list:
+    """Seed rows for every built-in rule, with this deployment's starting values."""
+    rows = []
+    for spec in RULE_SPECS.values():
+        value = default_for(spec.key)
+        rows.append({"rule_key": spec.key, "rule_value": serialize_value(value),
+                     "description": spec.description, "category": spec.category})
+    return rows
+
+
+class _DefaultRules:
+    """Backwards-compatible ``DEFAULT_RULES``: evaluated on use, so it follows the active pack."""
+
+    def __iter__(self):
+        return iter(default_rules())
+
+    def __len__(self):
+        return len(RULE_SPECS)
+
+
+DEFAULT_RULES = _DefaultRules()
 
 _TRUE = {"true", "1", "yes", "on"}
 _FALSE = {"false", "0", "no", "off"}
@@ -190,7 +244,7 @@ def serialize_value(value: Any) -> str:
 
 
 def defaults() -> Dict[str, Any]:
-    return {key: spec.default for key, spec in RULE_SPECS.items()}
+    return {key: default_for(key) for key in RULE_SPECS}
 
 
 def validate_cross_field(rules: Dict[str, Any]) -> None:

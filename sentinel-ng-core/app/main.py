@@ -78,6 +78,7 @@ from . import compliance, consortium, model_registry, payment_controls, session_
 from . import model_governance  # noqa: E402,F401
 from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
 from . import shadow_replay  # noqa: E402,F401
+from . import fx, sanctions  # noqa: E402,F401  (shared exchange rates, sanctions lists)
 from .oauth2 import oauth2_service  # noqa: E402
 from .graph_store import graph_store as _graph_store  # noqa: E402
 from .payment_hold import payment_hold_service as _payment_hold_service  # noqa: E402
@@ -410,6 +411,8 @@ app.include_router(platform_router)
 app.include_router(platform_admin_router)
 # Jurisdiction-neutral rails (identity, fraud intelligence, name inquiry, regulatory export)
 app.include_router(jurisdiction_router)
+from .global_routes import router as global_router  # noqa: E402
+app.include_router(global_router)
 
 
 def _get_fraud_graph():
@@ -567,6 +570,18 @@ class ScoreResponse(BaseModel):
     # Present when the payment must not settle until reviewed: hold_id, expires_at and the
     # expiry policy. The outcome is published on sentinel.hold.decided.
     hold: Optional[Dict[str, Any]] = None
+    # The scam or fraud typologies the signals point to, most likely first (app.typologies)
+    typologies: List[Dict[str, Any]] = []
+
+
+def _typologies(reasons) -> List[Dict[str, Any]]:
+    try:
+        from .typologies import infer
+
+        return infer(reasons, get_jurisdiction().code.upper())
+    except Exception as exc:  # explanation only: never fail a decision over it
+        logger.warning("Typology inference skipped: %s", exc)
+        return []
 
 
 def _replay(session: Session, stored: Transaction, incoming: Transaction) -> "ScoreResponse":
@@ -591,6 +606,7 @@ def _replay(session: Session, stored: Transaction, incoming: Transaction) -> "Sc
         **{k: v for k, v in data.items()
            if k not in ("reasons", "shadow_score", "shadow_level", "customer_warning", "warning_response", "tenant_id")},
         reason_codes=reasons,
+        typologies=_typologies(reasons),
         investigation_id=report.id if report else None,
         customer_warning={"code": assessment.customer_warning} if assessment.customer_warning else None,
         hold=_payment_hold_service.hold_for_transaction(session, stored.transaction_id),
@@ -658,10 +674,16 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     original decision with ``Idempotent-Replayed: true``. Reusing an ID for a different payment is 409.
     """
     txn = Transaction(**payload.model_dump())
-    for field in ("sender_id", "receiver_id", "location", "description"):
+    for field in ("sender_id", "receiver_id", "location", "description", "sender_name", "receiver_name"):
         setattr(txn, field, _sanitize(getattr(txn, field)))
     if not txn.sender_id or not txn.receiver_id:
         raise HTTPException(status_code=422, detail="sender_id and receiver_id must contain visible characters")
+    if request.headers.get("X-Replay-Clock") == "transaction":
+        # Benchmarks replaying history measure windows from each payment's own time (app.clock);
+        # ignored unless SENTINEL_BENCHMARK_MODE=true outside production.
+        from .clock import set_replay_time
+
+        set_replay_time(txn.timestamp)
 
     def _decide_and_store():
         """All database work for one score. Runs in a worker thread so the event loop keeps serving
@@ -688,7 +710,10 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         txn_id = txn.transaction_id
 
         flags = decision.flags
+        from .clock import now_iso
+
         assessment = RiskAssessment(
+            created_at=now_iso(),
             transaction_id=txn.transaction_id,
             risk_score=decision.score,
             risk_level=decision.level,
@@ -747,6 +772,8 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     decision, rules, txn_data, assessment_data, investigation_id, hold_data = result
     txn_id, sender_id, receiver_id, txn_amount = (txn_data["transaction_id"], txn_data["sender_id"],
                                                   txn_data["receiver_id"], txn_data["amount"])
+    base_amount = txn_data.get("base_amount")
+    base_amount = float(txn_amount if base_amount is None else base_amount)
     if froze:
         asyncio.create_task(_core_restriction(sender_id, f"SentinelNG auto-freeze on {txn_id}", lift=False))
 
@@ -757,6 +784,8 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         "receiver_id": receiver_id,
         "amount": txn_amount,
         "currency": txn_data["currency"],
+        "base_amount": base_amount,
+        "base_currency": txn_data.get("base_currency"),
         "channel": txn_data["channel"],
         "location": txn_data["location"],
         "investigation_id": investigation_id,
@@ -772,12 +801,12 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         observed = Transaction(**txn_data)  # detached copy
         _entity_resolution.link_from_transaction(observed)
         scorer.record_observations(observed)
-        edge = dict(sender=sender_id, receiver=receiver_id, amount=float(txn_amount),
+        edge = dict(sender=sender_id, receiver=receiver_id, amount=base_amount,
                     timestamp=txn_data.get("timestamp") or "", transaction_id=txn_id,
                     channel=txn_data.get("channel") or "")
         _graph_store.persist_edge(**edge)  # the funds tracer reads persisted edges
         if experimental_enabled():
-            # The in-memory pattern graph is experimental and unbounded; production never feeds it.
+            # The in-memory pattern graph is experimental (bounded by GRAPH_MAX_EDGES / _AGE_HOURS).
             _get_fraud_graph().add_transaction(**edge)
     except Exception as exc:
         logger.warning("Enrichment hooks skipped for %s: %s", txn_id, exc)
@@ -807,6 +836,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         **{k: v for k, v in assessment_data.items()
            if k not in ("reasons", "shadow_score", "shadow_level", "customer_warning", "warning_response")},
         reason_codes=decision.reasons,
+        typologies=_typologies(decision.reasons),
         investigation_id=investigation_id,
         shadow=decision.shadow,
         customer_warning=decision.customer_warning,

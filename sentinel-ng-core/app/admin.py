@@ -22,6 +22,7 @@ from .decisioning import stored_reasons
 from .security import current_actor
 from .rules_engine import (
     DEFAULT_RULES,
+    default_for,
     RULE_SPECS,
     parse_value,
     rules_provider,
@@ -359,8 +360,8 @@ def _rule_payload(r: SystemRule) -> Dict[str, Any]:
         "type": kind,
         "min": spec.minimum if spec else None,
         "max": spec.maximum if spec else None,
-        "unit": spec.unit if spec else "",
-        "default": serialize_value(spec.default) if spec else None,
+        "unit": (_reporting_currency() if spec.unit == "money" else spec.unit) if spec else "",
+        "default": serialize_value(default_for(spec.key)) if spec else None,
     }
 
 
@@ -882,3 +883,9 @@ async def cache_reconnect():
     from .redis_cache import cache
     success = cache.reconnect()
     return {"status": "connected" if success else "fallback", "backend": "redis" if success else "in-memory"}
+
+
+def _reporting_currency() -> str:
+    from .fx import reporting_currency
+
+    return reporting_currency()

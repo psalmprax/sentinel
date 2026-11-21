@@ -17,9 +17,9 @@ See docs/JURISDICTION_PACKS.md for the full adaptation guide.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -145,11 +145,23 @@ class RegulatoryReporter(Protocol):
 class JurisdictionPack:
     code: str                                   # ISO-ish short code, e.g. "ng"
     name: str
-    default_currency: str
+    default_currency: str                       # the reporting currency every rule and profile uses
     identity: Optional[IdentityVerifier] = None
     fraud_intel: Optional[FraudIntelProvider] = None
     name_inquiry: Optional[NameInquiryProvider] = None
     regulatory: Optional[RegulatoryReporter] = None
+    # Starting values for rules (money rules in default_currency); analysts tune them live.
+    rule_defaults: Dict[str, Any] = field(default_factory=dict)
+    # Sanctions regimes a bank here must screen against (keys of app.sanctions.SOURCES).
+    sanctions_lists: Tuple[str, ...] = ("UN",)
+    # Single payments at or above this are summarised for the regulator / graph reporting.
+    large_transaction_threshold: float = 10_000.0
+    # Where data may be shared with peers (federation), as region tags; empty = no restriction.
+    data_region: str = ""
+    payment_schemes: Tuple[str, ...] = ()        # instant / account-to-account rails, for documentation
+    countries: Tuple[str, ...] = ()               # ISO-2 codes treated as domestic (empty = unknown)
+    regulator: str = ""
+    notes: str = ""
 
     @property
     def capabilities(self) -> Dict[str, bool]:
@@ -159,3 +171,11 @@ class JurisdictionPack:
             "name_inquiry": self.name_inquiry is not None,
             "regulatory_reporting": self.regulatory is not None,
         }
+
+    def describe(self) -> Dict[str, Any]:
+        return {"code": self.code, "name": self.name, "reporting_currency": self.default_currency,
+                "capabilities": self.capabilities, "sanctions_lists": list(self.sanctions_lists),
+                "large_transaction_threshold": self.large_transaction_threshold, "data_region": self.data_region,
+                "payment_schemes": list(self.payment_schemes), "countries": list(self.countries),
+                "regulator": self.regulator,
+                "rule_defaults": dict(self.rule_defaults), "notes": self.notes}

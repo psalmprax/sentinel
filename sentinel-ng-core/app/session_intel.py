@@ -161,6 +161,7 @@ SESSION_REASON_TEXT = {
 }
 
 COACHING_CONTEXT = {"FIRST_TIME_BENEFICIARY", "AMOUNT_SPIKE_VS_PROFILE", "SOCIAL_ENGINEERING_MARKER",
+                    "SCAM_NARRATIVE", "PAYEE_NAME_MISMATCH", "ACCOUNT_DRAIN", "REFUND_REQUEST_PATTERN",
                     "MULE_FAN_IN_PATTERN", "CONSORTIUM_REPORTED"}
 
 
@@ -238,7 +239,7 @@ DEFAULT_WARNINGS: List[Dict[str, Any]] = [
      "confirm_label": "I understand, continue", "cancel_label": "Cancel payment"},
     {"code": "SAFE_ACCOUNT_CALL", "when": ["SCAM_COACHING_PATTERN"], "severity": "stop",
      "title": "Is someone telling you to make this payment?",
-     "message": "Fraudsters pretend to be bank staff, police, EFCC or a relative and ask you to move money "
+     "message": "Fraudsters pretend to be bank staff, the police, a government office or a relative and ask you to move money "
                 "urgently or to a 'safe account'. If you are on a call, hang up and phone your bank on the "
                 "number on the back of your card.",
      "confirm_label": "Nobody asked me to, continue", "cancel_label": "Cancel payment"},
@@ -254,6 +255,30 @@ DEFAULT_WARNINGS: List[Dict[str, Any]] = [
      "message": "This account has received money from many different people in the last day, which is how "
                 "scam collection accounts behave. Check you know who you are paying before you continue.",
      "confirm_label": "I know who I'm paying", "cancel_label": "Cancel payment"},
+    {"code": "SIM_SWAPPED", "when": ["SIM_SWAP_RECENT"], "severity": "stop",
+     "title": "Your SIM card was changed recently",
+     "message": "If you didn't change your SIM, someone may have taken over your number to get your codes. "
+                "Don't continue: call your bank and your mobile operator now.",
+     "confirm_label": "I changed my SIM, continue", "cancel_label": "Cancel payment"},
+    {"code": "BANK_DETAILS_CHANGED", "when": ["PAYEE_DETAILS_CHANGED"], "severity": "stop",
+     "title": "These bank details are different from last time",
+     "message": "You've paid this name before, at a different account. Criminals send 'new bank details' from "
+                "hacked e-mail accounts. Call the payee on a number you already have to confirm before paying.",
+     "confirm_label": "I've confirmed by phone, continue", "cancel_label": "Cancel payment"},
+    {"code": "NAME_MISMATCH", "when": ["PAYEE_NAME_MISMATCH"], "severity": "stop",
+     "title": "The name doesn't match this account",
+     "message": "The account holder's name is not the name you entered. This is how many scams look. Check the "
+                "details with the person you're paying, using contact details you already trust.",
+     "confirm_label": "I've checked, continue", "cancel_label": "Cancel payment"},
+    {"code": "SEND_BACK_REQUEST", "when": ["REFUND_REQUEST_PATTERN"], "severity": "stop",
+     "title": "Were you asked to send money back?",
+     "message": "If money arrived 'by mistake', ask your bank to return it. Never send it on to a different "
+                "account: it may be stolen money, and you could lose your own.",
+     "confirm_label": "Nobody asked me to, continue", "cancel_label": "Cancel payment"},
+    {"code": "APPROVE_TO_PAY", "when": ["REQUEST_TO_PAY_NEW_REQUESTER"], "severity": "stop",
+     "title": "Approving this request sends money",
+     "message": "You never need to approve a request, enter your PIN or scan a code to receive money.",
+     "confirm_label": "I want to pay, continue", "cancel_label": "Decline request"},
     {"code": "URGENT_REQUEST", "when": ["SOCIAL_ENGINEERING_MARKER"], "severity": "caution",
      "title": "Urgent payment requests are a common scam",
      "message": "Messages that pressure you to pay quickly — a prize, a blocked account, a family emergency — "
@@ -328,5 +353,26 @@ def customer_warning(reasons: List[Dict[str, Any]], action: str, language: Optio
             out = {k: tpl[k] for k in ("code", "severity", "title", "message", "confirm_label", "cancel_label")
                    if k in tpl}
             out["language"] = tpl.get("language", "en")
-            return out
+            return _with_scam_type(out, reasons)
+    # No template fits, but the signals name a scam: warn about that scam specifically.
+    if action != "APPROVE":
+        from .typologies import infer
+
+        for typ in infer(reasons):
+            if typ.get("warning") and typ["confidence"] >= 0.4:
+                return {"code": f"SCAM_TYPE:{typ['code']}", "severity": "caution", "title": f"This may be: {typ['name']}",
+                        "message": typ["warning"], "confirm_label": "Continue", "cancel_label": "Cancel payment",
+                        "language": "en", "scam_type": typ["code"]}
     return None
+
+
+def _with_scam_type(warning: Dict[str, Any], reasons: List[Dict[str, Any]]) -> Dict[str, Any]:
+    try:
+        from .typologies import infer
+
+        top = infer(reasons, limit=1)
+    except Exception:
+        top = []
+    if top:
+        warning["scam_type"] = top[0]["code"]
+    return warning

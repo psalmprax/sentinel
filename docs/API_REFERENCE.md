@@ -31,6 +31,27 @@ DELETE /v1/oauth/clients/{id}     # deactivates the client and its tokens at onc
 
 Send `Authorization: Bearer <access_token>`. Refresh tokens rotate on use and expire after `OAUTH_REFRESH_TOKEN_DAYS`. A wrong client secret is `401 invalid_client`.
 
+### Global (2.7)
+
+```http
+PUT  /v1/admin/fx/rates                     # admin: {"base": "USD", "rates": {"EUR": 0.92, "NGN": 1500}, "as_of": "..."}
+GET  /v1/admin/fx/rates
+GET  /v1/fx/convert?amount=100&currency=GBP&to=EUR
+POST /v1/admin/sanctions/lists/{UN|OFAC|EU|UK|CUSTOM}   # admin, multipart: file (+ alt_file for OFAC alt.csv)
+GET  /v1/admin/sanctions/lists              # loaded lists vs the market's required lists
+POST /v1/sanctions/screen                   # {"name": "...", "country": "DE"}
+POST /v1/sanctions/clearances               # {"name", "source", "ref", "reason"}: a cleared false positive
+GET  /v1/typologies                         # the scam / fraud typology catalogue
+GET  /v1/typologies/coverage                # per typology: live signals and missing data
+GET  /v1/admin/regulatory/export?format=goaml
+```
+
+`POST /v1/score` accepts `sender_name`, `receiver_name`, `sender_country`, `receiver_country`,
+`payee_name_verdict` (`MATCH` | `CLOSE_MATCH` | `NO_MATCH` | `UNAVAILABLE`), `sender_balance`,
+`initiation` (`push` | `request_to_pay` | `qr` | `standing_order` | `card` | `direct_debit`) and
+`sender_phone` (E.164). The response adds `typologies`: the likely scam or fraud types, most
+likely first, each with its confidence and the signals that matched.
+
 ### Confirmation of payee
 
 ```http

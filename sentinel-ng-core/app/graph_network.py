@@ -59,9 +59,16 @@ class FraudGraphAnalyzer:
     6. RAPID_LAYERING: Multiple hops within a short time window
     """
 
-    # CBN large transaction reporting threshold (NGN)
-    REPORTING_THRESHOLD = 5_000_000
-    SMURFING_AMOUNT = 4_900_000  # Just below threshold
+    # Large-transaction reporting threshold of the active market (CBN: NGN 5m in Nigeria)
+    @property
+    def REPORTING_THRESHOLD(self) -> float:  # noqa: N802  (kept for callers)
+        """The market's large-transaction reporting threshold, in the reporting currency."""
+        from .jurisdictions import get_jurisdiction
+
+        return float(get_jurisdiction().large_transaction_threshold)
+    @property
+    def SMURFING_AMOUNT(self) -> float:  # noqa: N802
+        return 0.98 * self.REPORTING_THRESHOLD  # just below the threshold
 
     # Bounded: the graph keeps the newest MAX_EDGES edges, none older than MAX_AGE_HOURS
     # (the patterns look at days, not years). Without a bound it grows for the life of the process.

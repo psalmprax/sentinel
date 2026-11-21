@@ -121,4 +121,11 @@ def build_pack() -> JurisdictionPack:
         fraud_intel=NIBSSFraudIntel(),
         name_inquiry=NIPNameInquiry(),
         regulatory=CBNRegulatoryReporter(),
+        # Built-in rule defaults are the Nigerian values, so none are overridden here.
+        sanctions_lists=("UN", "CUSTOM", "OFAC"),   # UN; the Nigeria Sanctions List (load as CUSTOM); OFAC for USD
+        large_transaction_threshold=5_000_000,       # MLPPA 2022 cash reporting threshold for individuals
+        data_region="NG", countries=("NG",),
+        payment_schemes=("NIP", "NQR", "USSD", "POS"),
+        regulator="Central Bank of Nigeria (CBN-F-102); NFIU (STRs via goAML)",
+        notes="CBN instant-payment controls (device binding, new-device cap, limits) are on by default.",
     )

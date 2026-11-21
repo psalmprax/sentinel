@@ -1,3 +1,4 @@
+import re
 from pydantic import field_validator
 from datetime import datetime, timezone
 from enum import Enum
@@ -38,13 +39,20 @@ class AccountProfile(SQLModel, table=True):
     home_branch: Optional[str] = None
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
+def _reporting_currency() -> str:
+    from .fx import reporting_currency
+
+    return reporting_currency()
+
+
 class TransactionBase(SQLModel):
     """Validated transaction payload (shared by the request schema and the table)."""
     transaction_id: str = Field(min_length=1, max_length=128)
     sender_id: str = Field(min_length=1, max_length=128)
     receiver_id: str = Field(min_length=1, max_length=128)
     amount: float = Field(ge=0)
-    currency: str = Field(default="NGN", min_length=3, max_length=8)
+    # ISO 4217 (or a 4-5 letter digital currency); defaults to the deployment's reporting currency
+    currency: str = Field(default_factory=lambda: _reporting_currency(), min_length=3, max_length=8)
     channel: str = Field(min_length=1, max_length=32)  # ATM, POS, WEB, MOBILE, USSD, SWIFT
     terminal_id: Optional[str] = None
     hardware_imei: Optional[str] = None
@@ -62,6 +70,18 @@ class TransactionBase(SQLModel):
     session_id: Optional[str] = Field(default=None, max_length=128)
     # "outflow" (our customer is paying) or "inflow" (our customer is being paid)
     direction: str = Field(default="outflow", max_length=8)
+    # Parties as named in the payment message (ISO 20022 Dbtr/Cdtr Nm): screened against sanctions lists
+    sender_name: Optional[str] = Field(default=None, max_length=200)
+    receiver_name: Optional[str] = Field(default=None, max_length=200)
+    sender_country: Optional[str] = Field(default=None, max_length=2)    # ISO 3166-1 alpha-2
+    receiver_country: Optional[str] = Field(default=None, max_length=2)
+    # Scam signals the bank can send when it has them (each check is skipped when absent):
+    # the payee-name check it ran (UK CoP, EU VoP, NIP name inquiry): MATCH | CLOSE_MATCH | NO_MATCH | UNAVAILABLE
+    payee_name_verdict: Optional[str] = Field(default=None, max_length=16)
+    sender_balance: Optional[float] = Field(default=None)          # available balance before this payment
+    # How the payment started: push | request_to_pay (UPI collect, Pix cobranca, RTP) | qr | standing_order | card
+    initiation: Optional[str] = Field(default=None, max_length=20)
+    sender_phone: Optional[str] = Field(default=None, max_length=20)  # E.164, for the operator SIM-swap check
     # Channel signal payloads (populated by clients that can supply them;
     # scorers skip the corresponding checks when absent instead of guessing)
     crypto_asset: Optional[str] = Field(default=None, max_length=16)        # BTC, ETH, XMR ...
@@ -82,10 +102,82 @@ class Transaction(TransactionBase, table=True):
     receiver_id: str = Field(min_length=1, max_length=128, index=True)
     # Set from the caller's credential, never from the request body
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    # The amount in the deployment's reporting currency (app.fx), used by every rule, profile and
+    # sum, so payments in different currencies are compared on one scale. None on rows stored
+    # before 2.7, which were all in the reporting currency.
+    base_amount: Optional[float] = Field(default=None)
+    base_currency: Optional[str] = Field(default=None, max_length=5)
+    fx_rate: Optional[float] = Field(default=None)
+
+
+def amount_in_reporting(txn) -> float:
+    """A stored transaction's amount in the reporting currency (pre-2.7 rows were already in it)."""
+    base = getattr(txn, "base_amount", None)
+    return float(base if base is not None else txn.amount or 0.0)
+
+
+# Amount in the reporting currency for queries (falls back to the amount for pre-2.7 rows).
+def reporting_amount():
+    from sqlalchemy import func
+
+    return func.coalesce(Transaction.base_amount, Transaction.amount)
 
 
 class TransactionIn(TransactionBase):
     """Request body for /v1/score. Table models skip validation, so requests use this."""
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def _currency(cls, value):
+        from .fx import CURRENCY_RE, normalise_code, reporting_currency
+
+        code = normalise_code(value) or reporting_currency()
+        if not CURRENCY_RE.match(code):
+            raise ValueError("currency must be an ISO 4217 code such as EUR, GBP, USD or NGN")
+        return code
+
+    @field_validator("sender_country", "receiver_country", mode="before")
+    @classmethod
+    def _country(cls, value):
+        if value in (None, ""):
+            return None
+        code = str(value).strip().upper()
+        if not re.fullmatch(r"[A-Z]{2}", code):
+            raise ValueError("country must be an ISO 3166-1 alpha-2 code such as DE, GB, US or NG")
+        return code
+
+    @field_validator("payee_name_verdict", mode="before")
+    @classmethod
+    def _verdict(cls, value):
+        if value in (None, ""):
+            return None
+        verdict = str(value).strip().upper().replace(" ", "_")
+        aliases = {"FULL_MATCH": "MATCH", "MATCHED": "MATCH", "PARTIAL_MATCH": "CLOSE_MATCH", "CLOSE": "CLOSE_MATCH",
+                   "MISMATCH": "NO_MATCH", "NOT_MATCHED": "NO_MATCH", "NOT_CHECKED": "UNAVAILABLE"}
+        verdict = aliases.get(verdict, verdict)
+        if verdict not in ("MATCH", "CLOSE_MATCH", "NO_MATCH", "UNAVAILABLE"):
+            raise ValueError("payee_name_verdict must be MATCH, CLOSE_MATCH, NO_MATCH or UNAVAILABLE")
+        return verdict
+
+    @field_validator("initiation", mode="before")
+    @classmethod
+    def _initiation(cls, value):
+        if value in (None, ""):
+            return None
+        kind = str(value).strip().lower()
+        if kind not in ("push", "request_to_pay", "qr", "standing_order", "card", "direct_debit"):
+            raise ValueError("initiation must be push, request_to_pay, qr, standing_order, card or direct_debit")
+        return kind
+
+    @field_validator("sender_phone", mode="before")
+    @classmethod
+    def _phone(cls, value):
+        if value in (None, ""):
+            return None
+        phone = re.sub(r"[\s()-]", "", str(value))
+        if not re.fullmatch(r"\+[1-9][0-9]{6,14}", phone):
+            raise ValueError("sender_phone must be in E.164 form, e.g. +2348031234567")
+        return phone
 
     @field_validator("direction")
     @classmethod

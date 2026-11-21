@@ -48,12 +48,16 @@ class FraudReportRequest(BaseModel):
 @router.get("/jurisdiction")
 async def jurisdiction_info():
     """Discovery: which market capabilities are active on this deployment."""
+    from .jurisdictions import available_packs
+
     pack = get_jurisdiction()
     return {
         "code": pack.code,
         "name": pack.name,
         "default_currency": pack.default_currency,
         "capabilities": pack.capabilities,
+        **{k: v for k, v in pack.describe().items() if k not in ("code", "name", "capabilities")},
+        "available_packs": available_packs(),
     }
 
 
@@ -122,8 +126,10 @@ async def name_inquiry(account_number: str, bank_code: Optional[str] = None,
 @router.get("/admin/regulatory/export")
 async def regulatory_export(request: Request, session: Session = Depends(get_session),
                             start_date: Optional[str] = None,
-                            end_date: Optional[str] = None):
-    """Export the regulator-format return for this jurisdiction (CSV). Contains customer data:
+                            end_date: Optional[str] = None,
+                            report_format: Optional[str] = Query(None, alias="format", max_length=16)):
+    """Export the regulator-format return for this jurisdiction: the pack's own format (CBN-F-102 CSV,
+    FinCEN SAR or UK SAR worksheet, goAML ZIP), or ``format=goaml`` in any market. Contains customer data:
     admin only, and every export is audited."""
     from datetime import date
 
@@ -141,11 +147,17 @@ async def regulatory_export(request: Request, session: Session = Depends(get_ses
                 raise HTTPException(status_code=422, detail=f"{label} must be YYYY-MM-DD")
     audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="regulatory_return",
                      resource_id=pack.code, details={"start_date": start_date, "end_date": end_date})
-    csv_content = pack.regulatory.export_regulatory_csv(session, start_date=start_date, end_date=end_date)
-    from fastapi.responses import StreamingResponse
-    import io
-    return StreamingResponse(
-        io.StringIO(csv_content),
-        media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{pack.code}_regulatory_return.csv"'},
+    reporter = pack.regulatory
+    if report_format == "goaml":
+        from .reporting_formats import GoAMLReporter
+        reporter = GoAMLReporter()
+    elif report_format not in (None, "", "default"):
+        raise HTTPException(status_code=422, detail="format must be 'default' (the pack's return) or 'goaml'")
+    content = reporter.export_regulatory_csv(session, start_date=start_date, end_date=end_date)
+    from fastapi.responses import Response as RawResponse
+    media = getattr(reporter, "media_type", "text/csv")
+    extension = getattr(reporter, "extension", "csv")
+    return RawResponse(
+        content=content if isinstance(content, bytes) else content.encode("utf-8"), media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{pack.code}_regulatory_return.{extension}"'},
     )
