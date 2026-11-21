@@ -29,11 +29,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import io
+import time
+
+from sqlalchemy import Column, LargeBinary
 from sqlmodel import Field, Session, SQLModel, select
 
 logger = logging.getLogger("sentinel.models")
 
-REGISTRY_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models")) / "registry"
+REGISTRY_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models")) / "registry"  # legacy file location
+CHAMPION_RECHECK_SECONDS = float(os.getenv("CHAMPION_RECHECK_SECONDS", "30"))
 MIN_LABELS = int(os.getenv("MODEL_MIN_LABELS", "200"))
 MIN_TEST_FRAUD = int(os.getenv("MODEL_MIN_TEST_FRAUD", "5"))
 CHANNELS = ["MOBILE", "WEB", "USSD", "POS", "ATM", "SWIFT"]
@@ -59,6 +64,9 @@ class ModelVersion(SQLModel, table=True):
     path: Optional[str] = None
     sha256: Optional[str] = None
     notes: Optional[str] = None
+    # The serialised model itself, so every replica loads the same bytes (a file on one pod's
+    # disk is invisible to the others). ``path`` remains for models trained before 2.6.
+    artifact: Optional[bytes] = Field(default=None, sa_column=Column(LargeBinary, nullable=True))
 
 
 # ─────────────────────────────── Features ───────────────────────────────
@@ -86,14 +94,15 @@ def featurize(amount: float, timestamp: Optional[str], channel: Optional[str],
 
 # ─────────────────────────────── Dataset ───────────────────────────────
 
-def build_dataset(session: Session, days: int = 180, include_unreviewed: bool = True,
-                  maturity_days: int = 30) -> Dict[str, Any]:
-    """Labelled rows ``(created_at, amount, timestamp, channel, reasons, rule_score, label)``, oldest first."""
-    from .claims import FraudClaim
-    from .decisioning import stored_reasons
-    from .models import InvestigationReport, RiskAssessment, Transaction
+def _outcome_labels(session: Session, txn_ids: Optional[set] = None):
+    """Confirmed outcomes ``{transaction_id: 1 fraud | 0 legitimate}`` and their sources.
 
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    Analyst reversals and approved disputes mean fraud; dismissals and denied disputes mean
+    legitimate. Confirmed fraud wins over an earlier dismissal.
+    """
+    from .claims import FraudClaim
+    from .models import InvestigationReport
+
     labels: Dict[str, int] = {}
     sources = {"analyst_fraud": 0, "analyst_legit": 0, "audit_sample_fraud": 0, "audit_sample_legit": 0,
                "dispute_fraud": 0, "dispute_legit": 0, "unreviewed_legit": 0}
@@ -114,6 +123,25 @@ def build_dataset(session: Session, days: int = 180, include_unreviewed: bool = 
         elif status == "DENIED":
             labels.setdefault(txn_id, 0)
             sources["dispute_legit"] += 1
+    if txn_ids is not None:
+        labels = {k: v for k, v in labels.items() if k in txn_ids}
+    return labels, sources
+
+
+def label_outcomes(session: Session, txn_ids: Optional[set] = None) -> Dict[str, int]:
+    """Ground-truth labels for the given transactions (all when omitted)."""
+    return _outcome_labels(session, txn_ids)[0]
+
+
+def build_dataset(session: Session, days: int = 180, include_unreviewed: bool = True,
+                  maturity_days: int = 30) -> Dict[str, Any]:
+    """Labelled rows ``(created_at, amount, timestamp, channel, reasons, rule_score, label)``, oldest first."""
+    from .claims import FraudClaim
+    from .decisioning import stored_reasons
+    from .models import InvestigationReport, RiskAssessment, Transaction
+
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    labels, sources = _outcome_labels(session)
 
     rows = session.exec(
         select(RiskAssessment, Transaction)
@@ -167,6 +195,7 @@ class ModelRegistry:
         self._lock = threading.Lock()
         self._champion: Optional[Tuple[str, Any, List[str]]] = None  # (version, model, codes)
         self._checked = False
+        self._checked_at = 0.0  # replicas re-check which version is champion every CHAMPION_RECHECK_SECONDS
 
     def invalidate(self) -> None:
         with self._lock:
@@ -222,12 +251,12 @@ class ModelRegistry:
                                  key=lambda d: -d["importance"])[:10]
 
         version = "m-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S%f")[:-3]
-        REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
-        path = REGISTRY_DIR / f"{version}.joblib"
         import joblib
 
-        joblib.dump({"model": model, "codes": codes}, path)
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        buffer = io.BytesIO()
+        joblib.dump({"model": model, "codes": codes}, buffer)
+        blob = buffer.getvalue()
+        digest = hashlib.sha256(blob).hexdigest()
 
         mv = ModelVersion(
             version=version, status=status, algorithm=algorithm, created_by=actor,
@@ -235,7 +264,7 @@ class ModelRegistry:
             data_from=rows[0]["created_at"], data_to=rows[-1]["created_at"],
             metrics=json.dumps({"model": model_m, "rules": base_m, "label_sources": ds["sources"],
                                 "top_features": importances, "holdout": "newest 25% (out-of-time)"}),
-            features=json.dumps(feature_names(codes)), path=str(path), sha256=digest, notes=note,
+            features=json.dumps(feature_names(codes)), path=None, sha256=digest, notes=note, artifact=blob,
         )
         session.add(mv)
         session.commit()
@@ -300,23 +329,33 @@ class ModelRegistry:
         return session.exec(select(ModelVersion).where(ModelVersion.status == "champion")).first()
 
     def _load_champion(self, session: Session):
-        if self._checked:
+        """The champion model, re-checked every CHAMPION_RECHECK_SECONDS so a promotion or
+        rollback made on another replica takes effect everywhere without a restart."""
+        if self._checked and time.monotonic() - self._checked_at < CHAMPION_RECHECK_SECONDS:
             return self._champion
         with self._lock:
-            if self._checked:
+            if self._checked and time.monotonic() - self._checked_at < CHAMPION_RECHECK_SECONDS:
                 return self._champion
             mv = self.champion(session)
+            current = self._champion[0] if self._champion else None
+            if self._checked and (mv.version if mv else None) == current:
+                self._checked_at = time.monotonic()
+                return self._champion
             loaded = None
-            if mv and mv.path and Path(mv.path).exists():
-                blob = Path(mv.path).read_bytes()
-                if hashlib.sha256(blob).hexdigest() != mv.sha256:
+            if mv:
+                blob = mv.artifact
+                if blob is None and mv.path and Path(mv.path).exists():
+                    blob = Path(mv.path).read_bytes()
+                if blob is None:
+                    logger.error("Champion %s has no stored artifact; scoring without it", mv.version)
+                elif hashlib.sha256(blob).hexdigest() != mv.sha256:
                     logger.error("Model %s failed its integrity check; not loading it", mv.version)
                 else:
                     import joblib
 
-                    bundle = joblib.load(mv.path)
+                    bundle = joblib.load(io.BytesIO(blob))  # the verified bytes, not a re-read file
                     loaded = (mv.version, bundle["model"], bundle["codes"])
-            self._champion, self._checked = loaded, True
+            self._champion, self._checked, self._checked_at = loaded, True, time.monotonic()
             return loaded
 
     def predict(self, session: Session, amount: float, timestamp: Optional[str], channel: Optional[str],

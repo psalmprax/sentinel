@@ -210,6 +210,45 @@ class ModelRegistry:
         }
 
 
+class UnverifiedArtifactError(RuntimeError):
+    """A model file that does not match an approved, registered artifact."""
+
+
+def load_verified_artifact(path, name: str):
+    """Unpickle a model file only if it is the artifact governance approved.
+
+    Unpickling runs code, so a file swapped on disk is code execution. The bytes are read
+    once, hashed, compared with the approved record for ``name`` and only then loaded (no
+    gap between check and use). In production an unregistered or modified file is refused;
+    elsewhere it loads with a warning, so local experiments keep working.
+    """
+    import pickle
+    from pathlib import Path
+
+    blob = Path(path).read_bytes()
+    digest = hashlib.sha256(blob).hexdigest()
+    record = None
+    try:
+        record = model_governance.active_approved(name)
+    except Exception as exc:  # registry unavailable
+        logger.warning("Model governance lookup failed for %s: %s", name, exc)
+    verified = bool(record) and _full_sha(record["id"]) == digest
+    if not verified:
+        message = (f"Model artifact {path} for '{name}' is not an approved registered artifact "
+                   f"(sha256 {digest[:16]}…)")
+        if os.getenv("ENV", "development").strip().lower() == "production":
+            raise UnverifiedArtifactError(message)
+        logger.warning("%s; loading anyway outside production", message)
+    return pickle.loads(blob)  # noqa: S301 - verified above
+
+
+def _full_sha(record_id: int) -> Optional[str]:
+    from .database import engine
+    with Session(engine) as session:
+        record = session.get(ModelRecord, record_id)
+        return record.artifact_sha256 if record else None
+
+
 def name_str(status: ModelStatus) -> str:
     return status.value
 

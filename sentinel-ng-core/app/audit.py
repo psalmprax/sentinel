@@ -33,6 +33,7 @@ class AuditAction(str, Enum):
     API_KEY_ROTATE = "api_key_rotate"
     OAUTH_CLIENT_CREATE = "oauth_client_create"
     REGULATORY_REPORT_FAILED = "regulatory_report_failed"
+    HOLD_DECIDED = "hold_decided"
     CASE_RESOLVE = "case_resolve"
     CONFIG_CHANGE = "config_change"
     MODEL_TRAIN = "model_train"

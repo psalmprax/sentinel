@@ -110,8 +110,9 @@ class Scorer:
                 if kyc_result.risk_boost > 0 or kyc_result.flags:
                     contribute(kyc_result.risk_boost, list(kyc_result.flags))
 
-        # 6b. Geographic Intelligence & Merchant Profile Analytics share a
-        # single short-lived session to keep per-transaction write overhead low.
+        # 6b. Geographic intelligence and terminal history. Read-only: scoring also runs for
+        # backtests, shadow rules, explanations and bulk jobs, which must not change history.
+        # The live path records the observation after the decision is stored (record_observations).
         if (txn.location or txn.ip_address or txn.terminal_id):
             geo_result = None
             ma_result = None
@@ -120,11 +121,8 @@ class Scorer:
                 from .database import engine
                 from .merchant_analytics import merchant_service, MerchantProfile
 
-                needs_geo = bool(txn.location or txn.ip_address)
-                needs_merchant = bool(txn.terminal_id)
-
                 with _Session(engine) as analytics_session:
-                    if needs_geo:
+                    if txn.location or txn.ip_address:
                         from .geo_intelligence import geo_service
                         geo_result = geo_service.analyze_transaction_geography(
                             analytics_session,
@@ -134,24 +132,12 @@ class Scorer:
                             ip_address=txn.ip_address,
                             location=txn.location,
                             timestamp=txn.timestamp,
-                        )  # commits internally
-
-                    if needs_merchant:
+                        )
+                    if txn.terminal_id:
                         profile = analytics_session.get(MerchantProfile, txn.terminal_id)
                         ma_result = merchant_service.analyze_terminal(
                             txn.terminal_id, txn.amount, txn.location or "", profile
                         )
-                        # Track terminal activity so profiles build organically.
-                        if profile is None:
-                            profile = MerchantProfile(terminal_id=txn.terminal_id)
-                            analytics_session.add(profile)
-                        profile.total_transactions += 1
-                        profile.total_volume += float(txn.amount or 0)
-                        if profile.total_transactions > 0:
-                            profile.avg_transaction_amount = (
-                                profile.total_volume / profile.total_transactions
-                            )
-                        analytics_session.commit()
             except Exception as exc:
                 logger.warning("Geo/merchant analytics skipped for %s: %s", txn.transaction_id, exc)
 
@@ -239,6 +225,32 @@ class Scorer:
         # Cap score at 100
         score = min(score, 100)
         return score, flags, reasons
+
+    @staticmethod
+    def record_observations(txn: Transaction) -> None:
+        """Record what the live path observed (position, device zone, terminal activity).
+
+        Called once per stored decision, after it is committed; never from backtests, shadow
+        evaluation, explanations or bulk scoring.
+        """
+        from sqlmodel import Session as _Session
+        from .database import engine
+
+        with _Session(engine) as session:
+            if txn.location or txn.ip_address:
+                from .geo_intelligence import geo_service
+                geo_service.record_transaction_geography(
+                    session, transaction_id=txn.transaction_id, account_id=txn.sender_id,
+                    device_id=txn.device_fingerprint or txn.hardware_imei, ip_address=txn.ip_address,
+                    location=txn.location, timestamp=txn.timestamp)
+            if txn.terminal_id:
+                from .merchant_analytics import MerchantProfile
+                profile = session.get(MerchantProfile, txn.terminal_id) or MerchantProfile(terminal_id=txn.terminal_id)
+                profile.total_transactions = (profile.total_transactions or 0) + 1
+                profile.total_volume = (profile.total_volume or 0.0) + float(txn.amount or 0)
+                profile.avg_transaction_amount = profile.total_volume / profile.total_transactions
+                session.add(profile)
+                session.commit()
 
     def get_recommendation(self, score: float, rules: Optional[Dict[str, Any]] = None) -> Tuple[RiskLevel, Action]:
         rules = rules or rule_defaults()

@@ -4,12 +4,17 @@ Score-Before-Settlement Payment Hold
 Scoring a transaction after it settles is detection; holding it before
 settlement is prevention. This module implements the review-hold workflow:
 
-  1. Caller submits the transaction for scoring with hold intent
-  2. Scores in the configurable review band create a PaymentHold and return
-     HELD — funds do not move until an analyst decides or the TTL expires
-  3. Expiry policy is operator-controlled (auto-release vs auto-decline)
+  1. A payment scored as MANUAL_REVIEW gets a PaymentHold, stored with the decision and
+     returned in the /v1/score response (``hold``): the bank keeps the funds until the
+     hold is decided or expires.
+  2. An analyst releases or declines it (POST /v1/holds/{id}/decision). The decision is
+     recorded against the authenticated analyst, audited, and published on
+     ``sentinel.hold.decided`` so the bank's settlement system can act on it.
+  3. Holds nobody decided in time expire per HOLD_EXPIRY_ACTION (auto_release or
+     auto_decline), with the same event.
 
-The expiry sweeper runs as a lifespan background task.
+State changes are conditional updates (``WHERE state = 'PENDING_HELD'``), so two analysts,
+or an analyst and the sweeper, can never both decide one hold.
 """
 import asyncio
 import logging
@@ -18,6 +23,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
+from sqlalchemy import update
 from sqlmodel import Field, SQLModel, Session, select
 
 from .database import engine
@@ -53,6 +59,7 @@ class PaymentHold(SQLModel, table=True):
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     expires_at: str
     decided_at: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 
 class HoldDecisionError(Exception):
@@ -65,9 +72,32 @@ class PaymentHoldService:
 
     @staticmethod
     def should_hold(score: float) -> bool:
+        """Score-band check for callers without a full decision (HOLD_MIN_SCORE..HOLD_MAX_SCORE)."""
         if not HOLD_ENABLED:
             return False
         return HOLD_MIN_SCORE <= score < HOLD_MAX_SCORE
+
+    @staticmethod
+    def should_hold_decision(action) -> bool:
+        """Live scoring holds exactly the payments the decision sends to manual review."""
+        return HOLD_ENABLED and str(getattr(action, "value", action)) == "MANUAL_REVIEW"
+
+    def hold_for_transaction(self, session: Session, transaction_id: str) -> Optional[Dict]:
+        hold = session.exec(select(PaymentHold).where(PaymentHold.transaction_id == transaction_id)
+                            .order_by(PaymentHold.created_at.desc())).first()
+        return self._to_dict(hold) if hold else None
+
+    def add_hold(self, session: Session, txn, score: float, reason: str = "") -> PaymentHold:
+        """Stage a hold in the caller's session, so it commits (or not) with the decision."""
+        now = datetime.now(timezone.utc)
+        hold = PaymentHold(
+            hold_id=f"hold_{secrets.token_hex(10)}", transaction_id=txn.transaction_id,
+            sender_id=txn.sender_id, receiver_id=txn.receiver_id, amount=float(txn.amount),
+            currency=txn.currency or "NGN", risk_score=score, reason=reason[:500],
+            expires_at=(now + timedelta(seconds=HOLD_TTL_SECONDS)).isoformat(),
+        )
+        session.add(hold)
+        return hold
 
     def create_hold(self, txn, score: float) -> Dict:
         now = datetime.now(timezone.utc)
@@ -115,23 +145,46 @@ class PaymentHoldService:
         action = action.strip().upper()
         if action not in ("RELEASE", "DECLINE"):
             raise HoldDecisionError("action must be RELEASE or DECLINE")
+        if not analyst:
+            raise HoldDecisionError("an identified analyst is required")
         now = datetime.now(timezone.utc).isoformat()
         with Session(self.engine) as session:
             hold = session.get(PaymentHold, hold_id)
             if hold is None:
                 raise HoldDecisionError(f"hold {hold_id} not found")
-            if hold.state != "PENDING_HELD":
-                raise HoldDecisionError(f"hold already in terminal state {hold.state}")
-            hold.state = "RELEASED" if action == "RELEASE" else "DECLINED"
-            hold.decided_by = analyst or "unknown_analyst"
-            hold.decided_at = now
-            hold.reason = notes or f"ANALYST_{action}"
-            session.add(hold)
+            # Conditional update: only one decision can ever win.
+            changed = session.execute(
+                update(PaymentHold)
+                .where(PaymentHold.hold_id == hold_id, PaymentHold.state == "PENDING_HELD")
+                .values(state="RELEASED" if action == "RELEASE" else "DECLINED", decided_by=analyst,
+                        decided_at=now, reason=(notes or f"ANALYST_{action}")[:500])
+            ).rowcount
             session.commit()
             session.refresh(hold)
+            if not changed:
+                raise HoldDecisionError(f"hold already in terminal state {hold.state}")
             result = self._to_dict(hold)
         logger.info("[HOLDS] %s %s by %s", action, hold_id, analyst)
+        self._announce(result)
         return result
+
+    @staticmethod
+    def _announce(hold: Dict) -> None:
+        """Publish the outcome for the bank's settlement system (outbox-backed, never raises)."""
+        try:
+            from .main import broker
+
+            loop = asyncio.get_running_loop()
+            loop.create_task(broker.publish_event("sentinel.hold.decided", hold))
+        except RuntimeError:  # no running loop (sweeper thread / sync caller): spool directly
+            try:
+                from .main import broker
+
+                broker._spool("sentinel.hold.decided", hold, "published from a worker thread")
+            except Exception as exc:
+                logger.error("[HOLDS] Could not announce %s: %s", hold.get("hold_id"), exc)
+        except Exception as exc:
+            logger.error("[HOLDS] Could not announce %s: %s", hold.get("hold_id"), exc)
 
     def sweep_expired(self) -> Dict[str, int]:
         """
@@ -143,6 +196,7 @@ class PaymentHoldService:
         terminal_state = (
             "AUTO_RELEASED_TIMEOUT" if HOLD_EXPIRY_ACTION == "auto_release" else "AUTO_DECLINED_TIMEOUT"
         )
+        decided: List[Dict] = []
         with Session(self.engine) as session:
             stale = session.exec(
                 select(PaymentHold)
@@ -150,16 +204,23 @@ class PaymentHoldService:
                 .where(PaymentHold.expires_at < now_iso)
             ).all()
             for hold in stale:
-                hold.state = terminal_state
-                hold.reason = f"REVIEW_TIMEOUT_{'RELEASE' if terminal_state.startswith('AUTO_RELEASED') else 'DECLINE'}"
-                hold.decided_at = now_iso
-                hold.decided_by = "system_sweeper"
-                session.add(hold)
+                won = session.execute(
+                    update(PaymentHold)
+                    .where(PaymentHold.hold_id == hold.hold_id, PaymentHold.state == "PENDING_HELD")
+                    .values(state=terminal_state, decided_at=now_iso, decided_by="system_sweeper",
+                            reason=f"REVIEW_TIMEOUT_{'RELEASE' if terminal_state.startswith('AUTO_RELEASED') else 'DECLINE'}")
+                ).rowcount
+                if not won:
+                    continue  # an analyst (or another worker's sweeper) got there first
                 if terminal_state == "AUTO_RELEASED_TIMEOUT":
                     expired_released += 1
                 else:
                     expired_declined += 1
+                session.refresh(hold)
+                decided.append(self._to_dict(hold))
             session.commit()
+        for hold in decided:
+            self._announce(hold)
         if expired_released or expired_declined:
             logger.warning("[HOLDS] Sweeper expired %d holds (%d released / %d declined)",
                            expired_released + expired_declined, expired_released, expired_declined)
@@ -193,6 +254,8 @@ class PaymentHoldService:
             "created_at": hold.created_at,
             "expires_at": hold.expires_at,
             "decided_at": hold.decided_at,
+            "tenant_id": hold.tenant_id,
+            "expiry_action": HOLD_EXPIRY_ACTION,
         }
 
 

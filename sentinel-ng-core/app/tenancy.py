@@ -55,9 +55,19 @@ def _strict_models():
     from .models import AccountProfile, InvestigationReport, RiskAssessment, Transaction
     from .payment_controls import DeviceBinding, PaymentPreference
     from .session_intel import SessionSignal
+    from .behavioral_biometrics import BehaviorProfile
+    from .bulk_scoring import BulkJob
+    from .entity_resolution import EntityLink
+    from .geo_intelligence import DeviceTerritoryProfile, GeoTransaction
+    from .graph_store import GraphEdge
+    from .models import VoiceEnrollment
+    from .payment_hold import PaymentHold
+    from .shadow_replay import ShadowReplayRun
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
-            DeviceBinding, PaymentPreference, SessionSignal]
+            DeviceBinding, PaymentPreference, SessionSignal,
+            PaymentHold, EntityLink, BehaviorProfile, GraphEdge, BulkJob, VoiceEnrollment,
+            GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun]
 
 
 def _shared_models():

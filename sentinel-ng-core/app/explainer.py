@@ -56,10 +56,26 @@ RULE_LANGUAGE = {
 class Explainer:
     """Produces reason codes for rule and ML scoring paths."""
 
-    def explain_rules(self, scorer, txn) -> Dict:
-        """Re-run the deterministic rule engine with tracing enabled."""
+    def explain_stored(self, reasons: List[Dict]) -> Dict:
+        """The decision as it was made: the stored reason codes, largest contribution first."""
+        total = sum(float(r.get("points", 0) or 0) for r in reasons)
+        contributions = []
+        for r in sorted(reasons, key=lambda r: -float(r.get("points", 0) or 0)):
+            points = float(r.get("points", 0) or 0)
+            contributions.append({
+                "rule": r.get("code"),
+                "points": round(points, 2),
+                "share_pct": round(100 * points / total, 1) if total else 0.0,
+                "plain_language": r.get("description") or RULE_LANGUAGE.get(r.get("code", ""), str(r.get("code", "")).replace("_", " ").title()),
+                "flags": r.get("related") or [r.get("code")],
+            })
+        return {"method": "stored_decision_reasons", "contributions": contributions,
+                "total_untruncated_points": round(total, 2)}
+
+    def explain_rules(self, scorer, txn, rules: Optional[Dict] = None) -> Dict:
+        """Re-run the deterministic base rules with tracing enabled (read-only)."""
         trace: List[Dict] = []
-        score, flags = scorer.calculate_risk(txn, trace=trace)
+        score, flags = scorer.calculate_risk(txn, rules=rules, trace=trace)
         total = sum(entry["points"] for entry in trace)
         contributions = []
         for entry in sorted(trace, key=lambda e: -e["points"]):

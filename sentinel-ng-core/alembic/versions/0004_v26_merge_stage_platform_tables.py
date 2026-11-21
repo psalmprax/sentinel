@@ -2,7 +2,7 @@
 
 Revision ID: 0004_v26
 Revises: 0003_v25
-Create Date: 2026-11-21 08:07:04.683294
+Create Date: 2026-11-21 09:54:00.414174
 """
 from typing import Sequence, Union
 
@@ -24,8 +24,12 @@ def upgrade() -> None:
     sa.Column('sample_count', sa.Integer(), nullable=False),
     sa.Column('stats_json', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('updated_at', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+    sa.Column('tenant_id', sqlmodel.sql.sqltypes.AutoString(length=64), nullable=True),
     sa.PrimaryKeyConstraint('account_id')
     )
+    with op.batch_alter_table('behavior_profile', schema=None) as batch_op:
+        batch_op.create_index(batch_op.f('ix_behavior_profile_tenant_id'), ['tenant_id'], unique=False)
+
     op.create_table('bulk_job',
     sa.Column('request_id', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('total_items', sa.Integer(), nullable=False),
@@ -37,8 +41,13 @@ def upgrade() -> None:
     sa.Column('submitted_by', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('created_at', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('completed_at', sqlmodel.sql.sqltypes.AutoString(), nullable=True),
+    sa.Column('tenant_id', sqlmodel.sql.sqltypes.AutoString(length=64), nullable=True),
+    sa.Column('results', sqlmodel.sql.sqltypes.AutoString(), nullable=True),
     sa.PrimaryKeyConstraint('request_id')
     )
+    with op.batch_alter_table('bulk_job', schema=None) as batch_op:
+        batch_op.create_index(batch_op.f('ix_bulk_job_tenant_id'), ['tenant_id'], unique=False)
+
     op.create_table('entity_link',
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('account_id', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
@@ -47,12 +56,14 @@ def upgrade() -> None:
     sa.Column('first_seen', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('last_seen', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('source', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+    sa.Column('tenant_id', sqlmodel.sql.sqltypes.AutoString(length=64), nullable=True),
     sa.PrimaryKeyConstraint('id')
     )
     with op.batch_alter_table('entity_link', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_entity_link_account_id'), ['account_id'], unique=False)
         batch_op.create_index(batch_op.f('ix_entity_link_identifier_type'), ['identifier_type'], unique=False)
         batch_op.create_index(batch_op.f('ix_entity_link_identifier_value'), ['identifier_value'], unique=False)
+        batch_op.create_index(batch_op.f('ix_entity_link_tenant_id'), ['tenant_id'], unique=False)
 
     op.create_table('event_outbox',
     sa.Column('id', sa.Integer(), nullable=False),
@@ -76,11 +87,13 @@ def upgrade() -> None:
     sa.Column('channel', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('timestamp', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('created_at', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+    sa.Column('tenant_id', sqlmodel.sql.sqltypes.AutoString(length=64), nullable=True),
     sa.PrimaryKeyConstraint('id')
     )
     with op.batch_alter_table('graph_edge', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_graph_edge_receiver'), ['receiver'], unique=False)
         batch_op.create_index(batch_op.f('ix_graph_edge_sender'), ['sender'], unique=False)
+        batch_op.create_index(batch_op.f('ix_graph_edge_tenant_id'), ['tenant_id'], unique=False)
         batch_op.create_index(batch_op.f('ix_graph_edge_transaction_id'), ['transaction_id'], unique=True)
 
     op.create_table('model_record',
@@ -119,12 +132,28 @@ def upgrade() -> None:
     sa.Column('created_at', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('expires_at', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
     sa.Column('decided_at', sqlmodel.sql.sqltypes.AutoString(), nullable=True),
+    sa.Column('tenant_id', sqlmodel.sql.sqltypes.AutoString(length=64), nullable=True),
     sa.PrimaryKeyConstraint('hold_id')
     )
     with op.batch_alter_table('payment_hold', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_payment_hold_receiver_id'), ['receiver_id'], unique=False)
         batch_op.create_index(batch_op.f('ix_payment_hold_sender_id'), ['sender_id'], unique=False)
+        batch_op.create_index(batch_op.f('ix_payment_hold_tenant_id'), ['tenant_id'], unique=False)
         batch_op.create_index(batch_op.f('ix_payment_hold_transaction_id'), ['transaction_id'], unique=False)
+
+    op.create_table('shadow_replay_run',
+    sa.Column('request_id', sqlmodel.sql.sqltypes.AutoString(length=32), nullable=False),
+    sa.Column('status', sqlmodel.sql.sqltypes.AutoString(length=16), nullable=False),
+    sa.Column('challenger', sqlmodel.sql.sqltypes.AutoString(length=40), nullable=True),
+    sa.Column('report', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+    sa.Column('error', sqlmodel.sql.sqltypes.AutoString(), nullable=True),
+    sa.Column('started_by', sqlmodel.sql.sqltypes.AutoString(length=128), nullable=True),
+    sa.Column('created_at', sqlmodel.sql.sqltypes.AutoString(length=40), nullable=False),
+    sa.Column('tenant_id', sqlmodel.sql.sqltypes.AutoString(length=64), nullable=True),
+    sa.PrimaryKeyConstraint('request_id')
+    )
+    with op.batch_alter_table('shadow_replay_run', schema=None) as batch_op:
+        batch_op.create_index(batch_op.f('ix_shadow_replay_run_tenant_id'), ['tenant_id'], unique=False)
 
     op.create_table('voiceenrollment',
     sa.Column('id', sa.Integer(), nullable=False),
@@ -138,6 +167,17 @@ def upgrade() -> None:
     with op.batch_alter_table('voiceenrollment', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_voiceenrollment_account_id'), ['account_id'], unique=False)
         batch_op.create_index(batch_op.f('ix_voiceenrollment_tenant_id'), ['tenant_id'], unique=False)
+
+    with op.batch_alter_table('deviceterritoryprofile', schema=None) as batch_op:
+        batch_op.add_column(sa.Column('tenant_id', sqlmodel.sql.sqltypes.AutoString(length=64), nullable=True))
+        batch_op.create_index(batch_op.f('ix_deviceterritoryprofile_tenant_id'), ['tenant_id'], unique=False)
+
+    with op.batch_alter_table('geotransaction', schema=None) as batch_op:
+        batch_op.add_column(sa.Column('tenant_id', sqlmodel.sql.sqltypes.AutoString(length=64), nullable=True))
+        batch_op.create_index(batch_op.f('ix_geotransaction_tenant_id'), ['tenant_id'], unique=False)
+
+    with op.batch_alter_table('modelversion', schema=None) as batch_op:
+        batch_op.add_column(sa.Column('artifact', sa.LargeBinary(), nullable=True))
 
     with op.batch_alter_table('transaction', schema=None) as batch_op:
         batch_op.add_column(sa.Column('crypto_asset', sqlmodel.sql.sqltypes.AutoString(length=16), nullable=True))
@@ -166,13 +206,29 @@ def downgrade() -> None:
         batch_op.drop_column('vasp_name')
         batch_op.drop_column('crypto_asset')
 
+    with op.batch_alter_table('modelversion', schema=None) as batch_op:
+        batch_op.drop_column('artifact')
+
+    with op.batch_alter_table('geotransaction', schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f('ix_geotransaction_tenant_id'))
+        batch_op.drop_column('tenant_id')
+
+    with op.batch_alter_table('deviceterritoryprofile', schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f('ix_deviceterritoryprofile_tenant_id'))
+        batch_op.drop_column('tenant_id')
+
     with op.batch_alter_table('voiceenrollment', schema=None) as batch_op:
         batch_op.drop_index(batch_op.f('ix_voiceenrollment_tenant_id'))
         batch_op.drop_index(batch_op.f('ix_voiceenrollment_account_id'))
 
     op.drop_table('voiceenrollment')
+    with op.batch_alter_table('shadow_replay_run', schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f('ix_shadow_replay_run_tenant_id'))
+
+    op.drop_table('shadow_replay_run')
     with op.batch_alter_table('payment_hold', schema=None) as batch_op:
         batch_op.drop_index(batch_op.f('ix_payment_hold_transaction_id'))
+        batch_op.drop_index(batch_op.f('ix_payment_hold_tenant_id'))
         batch_op.drop_index(batch_op.f('ix_payment_hold_sender_id'))
         batch_op.drop_index(batch_op.f('ix_payment_hold_receiver_id'))
 
@@ -183,6 +239,7 @@ def downgrade() -> None:
     op.drop_table('model_record')
     with op.batch_alter_table('graph_edge', schema=None) as batch_op:
         batch_op.drop_index(batch_op.f('ix_graph_edge_transaction_id'))
+        batch_op.drop_index(batch_op.f('ix_graph_edge_tenant_id'))
         batch_op.drop_index(batch_op.f('ix_graph_edge_sender'))
         batch_op.drop_index(batch_op.f('ix_graph_edge_receiver'))
 
@@ -193,11 +250,18 @@ def downgrade() -> None:
 
     op.drop_table('event_outbox')
     with op.batch_alter_table('entity_link', schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f('ix_entity_link_tenant_id'))
         batch_op.drop_index(batch_op.f('ix_entity_link_identifier_value'))
         batch_op.drop_index(batch_op.f('ix_entity_link_identifier_type'))
         batch_op.drop_index(batch_op.f('ix_entity_link_account_id'))
 
     op.drop_table('entity_link')
+    with op.batch_alter_table('bulk_job', schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f('ix_bulk_job_tenant_id'))
+
     op.drop_table('bulk_job')
+    with op.batch_alter_table('behavior_profile', schema=None) as batch_op:
+        batch_op.drop_index(batch_op.f('ix_behavior_profile_tenant_id'))
+
     op.drop_table('behavior_profile')
     # ### end Alembic commands ###

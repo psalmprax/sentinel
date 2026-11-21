@@ -62,6 +62,14 @@ ADDITIVE_COLUMNS = [
     ("transaction", "video_blink_rate_bpm", "FLOAT"),
     ("transaction", "video_audio_sync_diff_ms", "FLOAT"),
     ("voiceenrollment", "tenant_id", "VARCHAR(64)"),
+    # Tenant scoping for the platform tables merged from stage
+    ("entity_link", "tenant_id", "VARCHAR(64)"),
+    ("behavior_profile", "tenant_id", "VARCHAR(64)"),
+    ("graph_edge", "tenant_id", "VARCHAR(64)"),
+    ("bulk_job", "tenant_id", "VARCHAR(64)"),
+    ("geotransaction", "tenant_id", "VARCHAR(64)"),
+    ("deviceterritoryprofile", "tenant_id", "VARCHAR(64)"),
+    ("payment_hold", "tenant_id", "VARCHAR(64)"),
 ]
 
 # (index name, table, column) - created if missing; speeds up velocity and search.

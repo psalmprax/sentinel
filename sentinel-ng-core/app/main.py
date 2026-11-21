@@ -76,6 +76,8 @@ from .config import APP_VERSION, ConfigurationError, assert_production_startup  
 # Register every table with the metadata before init_db() runs create_all.
 from . import compliance, consortium, model_registry, payment_controls, session_intel  # noqa: E402,F401
 from . import model_governance  # noqa: E402,F401
+from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
+from . import shadow_replay  # noqa: E402,F401
 from .oauth2 import oauth2_service  # noqa: E402
 from .graph_store import graph_store as _graph_store  # noqa: E402
 from .payment_hold import payment_hold_service as _payment_hold_service  # noqa: E402
@@ -187,6 +189,14 @@ async def lifespan(app: FastAPI):
 
         init_telemetry()
         logger.info("OpenTelemetry tracing enabled -> %s", os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
+
+    try:
+        from .bulk_scoring import bulk_scoring_service
+
+        if (n := bulk_scoring_service.fail_interrupted_jobs()):
+            logger.warning("Marked %d bulk job(s) interrupted by the restart as FAILED", n)
+    except Exception as exc:
+        logger.warning("Bulk job recovery skipped: %s", exc)
 
     # Rebuild the in-memory transaction graph from persisted edges so network analysis survives restarts.
     try:
@@ -552,6 +562,9 @@ class ScoreResponse(BaseModel):
     customer_warning: Optional[Dict[str, Any]] = None
     # CBN instant-payment controls the payment breaches (device cap, opt-out, limits); refuse when non-empty
     policy_blocks: List[Dict[str, Any]] = []
+    # Present when the payment must not settle until reviewed: hold_id, expires_at and the
+    # expiry policy. The outcome is published on sentinel.hold.decided.
+    hold: Optional[Dict[str, Any]] = None
 
 
 def _replay(session: Session, stored: Transaction, incoming: Transaction) -> "ScoreResponse":
@@ -578,6 +591,7 @@ def _replay(session: Session, stored: Transaction, incoming: Transaction) -> "Sc
         reason_codes=reasons,
         investigation_id=report.id if report else None,
         customer_warning={"code": assessment.customer_warning} if assessment.customer_warning else None,
+        hold=_payment_hold_service.hold_for_transaction(session, stored.transaction_id),
     )
 
 
@@ -663,7 +677,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
 
         # Snapshot before commit: committing expires ORM attributes (and refresh costs a round trip).
         txn_data = txn.model_dump()
-        txn_id, sender_id, receiver_id, txn_amount = txn.transaction_id, txn.sender_id, txn.receiver_id, txn.amount
+        txn_id = txn.transaction_id
 
         flags = decision.flags
         assessment = RiskAssessment(
@@ -685,7 +699,13 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         try:
             session.flush()
             session.add(assessment)
+            hold = None
+            if _payment_hold_service.should_hold_decision(decision.action):
+                # Committed with the decision: the bank holds the funds until it is decided or expires.
+                hold = _payment_hold_service.add_hold(session, txn, decision.score,
+                                                      reason=",".join(r["code"] for r in decision.reasons[:5]))
             session.flush()
+            hold_data = _payment_hold_service._to_dict(hold) if hold else None
         except IntegrityError:
             session.rollback()
             raise HTTPException(status_code=409, detail=f"Transaction '{txn_id}' has already been scored")
@@ -709,14 +729,14 @@ async def score_transaction(request: Request, response: Response, payload: Trans
                                                    audit_sample=True).id
 
         metrics_service.record_transaction(decision.score, decision.action.value)
-        return decision, rules, txn_data, assessment_data, investigation_id
+        return decision, rules, txn_data, assessment_data, investigation_id, hold_data
 
     froze: List[str] = []
     result = await run_in_threadpool(_decide_and_store)
     if isinstance(result, ScoreResponse):  # idempotent replay
         response.headers["Idempotent-Replayed"] = "true"
         return result
-    decision, rules, txn_data, assessment_data, investigation_id = result
+    decision, rules, txn_data, assessment_data, investigation_id, hold_data = result
     txn_id, sender_id, receiver_id, txn_amount = (txn_data["transaction_id"], txn_data["sender_id"],
                                                   txn_data["receiver_id"], txn_data["amount"])
     if froze:
@@ -732,6 +752,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         "channel": txn_data["channel"],
         "location": txn_data["location"],
         "investigation_id": investigation_id,
+        "hold": hold_data,
     }
     if decision.score > rules["alert_publish_score"]:
         await broker.publish_event("sentinel.risk.alert", event)
@@ -740,7 +761,9 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     # Best-effort enrichment: identifier links (entity clusters) and the persistent graph edge.
     # Never blocks or fails scoring.
     try:
-        _entity_resolution.link_from_transaction(Transaction(**txn_data))  # detached copy
+        observed = Transaction(**txn_data)  # detached copy
+        _entity_resolution.link_from_transaction(observed)
+        scorer.record_observations(observed)
         edge = dict(sender=sender_id, receiver=receiver_id, amount=float(txn_amount),
                     timestamp=txn_data.get("timestamp") or "", transaction_id=txn_id,
                     channel=txn_data.get("channel") or "")
@@ -778,6 +801,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         shadow=decision.shadow,
         customer_warning=decision.customer_warning,
         policy_blocks=decision.policy_blocks,
+        hold=hold_data,
     )
 
 

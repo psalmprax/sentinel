@@ -340,54 +340,68 @@ class TestModelRegistry:
 # ──────────────────────────── Shadow replay ────────────────────────────
 
 class TestShadowReplay:
-    def test_replay_quantifies_flips_against_challenger(self):
+    def test_replay_quantifies_flips_against_a_registry_candidate(self):
+        import hashlib
+        import io
+        import json
+
+        import joblib
+        from sklearn.linear_model import LogisticRegression
         from sqlmodel import Session
+        from app.model_registry import ModelVersion, featurize
         from app.models import Transaction, RiskAssessment, InvestigationReport
         from app.shadow_replay import ShadowReplayService
 
-        # Seed a challenger trained on the full production feature dimension,
-        # exactly like POST /v1/admin/ml/ensemble/train does.
-        from app.ensemble_scorer import ensemble_scorer
-        from app.ml_pipeline import FEATURE_NAMES, SyntheticDataGenerator
-        gen = SyntheticDataGenerator(n_samples=400)
-        X, y = gen.generate_dataset()
-        ensemble_scorer.train(X, y)
+        # A candidate trained the way the registry trains: on reason-code features.
+        codes = ["SUBSTANTIAL_AMOUNT"]
+        X = [featurize(a, "2026-01-01T10:00:00Z", "WEB", r, codes)
+             for a, r in [(100, []), (200, []), (9e5, [{"code": "SUBSTANTIAL_AMOUNT", "points": 20}]),
+                          (8e5, [{"code": "SUBSTANTIAL_AMOUNT", "points": 20}])]]
+        model = LogisticRegression().fit(X, [0, 0, 1, 1])
+        buffer = io.BytesIO()
+        joblib.dump({"model": model, "codes": codes}, buffer)
+        blob = buffer.getvalue()
+        version = f"m-shadow-{time.time()}"
 
         stamp = time.time()
         with Session(engine) as session:
+            session.add(ModelVersion(version=version, status="candidate", algorithm="logreg",
+                                     sha256=hashlib.sha256(blob).hexdigest(), artifact=blob))
             for i in range(12):
+                big = i % 2 == 1
                 txn = Transaction(
-                    transaction_id=f"TXN_SHADOW_{stamp}_{i}", amount=1000.0 * (i + 1),
+                    transaction_id=f"TXN_SHADOW_{stamp}_{i}", amount=9e5 if big else 1000.0,
                     currency="NGN", sender_id="SS", receiver_id="RR", channel="WEB",
                     timestamp=_iso(i),
                 )
                 session.add(txn)
-                session.commit()
-                session.refresh(txn)
+                session.flush()
                 session.add(RiskAssessment(
-                    transaction_id=txn.transaction_id, risk_score=float(40 + i * 2),
-                    risk_level="HIGH", recommended_action="REVIEW",
-                    flags="", analysis="", id=None,
-                ) if False else RiskAssessment(
-                    transaction_id=txn.transaction_id, risk_score=float(40 + i * 2),
-                    risk_level="HIGH", recommended_action="REVIEW",
-                    flags="", analysis="",
+                    transaction_id=txn.transaction_id, risk_score=20.0 if big else 0.0,
+                    risk_level="LOW", recommended_action="APPROVE",
+                    flags="SUBSTANTIAL_AMOUNT" if big else "", analysis="",
+                    reasons=json.dumps([{"code": "SUBSTANTIAL_AMOUNT", "points": 20}] if big else []),
                 ))
-                # Analyst ground truth for half of them.
-                if i < 6:
+                if i < 6:  # analyst ground truth for half of them
                     session.add(InvestigationReport(
                         transaction_id=txn.transaction_id,
                         narrative="n", liability_assignment="CUSTOMER",
-                        status="REVERSED_BY_ANALYST" if i % 2 else "DISMISSED_BY_ANALYST",
+                        status="REVERSED_BY_ANALYST" if big else "DISMISSED_BY_ANALYST",
                     ))
             session.commit()
 
         service = ShadowReplayService()
-        report = service.replay(n_samples=50)
-        assert report["replayed_decisions"] >= 12
-        assert 0.0 <= report["agreement_rate"] <= 1.0
-        assert report["challenger_precision_on_confirmed"] is not None
-        assert report["promotion_guidance"]
+        report = service.replay(n_samples=12, version=version)
+        assert report["challenger"] == version
+        assert report["replayed_decisions"] == 12
+        # Every stored decision approved; the candidate flags the six large payments.
+        assert report["flips_would_flag"] == 6 and report["agreement_rate"] == 0.5
+        assert report["challenger_precision_on_confirmed"] == 1.0
+        assert report["challenger_recall_on_confirmed"] == 1.0
+        assert report["promotion_guidance"].startswith("INSUFFICIENT_CONFIRMED_LABELS")
+
+        request_id = service.start_replay(n_samples=12, version=version)
+        assert service.get_job(request_id)["status"] == "COMPLETED"  # stored, readable from any replica
 
 
 # ──────────────────────────── Bulk scoring ────────────────────────────
