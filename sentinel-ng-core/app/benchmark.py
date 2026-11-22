@@ -236,3 +236,97 @@ def markdown(report: Dict, title: str = "Detection benchmark") -> str:
         lines += ["", f"Latency per decision (in-process, includes storage): p50 {lat['p50']} ms, "
                       f"p95 {lat['p95']} ms, p99 {lat['p99']} ms."]
     return "\n".join(lines) + "\n"
+
+
+# ───────────────────────────── public datasets ─────────────────────────────
+# IBM AMLworld (Altman et al., NeurIPS 2023; Kaggle "IBM Transactions for Anti Money Laundering"):
+#   Timestamp, From Bank, Account, To Bank, Account, Amount Received, Receiving Currency,
+#   Amount Paid, Payment Currency, Payment Format, Is Laundering
+# SAML-D (Oztas et al., IEEE ICEBE 2023; Kaggle): Time, Date, Sender_account, Receiver_account,
+#   Amount, Payment_currency, Received_currency, Sender_bank_location, Receiver_bank_location,
+#   Payment_type, Is_laundering, Laundering_type
+# Both label laundering per transaction (about 0.1% of rows).
+
+AMLWORLD_CURRENCIES = {"US Dollar": "USD", "Euro": "EUR", "Yuan": "CNY", "Yen": "JPY", "UK Pound": "GBP",
+                       "Rupee": "INR", "Ruble": "RUB", "Canadian Dollar": "CAD", "Australian Dollar": "AUD",
+                       "Swiss Franc": "CHF", "Mexican Peso": "MXN", "Brazil Real": "BRL", "Shekel": "ILS",
+                       "Saudi Riyal": "SAR", "Bitcoin": "BTC"}
+AMLWORLD_CHANNELS = {"ACH": "ACH", "Wire": "SWIFT", "Cheque": "CHEQUE", "Credit Card": "CARD", "Cash": "CASH",
+                     "Reinvestment": "BANK_TRANSFER", "Bitcoin": "CRYPTO"}
+# Approximate September 2022 rates (units per USD): they only size foreign amounts for the thresholds.
+SEPT_2022_RATES = {"EUR": 1.0, "CNY": 6.95, "JPY": 143.0, "GBP": 0.88, "INR": 80.0, "RUB": 60.0, "CAD": 1.33,
+                   "AUD": 1.50, "CHF": 0.97, "MXN": 20.0, "BRL": 5.2, "ILS": 3.45, "SAR": 3.76, "BTC": 0.00005,
+                   "AED": 3.67, "NGN": 430.0, "TRY": 18.3, "MAD": 10.6, "PKR": 230.0, "ALL": 117.0}
+SAMLD_COUNTRIES = {"uk": "GB", "uae": "AE", "nigeria": "NG", "turkey": "TR", "morocco": "MA", "mexico": "MX",
+                   "spain": "ES", "pakistan": "PK", "albania": "AL", "italy": "IT", "germany": "DE",
+                   "netherlands": "NL", "france": "FR", "usa": "US", "india": "IN", "japan": "JP", "austria": "AT",
+                   "switzerland": "CH"}
+SAMLD_CURRENCY_WORDS = (("pound", "GBP"), ("euro", "EUR"), ("dirham", "AED"), ("dollar", "USD"), ("yen", "JPY"),
+                        ("rupee", "INR"), ("naira", "NGN"), ("lira", "TRY"), ("peso", "MXN"), ("franc", "CHF"),
+                        ("lek", "ALL"))
+
+
+def _amlworld_time(value: str) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.strptime(value.strip(), "%Y/%m/%d %H:%M").replace(tzinfo=timezone.utc).isoformat()
+
+
+def read_amlworld(path: str, limit: Optional[int] = None, warmup_fraction: float = 0.2) -> List[Row]:
+    rows: List[Row] = []
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        reader = csv.reader(handle)
+        header = next(reader)
+        col = {name: i for i, name in enumerate(header) if name not in ("Account",)}
+        accounts = [i for i, name in enumerate(header) if name.startswith("Account")]
+        for n, raw in enumerate(reader):
+            if limit and n >= limit:
+                break
+            sender = f"{raw[col['From Bank']]}:{raw[accounts[0]]}"
+            receiver = f"{raw[col['To Bank']]}:{raw[accounts[1]]}"
+            currency = AMLWORLD_CURRENCIES.get(raw[col["Payment Currency"]].strip(), "USD")
+            fmt = raw[col["Payment Format"]].strip()
+            payload = {"transaction_id": f"AW{n:09d}", "sender_id": sender, "receiver_id": receiver,
+                       "amount": float(raw[col["Amount Paid"]]), "currency": currency,
+                       "channel": AMLWORLD_CHANNELS.get(fmt, "BANK_TRANSFER"),
+                       "timestamp": _amlworld_time(raw[col["Timestamp"]])}
+            if fmt == "Bitcoin" or currency == "BTC":
+                payload["vasp_name"] = "crypto"
+            rows.append(Row(payload, int(raw[col["Is Laundering"]].strip() or 0)))
+    return _mark_warmup(rows, warmup_fraction)
+
+
+def read_samld(path: str, limit: Optional[int] = None, warmup_fraction: float = 0.2) -> List[Row]:
+    from datetime import datetime, timezone
+
+    rows: List[Row] = []
+    with open(path, newline="", encoding="utf-8-sig") as handle:
+        for n, raw in enumerate(csv.DictReader(handle)):
+            if limit and n >= limit:
+                break
+            raw = {k.strip().lower(): (v or "").strip() for k, v in raw.items()}
+            when = datetime.fromisoformat(f"{raw['date']}T{raw['time']}").replace(tzinfo=timezone.utc).isoformat()
+            word = raw.get("payment_currency", "").lower()
+            currency = next((code for key, code in SAMLD_CURRENCY_WORDS if key in word), "GBP")
+            payment_type = raw.get("payment_type", "").lower()
+            channel = ("CASH" if "cash" in payment_type else "CARD" if "card" in payment_type else
+                       "SWIFT" if "cross" in payment_type else "ACH" if "ach" in payment_type else
+                       "CHEQUE" if "cheque" in payment_type else "BANK_TRANSFER")
+            payload = {"transaction_id": f"SD{n:09d}", "sender_id": raw["sender_account"],
+                       "receiver_id": raw["receiver_account"], "amount": float(raw["amount"]), "currency": currency,
+                       "channel": channel, "timestamp": when}
+            country = SAMLD_COUNTRIES.get(raw.get("receiver_bank_location", "").lower())
+            if country:
+                payload["receiver_country"] = country
+            label = int(raw.get("is_laundering") or 0)
+            rows.append(Row(payload, label, fraud_type=(raw.get("laundering_type") or None) if label else None))
+    rows.sort(key=lambda r: r.payload["timestamp"])
+    return _mark_warmup(rows, warmup_fraction)
+
+
+def _mark_warmup(rows: List[Row], fraction: float) -> List[Row]:
+    """The first part of the period builds history; the rest is measured (causal, like production)."""
+    cut = int(len(rows) * max(0.0, min(fraction, 0.9)))
+    for r in rows[:cut]:
+        r.warmup = True
+    return rows

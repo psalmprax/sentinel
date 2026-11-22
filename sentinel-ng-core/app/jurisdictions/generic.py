@@ -7,7 +7,9 @@ mapping on its side or a gateway on the bank's side, not a new pack:
 
 Payee-name check (``{PREFIX}_NAME_CHECK_URL``)
     request  ``{"account": "DE89370400440532013000", "bank_code": "...", "name": "Adaeze Okafor"}``
-    response ``{"result": "MATCH" | "CLOSE_MATCH" | "NO_MATCH" | "NOT_POSSIBLE", "account_name": "..."}``
+    response ``{"result": "MATCH" | "CLOSE_MATCH" | "NO_MATCH" | "NOT_POSSIBLE", "account_name": "...",
+    "code": "<scheme code, optional>", "account_type": "personal" | "business"}``; the scheme's own codes
+    (VoP MTCH/CMTC/NMTC/NOAP, CoP MBAM/BANM/.../AC01) are understood too (app.payee_check)
     (``account_name`` is the holder's name the scheme may return on a close match)
 
 Identity (``{PREFIX}_IDENTITY_URL``)
@@ -77,11 +79,22 @@ class HTTPNameCheck:
                                      error=f"{self.scheme}_UNAVAILABLE: {str(exc)[:160]}")
         result = str(body.get("result", "")).upper()
         holder = body.get("account_name")
+        from ..payee_check import interpret
+
+        scheme = interpret(body.get("code") or result)
+        account_type = body.get("account_type")
+        if scheme:
+            result, account_type = scheme[0], account_type or scheme[1]
+        if result == "ACCOUNT_NOT_FOUND":
+            return NameInquiryResult(account_number=account_number, exists=False, available=True,
+                                     match={"verdict": "ACCOUNT_NOT_FOUND", "source": self.scheme},
+                                     error="ACCOUNT_NOT_FOUND")
         if result in ("NOT_POSSIBLE", "UNAVAILABLE", ""):
             return NameInquiryResult(account_number=account_number, account_name=holder, available=False,
                                      error=f"{self.scheme}_NOT_POSSIBLE")
         verdict = {"verdict": result if result in ("MATCH", "CLOSE_MATCH", "NO_MATCH") else "NO_MATCH",
-                   "source": self.scheme}
+                   "source": self.scheme, "account_type": account_type,
+                   "code": (body.get("code") or "").upper() or None}
         if expected_name and holder:
             local = name_match(expected_name, holder)
             if local:

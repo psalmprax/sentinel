@@ -1,5 +1,5 @@
 import re
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
@@ -77,7 +77,13 @@ class TransactionBase(SQLModel):
     receiver_country: Optional[str] = Field(default=None, max_length=2)
     # Scam signals the bank can send when it has them (each check is skipped when absent):
     # the payee-name check it ran (UK CoP, EU VoP, NIP name inquiry): MATCH | CLOSE_MATCH | NO_MATCH | UNAVAILABLE
-    payee_name_verdict: Optional[str] = Field(default=None, max_length=16)
+    payee_name_verdict: Optional[str] = Field(default=None, max_length=20)
+    # ... or the scheme's own code (VoP MTCH/CMTC/NMTC/NOAP, CoP MBAM/BANM/PANM/ANNM/AC01/...): app.payee_check
+    payee_check_code: Optional[str] = Field(default=None, max_length=8)
+    payee_account_type: Optional[str] = Field(default=None, max_length=10)   # personal | business
+    # Risk score of the receiving account from a network or consortium service (0-100), e.g. a
+    # payment network's receiving-account model or a mule-intelligence feed
+    payee_risk_score: Optional[float] = Field(default=None, ge=0, le=100)
     sender_balance: Optional[float] = Field(default=None)          # available balance before this payment
     # How the payment started: push | request_to_pay (UPI collect, Pix cobranca, RTP) | qr | standing_order | card
     initiation: Optional[str] = Field(default=None, max_length=20)
@@ -153,11 +159,52 @@ class TransactionIn(TransactionBase):
             return None
         verdict = str(value).strip().upper().replace(" ", "_")
         aliases = {"FULL_MATCH": "MATCH", "MATCHED": "MATCH", "PARTIAL_MATCH": "CLOSE_MATCH", "CLOSE": "CLOSE_MATCH",
-                   "MISMATCH": "NO_MATCH", "NOT_MATCHED": "NO_MATCH", "NOT_CHECKED": "UNAVAILABLE"}
+                   "MISMATCH": "NO_MATCH", "NOT_MATCHED": "NO_MATCH", "NOT_CHECKED": "UNAVAILABLE",
+                   "NOT_POSSIBLE": "UNAVAILABLE"}
         verdict = aliases.get(verdict, verdict)
-        if verdict not in ("MATCH", "CLOSE_MATCH", "NO_MATCH", "UNAVAILABLE"):
-            raise ValueError("payee_name_verdict must be MATCH, CLOSE_MATCH, NO_MATCH or UNAVAILABLE")
+        from .payee_check import VERDICTS, interpret
+
+        if verdict not in VERDICTS:
+            known = interpret(verdict)  # a scheme code sent in the verdict field
+            if known:
+                return known[0]
+            raise ValueError("payee_name_verdict must be MATCH, CLOSE_MATCH, NO_MATCH, ACCOUNT_NOT_FOUND or "
+                             "UNAVAILABLE (or send the scheme's code as payee_check_code)")
         return verdict
+
+    @field_validator("payee_check_code", mode="before")
+    @classmethod
+    def _check_code(cls, value):
+        if value in (None, ""):
+            return None
+        from .payee_check import interpret
+
+        code = str(value).strip().upper()
+        if interpret(code) is None:
+            raise ValueError("payee_check_code must be a VoP code (MTCH, CMTC, NMTC, NOAP) or a CoP code "
+                             "(MBAM, BANM, PANM, BAMM, PAMM, ANNM, AC01, IVCR, ACNS, OPTO, CASS, SCNS, SCNF)")
+        return code
+
+    @field_validator("payee_account_type", mode="before")
+    @classmethod
+    def _account_type(cls, value):
+        if value in (None, ""):
+            return None
+        kind = str(value).strip().lower()
+        if kind not in ("personal", "business"):
+            raise ValueError("payee_account_type must be personal or business")
+        return kind
+
+    @model_validator(mode="after")
+    def _from_scheme_code(self):
+        """A scheme code fills in the verdict and, for CoP, the account type."""
+        from .payee_check import interpret
+
+        known = interpret(self.payee_check_code)
+        if known:
+            self.payee_name_verdict = self.payee_name_verdict or known[0]
+            self.payee_account_type = self.payee_account_type or known[1]
+        return self
 
     @field_validator("initiation", mode="before")
     @classmethod

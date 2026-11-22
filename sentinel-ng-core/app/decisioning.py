@@ -75,6 +75,16 @@ REASON_TEXT = {
     "SIM_SWAP_RECENT": "The customer's SIM card was changed recently",
     "STRUCTURING_BELOW_THRESHOLD": "Repeated payments just under the reporting threshold (structuring)",
     "ESTABLISHED_PAYEE": "Long-standing payee paid similar amounts before",
+    "PAYEE_ACCOUNT_NOT_FOUND": "The payee-name check says the account doesn't exist",
+    "PAYEE_RISK_HIGH": "The receiving account scores high on a network risk model",
+    "FIRST_EVER_CRYPTO_PAYMENT": "The customer's first payment to a crypto-asset provider",
+    "INVESTMENT_TO_PERSONAL_ACCOUNT": "An investment payment to a personal account",
+    "EARLY_ESCALATION": "Second, much larger payment to a payee first paid this week",
+    "ROUND_TRIP_CYCLE": "Money going back round to an account it came from",
+    "SCATTER_GATHER_PATTERN": "Several accounts fed by one source all paying the same receiver",
+    "FAN_OUT_BURST": "Money split across many new payees in a day",
+    "NEW_ACCOUNT_COLLECTING": "A new account collecting money from many new payers",
+    "INBOUND_FAN_IN": "Money arriving from many new payers in a day",
 }
 
 # Codes raised outside this module (scorers, onboarding, card and voice checks), for coverage reports.
@@ -437,7 +447,10 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
                          f"({family.replace('_', ' ').lower()} scam wording)")
         reason["family"] = family
         out.append(reason)
-    if inflow or receiver_allowed:
+    if inflow:
+        out.extend(_inbound_mule_signals(session, txn, rules))
+        return out
+    if receiver_allowed:
         return out
 
     # The bank's own payee-name check (CoP / VoP / NIP name inquiry)
@@ -447,6 +460,17 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
                            "account holder's name (payee-name check)"))
     elif verdict == "CLOSE_MATCH":
         out.append(_reason("PAYEE_NAME_MISMATCH", 10, detail="The payee name only partly matches the account holder"))
+    elif verdict == "ACCOUNT_NOT_FOUND":
+        out.append(_reason("PAYEE_ACCOUNT_NOT_FOUND", 30, detail="The payee-name check says this account doesn't "
+                           "exist: the details are wrong or were changed by someone else"))
+
+    # Receiving-account risk from a network or consortium model (the strongest early scam signal:
+    # it sees the payee's activity across banks, which the sending bank can't)
+    payee_risk = getattr(txn, "payee_risk_score", None)
+    if payee_risk is not None and payee_risk >= 40:
+        points = 35 if payee_risk >= 80 else 20 if payee_risk >= 60 else 10
+        out.append(_reason("PAYEE_RISK_HIGH", points, detail=f"The receiving account scores {payee_risk:.0f}/100 "
+                           "on the network's receiving-account risk model"))
 
     # Invoice / mandate redirection: a payee the customer pays by name, now at a different account
     name = getattr(txn, "receiver_name", None)
@@ -528,6 +552,34 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
         out.append(_reason("CRYPTO_ON_RAMP", 15, detail="Payment to a crypto-asset exchange or wallet provider"
                            + (f" ({txn.vasp_name})" if getattr(txn, "vasp_name", None) else "")))
 
+    crypto = bool(getattr(txn, "vasp_name", None) or (getattr(txn, "mcc", None) or "") in CRYPTO_MCCS)
+    if crypto:
+        earlier_crypto = session.exec(
+            select(Transaction.transaction_id).where(
+                Transaction.sender_id == txn.sender_id, Transaction.transaction_id != txn.transaction_id,
+                or_(Transaction.vasp_name.is_not(None), Transaction.mcc.in_(list(CRYPTO_MCCS)))).limit(1)).first()
+        if earlier_crypto is None and profile.get("count", 0) >= 3:
+            out.append(_reason("FIRST_EVER_CRYPTO_PAYMENT", 10, detail="The customer's first payment to a crypto-asset "
+                               "provider (investment scams often start with one)"))
+
+    # "Investment" money into a personal account: real investment firms use business accounts
+    investment_wording = any(r.get("family") == "INVESTMENT" for r in out)
+    if getattr(txn, "payee_account_type", None) == "personal" and (investment_wording or crypto):
+        out.append(_reason("INVESTMENT_TO_PERSONAL_ACCOUNT", 20, detail="An investment payment to a personal "
+                           "account: regulated firms take investments into business accounts"))
+
+    # Early escalation: the second, much bigger payment to a payee first paid this week, with an
+    # investment context (the third payment is caught by ESCALATING_PAYMENTS_NEW_PAYEE)
+    if len(history) == 1 and history[0][1] >= _cutoff(7 * 24) and txn.amount >= 1.5 * history[0][0] and (
+            crypto or investment_wording or getattr(txn, "payee_account_type", None) == "personal"
+            or (payee_risk or 0) >= 40):
+        out.append(_reason("EARLY_ESCALATION", 15, detail=f"Second payment to a payee first paid this week, "
+                           f"{txn.amount / max(history[0][0], 1):.1f}x the first"))
+
+    # Laundering motifs (the patterns public AML benchmarks plant): round trips, scatter-gather, fan-out
+    if rules.get("graph_motifs_enabled", True):
+        out.extend(_motif_signals(session, txn, amount_floor))
+
     # New payee abroad
     country = getattr(txn, "receiver_country", None)
     if country and new_payee:
@@ -551,6 +603,90 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
             points = 40 if (new_payee or "NEW_DEVICE_FOR_CUSTOMER" in existing) else 25
             out.append(_reason("SIM_SWAP_RECENT", points, detail=f"The customer's SIM was changed in the last "
                                f"{check['max_age_hours']} hours (mobile operator)"))
+    return out
+
+
+def _payers(session: Session, account: str, since: str, limit: int = 50) -> List[Tuple[str, float]]:
+    return list(session.exec(
+        select(Transaction.sender_id, reporting_amount())
+        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+        .where(Transaction.receiver_id == account, RiskAssessment.created_at >= since)
+        .order_by(RiskAssessment.id.desc()).limit(limit)).all())
+
+
+def _motif_signals(session: Session, txn: Transaction, amount_floor: float) -> List[Dict[str, Any]]:
+    """Laundering shapes around this payment, from stored payments (bounded queries, 7-day window)."""
+    out: List[Dict[str, Any]] = []
+    since = _cutoff(7 * 24)
+    sender, receiver = txn.sender_id, txn.receiver_id
+    payers_of_sender = {p for p, _ in _payers(session, sender, since)}
+    # Round trip: the money comes back to whoever sent it (receiver -> sender, or receiver -> X -> sender)
+    cycle = receiver in payers_of_sender
+    if not cycle:
+        for middle in list(payers_of_sender)[:20]:
+            if receiver in {p for p, _ in _payers(session, middle, since, 20)}:
+                cycle = True
+                break
+    if cycle and txn.amount >= amount_floor:
+        out.append(_reason("ROUND_TRIP_CYCLE", 25, detail="Money is going back round to an account it came from "
+                           "(a cycle of payments within 7 days: layering)"))
+    # Scatter-gather: one source paid several accounts which now all pay the same receiver
+    gather_since = _cutoff(72)
+    payers_of_receiver = {p for p, _ in _payers(session, receiver, gather_since)} | {sender}
+    if len(payers_of_receiver) >= 3:
+        sources: Dict[str, int] = {}
+        for p in list(payers_of_receiver)[:25]:
+            for g, _ in _payers(session, p, gather_since, 20):
+                if g != receiver:
+                    sources[g] = sources.get(g, 0) + 1
+        top = max(sources.values(), default=0)
+        if top >= 3:
+            out.append(_reason("SCATTER_GATHER_PATTERN", 30, detail=f"{top} accounts paid by one source are all paying "
+                               "this receiver within 72 hours (scatter-gather layering)"))
+    # Fan-out burst: splitting money across many new payees in a day
+    day = _cutoff(24)
+    recent = session.exec(
+        select(Transaction.receiver_id)
+        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+        .where(Transaction.sender_id == sender, RiskAssessment.created_at >= day).distinct().limit(100)).all()
+    targets = set(recent) | {receiver}
+    if len(targets) >= 6:
+        older = set(session.exec(
+            select(Transaction.receiver_id)
+            .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+            .where(Transaction.sender_id == sender, RiskAssessment.created_at < day,
+                   Transaction.receiver_id.in_(list(targets))).distinct()).all())
+        new_targets = targets - older
+        if len(new_targets) >= 6:
+            out.append(_reason("FAN_OUT_BURST", 20, detail=f"Paid {len(new_targets)} new payees in 24 hours "
+                               "(splitting money across accounts)"))
+    return out
+
+
+def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Receiving-bank checks on money arriving for our customer. Mule accounts pass money on within
+    hours, so they must be caught on the inbound payment itself."""
+    from .payment_controls import PaymentPreference
+
+    out: List[Dict[str, Any]] = []
+    account = txn.receiver_id
+    day = _cutoff(24)
+    payers = _payers(session, account, day, 200)
+    distinct = {p for p, _ in payers} | {txn.sender_id}
+    known = set(session.exec(
+        select(Transaction.sender_id)
+        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+        .where(Transaction.receiver_id == account, RiskAssessment.created_at < day,
+               Transaction.sender_id.in_(list(distinct))).distinct()).all())
+    new_payers = distinct - known
+    pref = session.get(PaymentPreference, account)
+    young = bool(pref and pref.opened_at and pref.opened_at >= _cutoff(90 * 24))
+    received = sum(a for _, a in payers) + txn.amount
+    if young and len(new_payers) >= 3 and received >= float(rules.get("pass_through_min_amount", 0) or 0):
+        out.append(_reason("NEW_ACCOUNT_COLLECTING", 25, detail=f"An account opened in the last 90 days has received "
+                           f"money from {len(new_payers)} new payers today: the shape of a mule account"))
+    elif len(new_payers) >= 5:
+        out.append(_reason("INBOUND_FAN_IN", 15, detail=f"Money from {len(new_payers)} new payers in 24 hours"))
     return out
 
 

@@ -147,12 +147,14 @@ async def regulatory_export(request: Request, session: Session = Depends(get_ses
                 raise HTTPException(status_code=422, detail=f"{label} must be YYYY-MM-DD")
     audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="regulatory_return",
                      resource_id=pack.code, details={"start_date": start_date, "end_date": end_date})
+    from .reporting_formats import FORMATS
+
     reporter = pack.regulatory
-    if report_format == "goaml":
-        from .reporting_formats import GoAMLReporter
-        reporter = GoAMLReporter()
+    if report_format in FORMATS:
+        reporter = FORMATS[report_format]()
     elif report_format not in (None, "", "default"):
-        raise HTTPException(status_code=422, detail="format must be 'default' (the pack's return) or 'goaml'")
+        raise HTTPException(status_code=422, detail="format must be 'default' (the pack's return) or one of "
+                                                    + ", ".join(sorted(FORMATS)))
     content = reporter.export_regulatory_csv(session, start_date=start_date, end_date=end_date)
     from fastapi.responses import Response as RawResponse
     media = getattr(reporter, "media_type", "text/csv")

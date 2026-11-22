@@ -43,13 +43,15 @@ POST /v1/sanctions/screen                   # {"name": "...", "country": "DE"}
 POST /v1/sanctions/clearances               # {"name", "source", "ref", "reason"}: a cleared false positive
 GET  /v1/typologies                         # the scam / fraud typology catalogue
 GET  /v1/typologies/coverage                # per typology: live signals and missing data
-GET  /v1/admin/regulatory/export?format=goaml
+GET  /v1/admin/regulatory/export?format=goaml      # or fincen (BSA XML batch), fincen_worksheet, uk_sar
 ```
 
 `POST /v1/score` accepts `sender_name`, `receiver_name`, `sender_country`, `receiver_country`,
 `payee_name_verdict` (`MATCH` | `CLOSE_MATCH` | `NO_MATCH` | `UNAVAILABLE`), `sender_balance`,
 `initiation` (`push` | `request_to_pay` | `qr` | `standing_order` | `card` | `direct_debit`) and
-`sender_phone` (E.164). The response adds `typologies`: the likely scam or fraud types, most
+`sender_phone` (E.164), plus `payee_check_code` (the VoP or CoP scheme code), `payee_account_type`
+(`personal` | `business`) and `payee_risk_score` (0-100, from a receiving-account risk service). The
+response adds `typologies`: the likely scam or fraud types, most
 likely first, each with its confidence and the signals that matched.
 
 ### Confirmation of payee

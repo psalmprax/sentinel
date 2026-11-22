@@ -73,22 +73,23 @@ CATALOGUE: List[Typology] = [
     _t("INVESTMENT", "Investment and crypto scam (incl. 'pig butchering')", APP,
        "A fake platform, adviser or new online 'friend' promises high or guaranteed returns; the victim pays more and "
        "more, often via a crypto exchange, and can never withdraw.",
-       ["ESCALATING_PAYMENTS_NEW_PAYEE", "CRYPTO_ON_RAMP", "SCAM_NARRATIVE:INVESTMENT", "AMOUNT_SPIKE_VS_PROFILE",
+       ["ESCALATING_PAYMENTS_NEW_PAYEE", "INVESTMENT_TO_PERSONAL_ACCOUNT", "SCAM_NARRATIVE:INVESTMENT",
+        "EARLY_ESCALATION", "FIRST_EVER_CRYPTO_PAYMENT", "CRYPTO_ON_RAMP", "PAYEE_RISK_HIGH", "AMOUNT_SPIKE_VS_PROFILE",
         "FIRST_TIME_BENEFICIARY", "CONSORTIUM_REPORTED"],
-       data=["vasp_name or mcc", "description"],
+       data=["vasp_name or mcc", "description", "payee_check_code / payee_account_type", "payee_risk_score"],
        warning="Guaranteed or very high returns are a sign of a scam. Check the firm with your financial regulator first."),
     _t("ROMANCE", "Romance scam", APP,
        "Someone met online builds a relationship, then needs money for a ticket, visa, hospital bill or customs fee; "
        "requests repeat and grow.",
-       ["ESCALATING_PAYMENTS_NEW_PAYEE", "SCAM_NARRATIVE:ROMANCE", "SCAM_NARRATIVE:ADVANCE_FEE", "FIRST_TIME_BENEFICIARY",
-        "CROSS_BORDER_NEW_PAYEE"],
+       ["ESCALATING_PAYMENTS_NEW_PAYEE", "SCAM_NARRATIVE:ROMANCE", "SCAM_NARRATIVE:ADVANCE_FEE", "EARLY_ESCALATION",
+        "PAYEE_RISK_HIGH", "FIRST_TIME_BENEFICIARY", "CROSS_BORDER_NEW_PAYEE"],
        data=["description", "receiver_country"],
        warning="Never send money to someone you have only met online, however long you have been talking."),
     _t("PURCHASE", "Purchase / marketplace scam", APP,
        "Goods, a pet, tickets or a car advertised online are paid for by bank transfer and never arrive.",
-       ["SCAM_NARRATIVE:PURCHASE", "FIRST_TIME_BENEFICIARY", "MULE_FAN_IN_PATTERN", "CONSORTIUM_REPORTED",
-        "PAYEE_NAME_MISMATCH"],
-       data=["description", "payee_name_verdict"],
+       ["PAYEE_RISK_HIGH", "SCAM_NARRATIVE:PURCHASE", "MULE_FAN_IN_PATTERN", "CONSORTIUM_REPORTED",
+        "PAYEE_NAME_MISMATCH", "FIRST_TIME_BENEFICIARY"],
+       data=["payee_risk_score", "description", "payee_name_verdict"],
        warning="Pay for goods from strangers with a card or the platform's own checkout, which can protect you."),
     _t("RENTAL_DEPOSIT", "Rental / accommodation deposit scam", APP,
        "A flat or holiday home that doesn't exist (or isn't theirs) is 'reserved' with a deposit.",
@@ -98,8 +99,8 @@ CATALOGUE: List[Typology] = [
     _t("INVOICE_REDIRECTION", "Invoice / mandate redirection (business e-mail compromise)", APP,
        "A criminal who has read a supplier's or solicitor's e-mail sends 'new bank details'; the next invoice is paid "
        "to the criminal.",
-       ["PAYEE_DETAILS_CHANGED", "PAYEE_NAME_MISMATCH", "SCAM_NARRATIVE:BANK_DETAILS_CHANGE", "FIRST_TIME_BENEFICIARY",
-        "AMOUNT_SPIKE_VS_PROFILE"],
+       ["PAYEE_DETAILS_CHANGED", "PAYEE_NAME_MISMATCH", "SCAM_NARRATIVE:BANK_DETAILS_CHANGE", "PAYEE_ACCOUNT_NOT_FOUND",
+        "FIRST_TIME_BENEFICIARY", "AMOUNT_SPIKE_VS_PROFILE"],
        data=["receiver_name", "payee_name_verdict"],
        warning="Bank details changed by e-mail? Call the supplier on a number you already have before paying."),
     _t("PAYROLL_DIVERSION", "Payroll / salary diversion", APP,
@@ -176,7 +177,8 @@ CATALOGUE: List[Typology] = [
        "A fraudster's QR sticker is placed over a merchant's or parking meter's, diverting the payment.",
        ["PAYEE_NAME_MISMATCH", "MULE_FAN_IN_PATTERN"],
        regions=("GLOBAL",), rails=("PIX", "UPI", "NQR", "PAYNOW"), data=["initiation", "payee_name_verdict"],
-       warning="Check the name shown before you confirm a QR payment."),
+       warning="Check the name shown before you confirm a QR payment.",
+       prior=0.6),  # a name mismatch alone is far more often another scam; QR context confirms it
     _t("PIX_SCAM", "Pix scams (fake relative, scheduled Pix, fake bank agent)", APP,
        "Brazil's instant Pix is targeted with WhatsApp impersonation of relatives and fake bank staff.",
        ["SCAM_NARRATIVE:FAMILY", "SCAM_COACHING_PATTERN", "FIRST_TIME_BENEFICIARY", "ACCOUNT_DRAIN"],
@@ -246,11 +248,15 @@ CATALOGUE: List[Typology] = [
     # ── Mules and laundering ──
     _t("MONEY_MULE", "Money mule account", MULE,
        "An account (often recruited through a 'job' or rented out) collects scam proceeds and passes them on.",
-       ["MULE_FAN_IN_PATTERN", "RAPID_PASS_THROUGH", "INFLOW_SPIKE_VS_PROFILE", "CONSORTIUM_REPORTED",
-        "KNOWN_MULE_NETWORK_LINK", "POTENTIAL_AML_LAYERING_PATTERN"]),
+       ["NEW_ACCOUNT_COLLECTING", "RAPID_PASS_THROUGH", "MULE_FAN_IN_PATTERN", "INBOUND_FAN_IN",
+        "SCATTER_GATHER_PATTERN", "INFLOW_SPIKE_VS_PROFILE", "CONSORTIUM_REPORTED", "KNOWN_MULE_NETWORK_LINK",
+        "POTENTIAL_AML_LAYERING_PATTERN"]),
+    _t("LAYERING", "Layering through round trips and scatter-gather", MULE,
+       "Funds are cycled through several accounts, or split out and gathered back, to hide where they came from.",
+       ["ROUND_TRIP_CYCLE", "SCATTER_GATHER_PATTERN", "FAN_OUT_BURST", "RAPID_PASS_THROUGH"]),
     _t("STRUCTURING", "Structuring / smurfing", MULE,
        "Amounts are split to stay just under a reporting threshold.",
-       ["STRUCTURING_BELOW_THRESHOLD", "ROUND_SUM_STRUCTURING_SUSPICION", "VELOCITY_LIMIT_EXCEEDED"]),
+       ["STRUCTURING_BELOW_THRESHOLD", "ROUND_SUM_STRUCTURING_SUSPICION", "FAN_OUT_BURST", "VELOCITY_LIMIT_EXCEEDED"]),
     _t("CRYPTO_CASH_OUT", "Crypto off-ramp / sanctioned wallets", MULE,
        "Proceeds are moved to crypto exchanges, mixers or sanctioned wallets.",
        ["SANCTIONED_WALLET_MATCH", "CHAIN_INTEL_HIGH_RISK_WALLET", "HIGH_RISK_CRYPTO_VASP", "CRYPTO_ON_RAMP",
@@ -473,8 +479,9 @@ def infer(reasons: Sequence[Dict], region: Optional[str] = None, limit: int = 3)
         if not matched or not any(code in signature for code in typ.indicators[:3]):
             continue
         weight = sum(1.0 / (1 + typ.indicators.index(code) * 0.5) for code in matched)
-        # At least four indicators' worth, so a typology with a short list isn't favoured for it
-        possible = sum(1.0 / (1 + i * 0.5) for i in range(max(4, len(typ.indicators))))
+        # The same yardstick for every typology (its four strongest signals), so a long, thorough
+        # indicator list isn't penalised and a short one isn't favoured
+        possible = sum(1.0 / (1 + i * 0.5) for i in range(4))
         confidence = min(0.95, (0.25 + 0.7 * weight / possible + 0.05 * (len(matched) - 1)) * typ.prior)
         ranked.append({"code": typ.code, "name": typ.name, "family": typ.family, "confidence": round(confidence, 2),
                        "matched": matched, "warning": typ.warning or None})

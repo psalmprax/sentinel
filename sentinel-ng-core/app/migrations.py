@@ -75,6 +75,9 @@ ADDITIVE_COLUMNS = [
     ("transaction", "sender_balance", "FLOAT"),
     ("transaction", "initiation", "VARCHAR(20)"),
     ("transaction", "sender_phone", "VARCHAR(20)"),
+    ("transaction", "payee_check_code", "VARCHAR(8)"),
+    ("transaction", "payee_account_type", "VARCHAR(10)"),
+    ("transaction", "payee_risk_score", "FLOAT"),
     # Tenant scoping for the platform tables merged from stage
     ("entity_link", "tenant_id", "VARCHAR(64)"),
     ("behavior_profile", "tenant_id", "VARCHAR(64)"),

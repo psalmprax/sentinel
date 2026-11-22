@@ -450,7 +450,7 @@ class TestReporting:
     def test_fincen_and_uk_worksheets(self, pack):
         txn_id = self._confirmed_case()
         pack("us")
-        us = client.get("/v1/admin/regulatory/export", headers=MASTER)
+        us = client.get("/v1/admin/regulatory/export", params={"format": "fincen_worksheet"}, headers=MASTER)
         assert us.status_code == 200 and "suspicious_activity_category" in us.text.splitlines()[0] and txn_id in us.text
         pack("uk")
         uk = client.get("/v1/admin/regulatory/export", headers=MASTER)

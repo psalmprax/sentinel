@@ -26,13 +26,23 @@ Global platform and scam typologies.
 - `POST /v1/sanctions/screen` for onboarding and beneficiary checks; `GET /v1/admin/sanctions/lists` shows loaded lists against the market's required ones.
 
 ### Scam typologies
-- A catalogue of **40 scam and fraud typologies** (docs/SCAM_TYPOLOGIES.md): push-payment scams (safe account, impersonation, investment and pig butchering, romance, purchase, rental, invoice redirection, payroll diversion, CEO fraud, advance fee, prizes, job and task scams, family emergency, tech support, "sent by mistake" reversals, fake alerts, recovery, charity, sextortion, loan apps, collect-request and QR scams, Pix scams, elder exploitation), account takeover (SIM swap, phishing, remote access, malware, insider), card, first-party, identity, mules and laundering, with regional variants.
+- A catalogue of **41 scam and fraud typologies** (docs/SCAM_TYPOLOGIES.md): push-payment scams (safe account, impersonation, investment and pig butchering, romance, purchase, rental, invoice redirection, payroll diversion, CEO fraud, advance fee, prizes, job and task scams, family emergency, tech support, "sent by mistake" reversals, fake alerts, recovery, charity, sextortion, loan apps, collect-request and QR scams, Pix scams, elder exploitation), account takeover (SIM swap, phishing, remote access, malware, insider), card, first-party, identity, mules and laundering, with regional variants.
 - Every decision names the likely typologies (`typologies` in the response), and customer warnings are specific to the scam.
 - New signals, each used only when the payment carries the data: **scam wording in 16 languages**; **payee-name mismatch** from the bank's CoP/VoP check; **changed bank details** for a payee paid before by name (invoice redirection); **sending on money just received** to someone else; **escalating payments** to a recently added payee; **account draining**; **crypto on-ramps**; **new payee abroad**; **approving a payment request** from a new requester; **structuring** under the reporting threshold; **operator SIM-swap check** through the CAMARA SIM Swap API; and **established payee** (lowers the risk of large payments to long-standing payees).
 - `GET /v1/typologies/coverage` shows, per typology, which signals this deployment raises and what data or integration is missing. Extend the catalogue and lexicon without a release (`TYPOLOGY_EXTRA_PATH`, `SCAM_LEXICON_PATH`).
 
 ### Benchmarking
 - `scripts/benchmark.py` replays labelled history through the full pipeline on a throwaway database, using each payment's own time for every window, and reports recall, precision, false positives per fraud caught, value caught, AUC, recall at fixed alert rates, latency, and a head-to-head with the bank's current system at the same alert volume. See docs/BENCHMARK.md for the comparison protocol and the synthetic results.
+
+### Research round (docs/RESEARCH.md)
+- **Payee-check scheme codes**: send the EU VoP code (MTCH, CMTC, NMTC, NOAP) or UK CoP reason code (MBAM, BANM, PANM, BAMM, PAMM, ANNM, AC01, IVCR, ACNS, OPTO, CASS, SCNS, SCNF) as `payee_check_code`; the verdict and, for CoP, the payee's account type follow. `AC01` raises `PAYEE_ACCOUNT_NOT_FOUND`.
+- **Earlier investment and romance scam detection**: `payee_risk_score` from a network or consortium receiving-account model (`PAYEE_RISK_HIGH`), `INVESTMENT_TO_PERSONAL_ACCOUNT`, `FIRST_EVER_CRYPTO_PAYMENT`, and `EARLY_ESCALATION` on the second payment.
+- **Receiving-side mule detection** on incoming payments: `NEW_ACCOUNT_COLLECTING`, `INBOUND_FAN_IN`; the funds are held for review.
+- **Laundering motifs** from the AMLworld benchmark's patterns: `ROUND_TRIP_CYCLE`, `SCATTER_GATHER_PATTERN`, `FAN_OUT_BURST`, and a `LAYERING` typology.
+- **FinCEN SAR XML batch** (`fc2:EFilingBatchXML`, SARX) for the US pack, from FinCEN's XML user guide; goAML puts the bank's client on the correct side for incoming payments and maps indicators through `GOAML_INDICATOR_MAP`. Export formats: `default`, `goaml`, `fincen`, `fincen_worksheet`, `uk_sar`.
+- **Public benchmarks**: `scripts/benchmark.py --amlworld` / `--samld` read IBM AMLworld and SAML-D directly.
+- Typology ranking uses one yardstick for every typology (thorough indicator lists are no longer penalised).
+- Schema: revision `0006_v27r`.
 
 ### Changed behaviour
 - New payload fields (all optional): `sender_name`, `receiver_name`, `sender_country`, `receiver_country`, `payee_name_verdict`, `sender_balance`, `initiation`, `sender_phone`. `currency` is validated (ISO 4217 or a 4-5 letter digital currency) and defaults to the reporting currency.

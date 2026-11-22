@@ -208,6 +208,8 @@ async def typology_coverage(session: Session = Depends(get_session)):
         "location": seen("location"), "mcc": seen("mcc"), "ussd_imsi": seen("ussd_imsi"),
         "sender_phone + SIM_SWAP_API_URL (CAMARA)": seen("sender_phone") and sim_swap_configured(),
         "sender_name / receiver_name": seen("sender_name") or seen("receiver_name"),
+        "payee_check_code / payee_account_type": seen("payee_check_code") or seen("payee_account_type"),
+        "payee_risk_score": seen("payee_risk_score"),
         "sanctions lists loaded": await run_in_threadpool(screener.loaded),
         "3-D Secure results": os.getenv("THREEDS_ENABLED", "false").lower() == "true",
         "liveness": os.getenv("LIVENESS_ENABLED", "false").lower() == "true",

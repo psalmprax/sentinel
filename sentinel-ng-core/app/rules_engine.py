@@ -148,6 +148,8 @@ RULE_SPECS: Dict[str, RuleSpec] = {
                  "Scam typology signals: scam wording in 16 languages, payee-name mismatch, changed bank details, "
                  "reversal requests, escalating payments, account draining, crypto on-ramps, request-to-pay "
                  "approvals", "behaviour"),
+        RuleSpec("graph_motifs_enabled", True, bool,
+                 "Laundering shapes around each payment: round trips, scatter-gather and fan-out bursts", "behaviour"),
         RuleSpec("sim_swap_check_enabled", True, bool,
                  "Ask the mobile operator (CAMARA SIM Swap API, SIM_SWAP_API_URL) whether the customer's SIM was "
                  "changed recently, when the payment carries sender_phone", "behaviour"),

@@ -60,6 +60,22 @@ A claim such as "beats the incumbent 95% of the time" should be stated as one of
 on that protocol, for example *right on 95% of the payments where the two systems disagree*, or
 *catches more fraud at the same alert volume in 95% of bootstrap samples*.
 
+## Public datasets (independent of Sentinel)
+
+```bash
+# IBM AMLworld (Kaggle: "IBM Transactions for Anti Money Laundering"), e.g. HI-Small_Trans.csv
+python scripts/benchmark.py --amlworld HI-Small_Trans.csv --limit 500000 --out reports/aml
+# SAML-D (Kaggle: SAML-D)
+python scripts/benchmark.py --samld SAML-D.csv --limit 500000 --out reports/samld
+```
+
+Both label laundering per transaction (about 0.1%). The first 20% of the period builds history and
+isn't measured (`--warmup-fraction`). They run as an international deployment, in USD for AMLworld
+and GBP for SAML-D, with approximate 2022 exchange rates. They measure the anti-money-laundering
+side (mules, layering, structuring), not push-payment scams. Replay runs at about 15 ms per
+payment, so use `--limit` or a time slice: the full HI-Small set is 5m rows. These files can't be
+downloaded from this build environment, so the numbers are yours to produce. Please add them here.
+
 ## Synthetic scenarios
 
 ```bash
@@ -72,18 +88,18 @@ genuine payments) plus seven scam scenarios, and a rules-only stand-in for a leg
 end to end. It says nothing about real-world rates, and the stand-in is not any vendor's
 product.** The scenarios were written by the same team as the detectors.
 
-Result on 10,000 payments (443 fraud), 2.7:
+Result on 10,000 payments (443 fraud), 2.7 after the research round (before it in brackets):
 
 | | Sentinel | Rules-only stand-in |
 |---|---|---|
-| Alert rate | 6.2% | 3.0% |
-| Fraud caught | 65.2% | 6.8% |
-| Precision | 46.8% | 10.1% |
-| False positives per fraud caught | 1.13 | 8.93 |
-| Fraud value caught | 92.5% | 37.8% |
-| ROC AUC | 0.927 | n/a |
+| Alert rate | 6.3% (6.2%) | 3.0% |
+| Fraud caught | 69.1% (65.2%) | 6.8% |
+| Precision | 48.3% (46.8%) | 10.1% |
+| False positives per fraud caught | 1.07 (1.13) | 8.93 |
+| Fraud value caught | 93.3% (92.5%) | 37.8% |
+| ROC AUC | 0.928 (0.927) | n/a |
 | Fraud caught at the stand-in's alert volume | 33.0% | 6.8% |
-| Right when the two disagree | 78.5% | |
+| Right when the two disagree | 79.5% (78.5%) | |
 
 | Scenario | Caught | Typology named |
 |---|---|---|
@@ -92,7 +108,7 @@ Result on 10,000 payments (443 fraud), 2.7:
 | Safe-account scam | 100% | 100% |
 | Money mule cash-out | 100% | 100% |
 | Advance fee | 100% | 100% |
-| Investment scam (escalating payments) | 45% | 71% |
+| Investment scam (escalating payments) | 54% (45%) | 71% |
 | Purchase scam with no tell-tale signal | 2% | 0% |
 
 What it shows, honestly:

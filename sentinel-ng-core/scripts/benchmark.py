@@ -120,9 +120,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--input", help="labelled CSV (see app/benchmark.py for columns)")
+    source.add_argument("--amlworld", help="IBM AMLworld *_Trans.csv (Kaggle: IBM Transactions for AML)")
+    source.add_argument("--samld", help="SAML-D CSV (Kaggle: SAML-D)")
     source.add_argument("--synthetic", type=int, help="generate this many synthetic payments")
     parser.add_argument("--out", default="benchmark-report", help="directory for report.json and report.md")
     parser.add_argument("--jurisdiction", default=os.getenv("SENTINEL_JURISDICTION", "ng"))
+    parser.add_argument("--limit", type=int, help="only the first N rows of a public dataset (they are millions)")
+    parser.add_argument("--warmup-fraction", type=float, default=0.2,
+                        help="share of a public dataset replayed to build history but not measured")
     args = parser.parse_args()
 
     work = tempfile.mkdtemp(prefix="sentinel-bench-")
@@ -141,9 +146,19 @@ def main() -> int:
     from app import benchmark
     from app.main import app
 
+    if args.amlworld or args.samld:
+        # Public AML datasets: an international deployment in the dataset's main currency
+        os.environ["SENTINEL_JURISDICTION"] = "intl"
+        os.environ["SENTINEL_REPORTING_CURRENCY"] = "USD" if args.amlworld else "GBP"
     if args.input:
         rows = benchmark.read_csv(args.input)
         title = f"Detection benchmark: {Path(args.input).name}"
+    elif args.amlworld:
+        rows = benchmark.read_amlworld(args.amlworld, args.limit, args.warmup_fraction)
+        title = f"IBM AMLworld: {Path(args.amlworld).name} (laundering labels; synthetic, independent of Sentinel)"
+    elif args.samld:
+        rows = benchmark.read_samld(args.samld, args.limit, args.warmup_fraction)
+        title = f"SAML-D: {Path(args.samld).name} (laundering labels; synthetic, independent of Sentinel)"
     else:
         path = Path(work) / "synthetic.csv"
         data = synthetic(args.synthetic)
@@ -157,6 +172,12 @@ def main() -> int:
 
     headers = {"X-Sentinel-Key": os.environ["SENTINEL_API_KEY"], "X-Replay-Clock": "transaction"}
     with TestClient(app) as client:
+        if args.amlworld or args.samld:
+            # The datasets are dated 2022: publish rates of that time, and don't call them stale
+            os.environ["FX_MAX_AGE_HOURS"] = "1000000"
+            client.put("/v1/admin/fx/rates", json={"base": "USD", "rates": benchmark.SEPT_2022_RATES,
+                                                   "as_of": "2022-09-01T00:00:00+00:00", "source": "approximate 2022"},
+                       headers=headers)
         scored = benchmark.replay(rows, client, headers)
     report = benchmark.evaluate(scored)
     out = Path(args.out)

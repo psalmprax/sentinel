@@ -58,18 +58,19 @@ def build_uk() -> JurisdictionPack:
 
 
 def build_us() -> JurisdictionPack:
-    from ..reporting_formats import FinCENSARReporter
+    from ..reporting_formats import FinCENSARXMLReporter
 
     return JurisdictionPack(
         code="us", name="United States", default_currency="USD",
         identity=HTTPIdentity("US_ID", "US KYC"),
         name_inquiry=HTTPNameCheck("US_ACCOUNT_CHECK", "ACCOUNT_CHECK"),
-        regulatory=FinCENSARReporter(),
+        regulatory=FinCENSARXMLReporter(),
         rule_defaults=_defaults(10_000, 5_000, 250, 1_000),
         sanctions_lists=("OFAC", "UN"), large_transaction_threshold=10_000, data_region="US",
         payment_schemes=("FedNow", "RTP", "ACH", "Zelle", "Fedwire"), countries=("US",),
         regulator="FinCEN (SARs via BSA E-Filing), OFAC",
-        notes="Cash transactions over USD 10,000 need a CTR; the SAR worksheet prepares BSA E-Filing.")
+        notes="Cash transactions over USD 10,000 need a CTR. SARs export as a BSA E-Filing XML batch (set FINCEN_*; "
+              "validate against EFL_SARXBatchSchema.xsd); format=fincen_worksheet gives a CSV.")
 
 
 def build_intl() -> JurisdictionPack:
