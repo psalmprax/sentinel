@@ -23,6 +23,9 @@ var RDB *redis.Client
 func InitDB() {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
+		if isProduction() {
+			log.Fatal("DATABASE_URL must be set in production")
+		}
 		dsn = "sqlite://sentinel_edge.db"
 	}
 
@@ -45,7 +48,7 @@ func InitDB() {
 		sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	}
 
-	if err := DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}); err != nil {
+	if err := DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{}); err != nil {
 		log.Fatalf("Failed to auto-migrate database: %v", err)
 	}
 	log.Printf("Database ready (%s)", DB.Dialector.Name())
@@ -56,6 +59,9 @@ func InitDB() {
 func InitRedis() {
 	raw := os.Getenv("REDIS_URL")
 	if raw == "" {
+		if isProduction() {
+			log.Fatal("REDIS_URL must be set in production")
+		}
 		raw = "redis://localhost:6379/0"
 	}
 	var opts *redis.Options
@@ -77,6 +83,9 @@ func InitRedis() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := RDB.Ping(ctx).Err(); err != nil {
+		if isProduction() {
+			log.Fatalf("Redis is unavailable in production at %s: %v", opts.Addr, err)
+		}
 		log.Printf("Warning: Redis unreachable at %s (%v); BotShield will fail open", opts.Addr, err)
 	} else {
 		log.Printf("Connected to Redis at %s for BotShield", opts.Addr)

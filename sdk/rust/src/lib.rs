@@ -27,6 +27,24 @@ pub struct Transaction {
     pub ussd_lac: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_sample_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crypto_asset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vasp_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vasp_jurisdiction: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_tenure_days: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_facial_jitter: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_texture_entropy: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_blink_rate_bpm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_audio_sync_diff_ms: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

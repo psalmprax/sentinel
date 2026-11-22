@@ -23,7 +23,7 @@ spec:
     spec:
       containers:
       - name: nats
-        image: nats:2.10
+        image: nats:2.10.26-alpine
         ports:
         - containerPort: 4222
           name: client
@@ -91,7 +91,7 @@ spec:
     spec:
       containers:
       - name: postgres
-        image: postgres:15
+        image: postgres:15.10-alpine
         env:
         - name: POSTGRES_USER
           value: sentinel_federation
@@ -144,12 +144,15 @@ spec:
     spec:
       containers:
       - name: portal
-        image: sentinel-backend:latest
+        image: sentinel-registry.local/backend:2.0.1
         env:
         - name: MODE
           value: "FEDERATION_PORTAL"
         - name: DATABASE_URL
-          value: "postgresql://sentinel_federation:@federation-postgres:5432/sentinel_federation"
+          valueFrom:
+            secretKeyRef:
+              name: federation-secrets
+              key: database-url
         - name: NATS_URL
           value: "nats://nats-federation:4222"
         ports:
@@ -201,14 +204,17 @@ spec:
     spec:
       containers:
       - name: backend
-        image: sentinel-backend:latest
+        image: sentinel-registry.local/backend:2.0.1
         env:
         - name: BANK_CODE
           value: "zenith"
         - name: BANK_NAME
           value: "Zenith Bank"
         - name: DATABASE_URL
-          value: "postgresql://sentinel_bank_zenith:@bank-db:5432/sentinel_zenith"
+          valueFrom:
+            secretKeyRef:
+              name: zenith-secrets
+              key: database-url
         - name: NATS_URL
           value: "nats://nats-federation:4222"
         - name: FEDERATION_ENABLED
@@ -258,14 +264,17 @@ spec:
     spec:
       containers:
       - name: backend
-        image: sentinel-backend:latest
+        image: sentinel-registry.local/backend:2.0.1
         env:
         - name: BANK_CODE
           value: "gtb"
         - name: BANK_NAME
           value: "Guaranty Trust Bank"
         - name: DATABASE_URL
-          value: "postgresql://sentinel_bank_gtb:@bank-db:5432/sentinel_gtb"
+          valueFrom:
+            secretKeyRef:
+              name: gtb-secrets
+              key: database-url
         - name: NATS_URL
           value: "nats://nats-federation:4222"
         - name: FEDERATION_ENABLED
@@ -345,11 +354,14 @@ spec:
     spec:
       containers:
       - name: aggregator
-        image: sentinel-worker:latest
+        image: sentinel-registry.local/worker:2.0.1
         env:
         - name: MODE
           value: "FEDERATION_AGGREGATOR"
         - name: NATS_SUBJECT
           value: "federation.alerts.>"
         - name: DATABASE_URL
-          value: "postgresql://sentinel_federation:@federation-postgres:5432/sentinel_federation"
+          valueFrom:
+            secretKeyRef:
+              name: federation-secrets
+              key: database-url

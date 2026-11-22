@@ -2,7 +2,7 @@ import os
 import json
 import hashlib
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 import logging
 import threading
@@ -31,6 +31,11 @@ class AuditAction(str, Enum):
     FREEZE_ACCOUNT = "freeze_account"
     UNFREEZE_ACCOUNT = "unfreeze_account"
     API_KEY_ROTATE = "api_key_rotate"
+    OAUTH_CLIENT_CREATE = "oauth_client_create"
+    REGULATORY_REPORT_FAILED = "regulatory_report_failed"
+    REGULATORY_REPORT_FILED = "regulatory_report_filed"
+    DATA_EXPORT = "data_export"
+    HOLD_DECIDED = "hold_decided"
     CASE_RESOLVE = "case_resolve"
     CONFIG_CHANGE = "config_change"
     MODEL_TRAIN = "model_train"
@@ -43,7 +48,7 @@ class AuditLog(SQLModel, table=True):
     __tablename__ = "audit_log"
     
     id: Optional[int] = Field(default=None, primary_key=True)
-    timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     action: str
     actor_id: Optional[str] = None
     actor_ip: Optional[str] = None

@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -13,6 +14,9 @@ from .crypto_monitor import crypto_scorer
 from .merchant_risk_scorer import merchant_risk_scorer
 from .deepfake_video_detector import video_detector
 from .chaos_mesh_defender import chaos_defender
+from .kyc_screening import kyc_service
+
+logger = logging.getLogger("sentinel.scorer")
 
 _CRYPTO_WORDS = re.compile(r"\b(bitcoin|btc|usdt|crypto|binance|ethereum|eth)\b", re.IGNORECASE)
 
@@ -31,8 +35,17 @@ class Scorer:
         self.blacklisted_locations = (blacklisted_locations if blacklisted_locations is not None
                                       else _env_set("SCORER_BLACKLISTED_LOCATIONS"))
         
-    def calculate_risk(self, txn: Transaction, rules: Optional[Dict[str, Any]] = None) -> Tuple[float, List[str]]:
-        score, flags, _ = self.calculate_risk_explained(txn, rules)
+    def calculate_risk(self, txn: Transaction, rules: Optional[Dict[str, Any]] = None,
+                       trace: Optional[List[Dict]] = None) -> Tuple[float, List[str]]:
+        """Score a transaction. Pass ``trace`` (a list) to receive one {"rule", "points", "flags"}
+        entry per contributing rule, for line-by-line explanations (see ``explainer``)."""
+        score, flags, reasons = self.calculate_risk_explained(txn, rules)
+        if trace is not None:
+            for r in reasons:
+                trace.append({"rule": r["code"], "points": r["points"], "flags": [r["code"], *r.get("related", [])]})
+            total = sum(r["points"] for r in reasons)
+            if total > 100 and score >= 100:
+                trace.append({"rule": "SCORE_CAPPED_AT_100", "points": round(100 - total, 2), "flags": []})
         return score, flags
 
     def calculate_risk_explained(
@@ -59,7 +72,7 @@ class Scorer:
         elif txn.amount > rules["medium_amount_threshold"]:
             contribute(20, ["SUBSTANTIAL_AMOUNT"])
 
-        # 2. Velocity / Pattern (Simplified Mock) - Case insensitive
+        # 2. Social Engineering Marker (description keyword rule)
         if txn.description and ("urgent" in txn.description.lower() or "immediately" in txn.description.lower()):
             contribute(30, ["SOCIAL_ENGINEERING_MARKER"])
 
@@ -84,6 +97,59 @@ class Scorer:
             elif ussd_result["risk_score"] > 0:
                 contribute(ussd_result["risk_score"], list(ussd_result["flags"]))
 
+        # Screening and analytics below use real data (watch lists, observed geography and terminal
+        # history), so they run whether or not experimental modules are enabled.
+        # 6. KYC/AML Watchlist Screening (PEP, sanctions, known fraud)
+        if rules.get("kyc_watchlist_enabled", True):
+            try:
+                kyc_result = kyc_service.screen_transaction(txn.sender_id, txn.receiver_id)
+            except Exception as exc:  # screening outage is surfaced, never treated as a clean result
+                from .kyc_screening import ScreeningUnavailableError
+
+                if isinstance(exc, ScreeningUnavailableError):
+                    raise  # hard mode (KYC_FAIL_CLOSED_RUNTIME): unscreened payments are refused
+                logger.warning("KYC screening skipped for %s: %s", txn.transaction_id, exc)
+                contribute(0, ["KYC_SCREENING_UNAVAILABLE"])
+            else:
+                if kyc_result.risk_boost > 0 or kyc_result.flags:
+                    contribute(kyc_result.risk_boost, list(kyc_result.flags))
+
+        # 6b. Geographic intelligence and terminal history. Read-only: scoring also runs for
+        # backtests, shadow rules, explanations and bulk jobs, which must not change history.
+        # The live path records the observation after the decision is stored (record_observations).
+        if (txn.location or txn.ip_address or txn.terminal_id):
+            geo_result = None
+            ma_result = None
+            try:
+                from sqlmodel import Session as _Session
+                from .database import engine
+                from .merchant_analytics import merchant_service, MerchantProfile
+
+                with _Session(engine) as analytics_session:
+                    if txn.location or txn.ip_address:
+                        from .geo_intelligence import geo_service
+                        geo_result = geo_service.analyze_transaction_geography(
+                            analytics_session,
+                            transaction_id=txn.transaction_id,
+                            account_id=txn.sender_id,
+                            device_id=txn.device_fingerprint or txn.hardware_imei,
+                            ip_address=txn.ip_address,
+                            location=txn.location,
+                            timestamp=txn.timestamp,
+                        )
+                    if txn.terminal_id:
+                        profile = analytics_session.get(MerchantProfile, txn.terminal_id)
+                        ma_result = merchant_service.analyze_terminal(
+                            txn.terminal_id, txn.amount, txn.location or "", profile
+                        )
+            except Exception as exc:
+                logger.warning("Geo/merchant analytics skipped for %s: %s", txn.transaction_id, exc)
+
+            if geo_result and geo_result.get("risk_boost"):
+                contribute(geo_result["risk_boost"], list(geo_result.get("flags", [])))
+            if ma_result and ma_result.get("risk_boost"):
+                contribute(ma_result["risk_boost"], list(ma_result["flags"]))
+
         # 6-11. Experimental contributors use simulated inputs; they never touch live scores unless enabled.
         if not experimental_enabled():
             return min(score, 100), flags, reasons
@@ -107,34 +173,53 @@ class Scorer:
 
         # 8. Crypto/VASP Risk (Phase 8)
         if txn.description and _CRYPTO_WORDS.search(txn.description):
-            crypto_result = crypto_scorer.score_crypto_request({
-                "wallet_address": txn.receiver_id,
-                "asset": "BTC", # Mock
-                "vasp_jurisdiction": "UNKNOWN"
-            })
+            # Only what the client actually sent: no assumed asset or jurisdiction.
+            crypto_payload = {"wallet_address": txn.receiver_id}
+            for key in ("crypto_asset", "vasp_name", "vasp_jurisdiction"):
+                value = getattr(txn, key, None)
+                if value:
+                    crypto_payload["asset" if key == "crypto_asset" else key] = value
+            crypto_result = crypto_scorer.score_crypto_request(crypto_payload)
             if crypto_result["risk_score"] > 0:
                 contribute(crypto_result["risk_score"], list(crypto_result["flags"]))
 
-        # 9. Merchant Risk & Terminals (Phase 9)
+        # 9. Merchant Risk & Terminals (Phase 9) — tenure/MCC only when provided;
+        # the merchant scorer treats missing tenure conservatively (365d default)
         if txn.terminal_id:
-            m_result = merchant_risk_scorer.calculate_merchant_score(txn.receiver_id, {
-                "tenure_days": 1, # Mock new terminal
+            terminal_payload = {
                 "volume_hour": txn.amount,
-                "mcc": "5411"
-            })
+            }
+            if txn.mcc:
+                terminal_payload["mcc"] = txn.mcc
+                terminal_payload["avg_txn"] = txn.amount
+            if txn.terminal_tenure_days is not None:
+                terminal_payload["tenure_days"] = txn.terminal_tenure_days
+            m_result = merchant_risk_scorer.calculate_merchant_score(txn.receiver_id, terminal_payload)
             if m_result["risk_score"] > 0:
                 contribute(m_result["risk_score"], list(m_result["flags"]))
 
-        # 10. Deepfake Video & Liveness (Phase 10)
-        if txn.channel == "MOBILE_ONBOARDING":
-            v_result = video_detector.analyze_video_stream(txn.sender_id, {
-                "facial_jitter_index": 0.4, # Mock
-                "blink_rate_bpm": 12
-            })
+        # 10. Deepfake Video & Liveness (Phase 10) — only when the client supplies
+        # actual video analysis signals; never fabricate them here.
+        if txn.channel == "MOBILE_ONBOARDING" and (
+            txn.video_facial_jitter is not None
+            or txn.video_texture_entropy is not None
+            or txn.video_blink_rate_bpm is not None
+            or txn.video_audio_sync_diff_ms is not None
+        ):
+            video_metadata = {}
+            if txn.video_facial_jitter is not None:
+                video_metadata["facial_jitter_index"] = txn.video_facial_jitter
+            if txn.video_texture_entropy is not None:
+                video_metadata["texture_entropy"] = txn.video_texture_entropy
+            if txn.video_blink_rate_bpm is not None:
+                video_metadata["blink_rate_bpm"] = txn.video_blink_rate_bpm
+            if txn.video_audio_sync_diff_ms is not None:
+                video_metadata["audio_visual_mismatch_ms"] = txn.video_audio_sync_diff_ms
+            v_result = video_detector.analyze_video_stream(txn.sender_id, video_metadata)
             if v_result["risk_score"] > 0:
                 contribute(v_result["risk_score"], list(v_result["flags"]))
 
-        # 11. Chaos Mesh Resilience (Phase 10)
+        # 14. Chaos Mesh Resilience (Phase 10)
         # Apply 'Safe-Fail' logic if the system is under stress
         resilient = chaos_defender.get_resilient_score(score, {"txn_id": txn.transaction_id})
         if resilient != score:
@@ -144,6 +229,32 @@ class Scorer:
         # Cap score at 100
         score = min(score, 100)
         return score, flags, reasons
+
+    @staticmethod
+    def record_observations(txn: Transaction) -> None:
+        """Record what the live path observed (position, device zone, terminal activity).
+
+        Called once per stored decision, after it is committed; never from backtests, shadow
+        evaluation, explanations or bulk scoring.
+        """
+        from sqlmodel import Session as _Session
+        from .database import engine
+
+        with _Session(engine) as session:
+            if txn.location or txn.ip_address:
+                from .geo_intelligence import geo_service
+                geo_service.record_transaction_geography(
+                    session, transaction_id=txn.transaction_id, account_id=txn.sender_id,
+                    device_id=txn.device_fingerprint or txn.hardware_imei, ip_address=txn.ip_address,
+                    location=txn.location, timestamp=txn.timestamp)
+            if txn.terminal_id:
+                from .merchant_analytics import MerchantProfile
+                profile = session.get(MerchantProfile, txn.terminal_id) or MerchantProfile(terminal_id=txn.terminal_id)
+                profile.total_transactions = (profile.total_transactions or 0) + 1
+                profile.total_volume = (profile.total_volume or 0.0) + float(txn.amount or 0)
+                profile.avg_transaction_amount = profile.total_volume / profile.total_transactions
+                session.add(profile)
+                session.commit()
 
     def get_recommendation(self, score: float, rules: Optional[Dict[str, Any]] = None) -> Tuple[RiskLevel, Action]:
         rules = rules or rule_defaults()
@@ -184,5 +295,11 @@ class Scorer:
             analysis += "Sender account is frozen; transaction must be blocked. "
         if "SANCTIONED_WALLET_MATCH" in flags:
             analysis += "Critical: Target blockchain address linked to sanctioned entity. "
-            
+        if "SANCTIONS_HIT" in flags:
+            analysis += "Critical: Transaction party matched a sanctions watchlist. "
+        if "PEP_MATCH" in flags:
+            analysis += "Transaction party identified as a politically exposed person. "
+        if "KNOWN_FRAUD_ACCOUNT" in flags:
+            analysis += "Transaction party appears on a known-fraud watchlist. "
+
         return analysis.strip()

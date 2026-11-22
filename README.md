@@ -320,7 +320,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `REDIS_URL` | Redis connection URL | `redis://localhost:6380/0` |
 | `JWT_SECRET` | JWT signing secret | auto-generated |
 | `JWT_TTL_HOURS` | JWT token expiry (hours) | `24` |
-| `CORS_ALLOWED_ORIGINS` | Allowed CORS origins (comma-separated) | `*` |
+| `CORS_ALLOWED_ORIGINS` | Explicit comma-separated trusted origins (`*` refused in production) | `http://localhost:7400` |
 | `TRUSTED_PROXY_HOPS` | Reverse proxies in front of the core whose `X-Forwarded-For` entry is trusted | `0` |
 | `GEMINI_MODEL` | Gemini model used for investigation narratives | `gemini-2.5-flash` |
 | `ALLOW_CHAOS` | Allow chaos-injection endpoints when `ENV=production` | `false` |
@@ -335,8 +335,9 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `ATTACHMENT_DIR` / `MAX_ATTACHMENT_MB` | Case evidence storage and size limit | `/tmp/sentinel_attachments` / `10` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Enable OpenTelemetry request tracing | — |
 | `NATS_JETSTREAM` | Durable, acknowledged event delivery | `false` (`true` in Compose) |
-| `CORE_BANKING_URL` (+ `_SIGNING_SECRET`, `_CLIENT_CERT/KEY`, `_CA_BUNDLE`) | Core-banking facade for reversals, Post-No-Debit and contacts | simulated |
-| `SMS_PROVIDER` (`termii`, `africastalking`, `twilio`) + provider keys | Customer SMS alerts | simulated |
+| `CORE_BANKING_URL` (+ `_API_KEY`, `_SIGNING_SECRET`, `_CLIENT_CERT/KEY` or `_MTLS_CERT_PATH/_KEY_PATH/_CA_PATH`, `_CA_BUNDLE`) | Core-banking facade for reversals, Post-No-Debit and contacts | simulated outside production; refused in production |
+| `SMS_PROVIDER` (`termii`, `africastalking`, `twilio`, `http`) + provider keys | Customer SMS alerts | simulated outside production |
+| `NOTIFICATION_PROVIDER_URL` / `NOTIFICATION_PROVIDER_API_KEY` | The bank's own notification service (`SMS_PROVIDER=http`, or email when SMTP is unset) | — |
 | `SMTP_HOST` / `SMTP_FROM` (+ `SMTP_USER`, `SMTP_PASSWORD`) | Customer email alerts | simulated |
 | `CONSORTIUM_MEMBER_ID` / `CONSORTIUM_KEY` / `CONSORTIUM_SIGNING_SECRET` / `CONSORTIUM_PEERS` | Shared intelligence with other banks | off |
 | `DATA_RETENTION_DAYS` / `SESSION_SIGNAL_RETENTION_DAYS` | Retention periods | `1825` / `90` |
@@ -347,10 +348,13 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `SENTINEL_MASTER_KEY_ENABLED` | Accept the deployment master key; switch off after `python -m app.bootstrap` | `true` |
 | `SENTINEL_API_KEY_PREVIOUS` / `_UNTIL` | Previous master key accepted until a cut-off, for rotation | — |
 | `SCORER_MULE_ACCOUNTS` / `SCORER_BLACKLISTED_LOCATIONS` | Extra static rules (prefer block/watch lists) | empty |
-| `RATE_LIMIT_STORAGE_URI` | Shared rate-limit storage | `REDIS_URL` |
+| `RATE_LIMIT_STORAGE_URI` (or `RATE_LIMIT_STORAGE_URL`) | Shared rate-limit storage | `REDIS_URL` |
 | `PLAY_INTEGRITY_PACKAGE` + `GOOGLE_APPLICATION_CREDENTIALS` | Verify Android attestation tokens server-side | off |
 | `SLA_ESCALATION_EMAILS` | Who is emailed when an investigation breaches its SLA | — |
 | `WARNING_TEMPLATES_DIR` | Per-language customer warning templates | built-in English |
+| `SENTINEL_JURISDICTION` | Jurisdiction pack (identity, fraud intelligence, name inquiry, regulatory export); see `docs/JURISDICTION_PACKS.md` | `ng` |
+| `KYC_WATCHLIST_PATH` | PEP / sanctions / known-fraud list file (required in production) | demo lists in development |
+| `API_KEY_CACHE_TTL_SECONDS` | How long a verified managed key is cached per process (revocation clears it at once locally) | `60` |
 | `ENV` | Environment (development/production) | `development` |
 | `MODEL_DIR` | ML model persistence directory | `/tmp/sentinel_models` |
 | `PAYSIM_CSV_PATH` | Path to PaySim CSV dataset | `/tmp/paysim/PS_*.csv` |
@@ -358,7 +362,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `THREEDS_MERCHANT_ID` | 3DS merchant identifier | — |
 | `THREEDS_SERVER_URL` | 3DS directory server URL | — |
 | `BIOMETRIC_ENABLED` | Enable biometric auth | `false` |
-| `BIOMETRIC_PROVIDER` | Biometric service provider | `mock` |
+| `BIOMETRIC_PROVIDER` | Configured biometric service provider (must be real when enabled) | — |
 | `BVN_API_URL` | NIBSS BVN verification API URL | — |
 | `IP_ALLOWLIST` | Comma-separated IP allowlist | — |
 | `IP_DENYLIST` | Comma-separated IP denylist | — |
@@ -478,14 +482,17 @@ sentinel/
 
 ---
 
-## Platform Score: 95/100
+## Release Status: Staging Hardening Required
+
+The repository contains development fixtures and optional provider adapters. It is not a production certification; use `anti_hullicination.md` and the deployment runbook as the release gate.
+
 
 | Category | Score | Details |
 |----------|-------|---------|
 | Core Fraud Detection | 96% | Rules + ML + Graph + Geo + LSTM sequence detection |
 | ML/AI Sophistication | 92% | Ensemble + LSTM + H2O AutoML + PaySim training + Feature Store |
 | Multi-Bank Federation | 95% | Inter-bank alerts, case referrals, shared intelligence |
-| Production Hardening | 93% | K8s, DR failover, rate limiting, JWT, A/B testing |
+| Production Hardening | In progress | K8s, dependency-aware readiness, rate limiting, JWT, and explicit release gates |
 | Authentication | 95% | 3DS 2.0, biometrics (voice/face/fingerprint), mobile SDK |
 | Compliance | 95% | CBN-F-102, PCI-DSS mapped, KYC/AML, audit CSV export |
 

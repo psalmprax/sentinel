@@ -1,30 +1,37 @@
 # SentinelNG local / staging stack.
+#   cp .env.example .env   # then replace every "replace-with-…" value
 #   docker compose up -d --build
-#   UI + API gateway:  http://localhost:8010   (console: /admin.html)
+#   UI + API gateway: http://localhost:7400   (analyst console: /admin.html)
 #
-# Secrets come from the environment or a .env file next to this file
-# (see .env.example). Defaults are for local development only.
+# Secrets are required (the stack refuses to start without them). In production NATS and Redis
+# run with TLS (certificates mounted from infra/tls/); see docs/OPERATIONS.md.
 
 x-core-env: &core-env
-  DATABASE_URL: ${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}
-  NATS_URL: ${NATS_URL:-nats://nats:4222}
+  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+  NATS_URL: ${NATS_URL:?NATS_URL must be set}
   NATS_JETSTREAM: ${NATS_JETSTREAM:-true}
-  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-  SENTINEL_EXPERIMENTAL: ${SENTINEL_EXPERIMENTAL:-false}
+  REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
+  SENTINEL_API_KEY: ${SENTINEL_API_KEY:?SENTINEL_API_KEY must be set}
   SENTINEL_MASTER_KEY_ENABLED: ${SENTINEL_MASTER_KEY_ENABLED:-true}
-  SENTINEL_API_KEY: ${SENTINEL_API_KEY:-sentinel-dev-key}
-  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-  ENV: ${ENV:-production}
+  SENTINEL_EXPERIMENTAL: ${SENTINEL_EXPERIMENTAL:-false}
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+  ENV: ${ENV:?ENV must be set}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  SENTINEL_LLM_PROVIDER: ${SENTINEL_LLM_PROVIDER:-none}
+  SENTINEL_LLM_MODEL: ${SENTINEL_LLM_MODEL:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  SENTINEL_JURISDICTION: ${SENTINEL_JURISDICTION:-ng}
 
 services:
   gateway:
-    image: nginx:1.27-alpine
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
     restart: unless-stopped
     ports:
-      - "${GATEWAY_PORT:-8010}:80"
-    volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - "${GATEWAY_PORT:-7400}:8080"
     depends_on:
       backend:
         condition: service_healthy
@@ -32,39 +39,127 @@ services:
         condition: service_healthy
       frontend:
         condition: service_started
-    networks: [sentinel-mesh]
+    networks: [sentinel-mesh, edge]
 
   frontend:
     build:
       context: ./sentinel-ng
+      dockerfile: Dockerfile
     restart: unless-stopped
+    networks: [sentinel-mesh]
+
+  sentinel-go:
+    build:
+      context: ./sentinel-ng-go
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8081
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      NATS_URL: ${NATS_URL:?NATS_URL must be set}
+      NATS_JETSTREAM: ${NATS_JETSTREAM:-true}
+      REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
+      ENV: ${ENV:?ENV must be set}
+      SENTINEL_API_KEY: ${SENTINEL_API_KEY:?SENTINEL_API_KEY must be set}
+      EDGE_RATE_LIMIT_PER_MINUTE: ${EDGE_RATE_LIMIT_PER_MINUTE:-600}
+      # The gateway lives on the private compose network
+      TRUSTED_PROXIES: 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy   # the core owns the shared schema
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks: [sentinel-mesh]
 
   backend:
     build:
       context: ./sentinel-ng-core
+      dockerfile: Dockerfile
     restart: unless-stopped
     environment:
       <<: *core-env
       HOST: 0.0.0.0
-      PORT: "8000"
+      PORT: 8000
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS must be set}
       SCORING_RATE_LIMIT: ${SCORING_RATE_LIMIT:-100/minute}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8010}
       TRUSTED_PROXY_HOPS: "1"
       FORWARDED_ALLOW_IPS: "*"
       ATTACHMENT_DIR: /data/attachments
+      # Single sign-on for analysts (optional)
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_AUTHORIZE_URL: ${OIDC_AUTHORIZE_URL:-}
       OIDC_TOKEN_URL: ${OIDC_TOKEN_URL:-}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      # External providers: simulated until enabled with real credentials
+      THREEDS_ENABLED: ${THREEDS_ENABLED:-false}
+      THREEDS_SERVER_URL: ${THREEDS_SERVER_URL:-}
+      THREEDS_API_KEY: ${THREEDS_API_KEY:-}
+      THREEDS_MERCHANT_ID: ${THREEDS_MERCHANT_ID:-}
+      BIOMETRIC_ENABLED: ${BIOMETRIC_ENABLED:-false}
+      BIOMETRIC_PROVIDER: ${BIOMETRIC_PROVIDER:-}
+      BIOMETRIC_PROVIDER_URL: ${BIOMETRIC_PROVIDER_URL:-}
+      BIOMETRIC_API_KEY: ${BIOMETRIC_API_KEY:-}
+      LIVENESS_ENABLED: ${LIVENESS_ENABLED:-false}
+      LIVENESS_ATTESTATION_SECRET: ${LIVENESS_ATTESTATION_SECRET:-}
+      NIBSS_ENABLED: ${NIBSS_ENABLED:-false}
+      NIBSS_BVN_API_URL: ${NIBSS_BVN_API_URL:-}
+      NIBSS_BVN_API_KEY: ${NIBSS_BVN_API_KEY:-}
+      NIBSS_FRAUD_API_URL: ${NIBSS_FRAUD_API_URL:-}
+      NIBSS_FRAUD_API_KEY: ${NIBSS_FRAUD_API_KEY:-}
+      NIBSS_NIP_API_URL: ${NIBSS_NIP_API_URL:-}
+      NIBSS_NIP_API_KEY: ${NIBSS_NIP_API_KEY:-}
+      NIBSS_BANK_CODE: ${NIBSS_BANK_CODE:-058}
+      CORE_BANKING_ENABLED: ${CORE_BANKING_ENABLED:-false}
+      CORE_BANKING_URL: ${CORE_BANKING_URL:-}
+      CORE_BANKING_API_KEY: ${CORE_BANKING_API_KEY:-}
+      CORE_BANKING_SIGNING_SECRET: ${CORE_BANKING_SIGNING_SECRET:-}
+      NOTIFICATIONS_ENABLED: ${NOTIFICATIONS_ENABLED:-false}
+      NOTIFICATION_PROVIDER_URL: ${NOTIFICATION_PROVIDER_URL:-}
+      NOTIFICATION_PROVIDER_API_KEY: ${NOTIFICATION_PROVIDER_API_KEY:-}
+      SMS_PROVIDER: ${SMS_PROVIDER:-}
+      TERMII_API_KEY: ${TERMII_API_KEY:-}
+      TERMII_SENDER_ID: ${TERMII_SENDER_ID:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SLA_ESCALATION_EMAILS: ${SLA_ESCALATION_EMAILS:-}
+      REGULATORY_SAR_URL: ${REGULATORY_SAR_URL:-}
+      REGULATORY_SAR_API_KEY: ${REGULATORY_SAR_API_KEY:-}
+      KYC_WATCHLIST_PATH: ${KYC_WATCHLIST_PATH:-}
+      KYC_FAIL_CLOSED_RUNTIME: ${KYC_FAIL_CLOSED_RUNTIME:-false}
+      GEOIP_DB_PATH: ${GEOIP_DB_PATH:-}
+      USSD_IMSI_PROVIDER_URL: ${USSD_IMSI_PROVIDER_URL:-}
+      USSD_IMSI_PROVIDER_API_KEY: ${USSD_IMSI_PROVIDER_API_KEY:-}
+      CHAIN_ANALYSIS_API_URL: ${CHAIN_ANALYSIS_API_URL:-}
+      CHAIN_ANALYSIS_API_KEY: ${CHAIN_ANALYSIS_API_KEY:-}
+      VASP_REPUTATION_PATH: ${VASP_REPUTATION_PATH:-}
+      FEDERATION_QUERY_TIMEOUT_SECONDS: ${FEDERATION_QUERY_TIMEOUT_SECONDS:-3}
+      CONSORTIUM_MEMBER_ID: ${CONSORTIUM_MEMBER_ID:-}
+      CONSORTIUM_KEY: ${CONSORTIUM_KEY:-}
+      CONSORTIUM_SIGNING_SECRET: ${CONSORTIUM_SIGNING_SECRET:-}
+      CONSORTIUM_PEERS: ${CONSORTIUM_PEERS:-}
+      SCORING_HIGH_VALUE_THRESHOLD: ${SCORING_HIGH_VALUE_THRESHOLD:-1000000}
+      SCORING_SUBSTANTIAL_THRESHOLD: ${SCORING_SUBSTANTIAL_THRESHOLD:-500000}
     volumes:
       - attachments:/data/attachments
     depends_on:
-      postgres: { condition: service_healthy }
-      nats: { condition: service_healthy }
-      redis: { condition: service_healthy }
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/v1/ready"]
       interval: 10s
@@ -76,6 +171,7 @@ services:
   worker:
     build:
       context: ./sentinel-ng-core
+      dockerfile: Dockerfile
     restart: unless-stopped
     command: ["python", "-m", "app.worker"]
     environment:
@@ -83,87 +179,90 @@ services:
     healthcheck:
       disable: true
     depends_on:
-      backend: { condition: service_healthy }
-    networks: [sentinel-mesh]
-
-  sentinel-go:
-    build:
-      context: ./sentinel-ng-go
-    restart: unless-stopped
-    environment:
-      HOST: 0.0.0.0
-      PORT: "8081"
-      DATABASE_URL: ${DATABASE_URL:-postgresql://sentinel:sentinel@postgres:5432/sentinel}
-      NATS_URL: ${NATS_URL:-nats://nats:4222}
-      NATS_JETSTREAM: ${NATS_JETSTREAM:-true}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      SENTINEL_API_KEY: ${SENTINEL_API_KEY:-sentinel-dev-key}
-      ENV: ${ENV:-production}
-      EDGE_RATE_LIMIT_PER_MINUTE: ${EDGE_RATE_LIMIT_PER_MINUTE:-600}
-      # The gateway lives on the private compose network
-      TRUSTED_PROXIES: 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
-    depends_on:
-      postgres: { condition: service_healthy }
-      nats: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      backend: { condition: service_healthy } # core owns the shared schema
+      backend:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks: [sentinel-mesh]
 
   postgres:
-    image: postgres:15-alpine
+    image: postgres:15.10-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: sentinel
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentinel}
-      POSTGRES_DB: sentinel
-    ports:
-      - "127.0.0.1:5433:5432"
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-sentinel}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sentinel -d sentinel"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
     networks: [sentinel-mesh]
 
   nats:
-    image: nats:2.10-alpine
+    image: nats:2.10.26-alpine
     restart: unless-stopped
-    command: ["-js", "-sd", "/data", "-m", "8222"]
+    environment:
+      ENV: ${ENV:?ENV must be set}
+    # JetStream with durable storage in every environment; mutual TLS in production.
+    command:
+      - sh
+      - -c
+      - >-
+        if [ "$$ENV" = "production" ]; then
+          exec nats-server -js -sd /data -m 8222 --tls --tlscert /tls/tls.crt --tlskey /tls/tls.key --tlsca /tls/ca.crt --tlsverify;
+        else
+          exec nats-server -js -sd /data -m 8222;
+        fi
     volumes:
-      - natsdata:/data
-    ports:
-      - "127.0.0.1:4223:4222"
-      - "127.0.0.1:8223:8222"
+      - nats-data:/data
+      - ${NATS_TLS_DIR:-./infra/tls/nats}:/tls:ro
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8222/healthz >/dev/null"]
       interval: 5s
       timeout: 3s
       retries: 10
     networks: [sentinel-mesh]
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.2-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
-    ports:
-      - "127.0.0.1:6380:6379"
+    environment:
+      ENV: ${ENV:?ENV must be set}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    command:
+      - sh
+      - -c
+      - >-
+        if [ "$$ENV" = "production" ]; then
+          exec redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass "$$REDIS_PASSWORD" --tls-port 6379 --port 0 --tls-cert-file /tls/tls.crt --tls-key-file /tls/tls.key --tls-ca-cert-file /tls/ca.crt --tls-auth-clients yes;
+        else
+          exec redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass "$$REDIS_PASSWORD";
+        fi
     volumes:
-      - redisdata:/data
+      - redis-data:/data
+      - ${REDIS_TLS_DIR:-./infra/tls/redis}:/tls:ro
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ \"$$ENV\" = production ]; then redis-cli --tls --cert /tls/tls.crt --key /tls/tls.key --cacert /tls/ca.crt -a \"$$REDIS_PASSWORD\" ping | grep PONG; else redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG; fi"]
       interval: 5s
       timeout: 3s
       retries: 10
     networks: [sentinel-mesh]
 
 volumes:
-  pgdata:
-  redisdata:
+  postgres-data:
+  redis-data:
+  nats-data:
   attachments:
-  natsdata:
 
 networks:
+  # Services talk on an internal network with no route out; only the gateway is published.
   sentinel-mesh:
+    driver: bridge
+    internal: true
+  edge:
     driver: bridge

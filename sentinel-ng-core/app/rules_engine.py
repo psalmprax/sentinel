@@ -5,6 +5,7 @@ console without a deployment. Values are stored as strings and parsed here with
 type and range validation. Reads are cached for a few seconds and the cache is
 invalidated on every update, so changes apply on the next scored transaction.
 """
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -37,13 +38,23 @@ REPLAYABLE_RULES = {
     "customer_warnings_enabled",
 }
 
+def _env_amount(name: str, default: int) -> Union[int, float]:
+    """A market's starting threshold from the environment (whole numbers stay ints, as stored)."""
+    try:
+        value = float(os.getenv(name, default))
+    except ValueError:
+        return default
+    return int(value) if value.is_integer() else value
+
+
 # Defaults reproduce the engine's historical hard-coded behaviour exactly.
 RULE_SPECS: Dict[str, RuleSpec] = {
     spec.key: spec
     for spec in [
-        RuleSpec("high_amount_threshold", 1_000_000, float,
+        # Starting points per market (SCORING_*_THRESHOLD, e.g. from a jurisdiction pack); analysts tune them live.
+        RuleSpec("high_amount_threshold", _env_amount("SCORING_HIGH_VALUE_THRESHOLD", 1_000_000), float,
                  "Amount at or above which HIGH_VALUE_TRANSACTION (+40) is raised", "scoring", 0, 1e12, "NGN"),
-        RuleSpec("medium_amount_threshold", 500_000, float,
+        RuleSpec("medium_amount_threshold", _env_amount("SCORING_SUBSTANTIAL_THRESHOLD", 500_000), float,
                  "Amount above which SUBSTANTIAL_AMOUNT (+20) is raised", "scoring", 0, 1e12, "NGN"),
         RuleSpec("review_threshold_score", 30, float,
                  "Score at or above which a transaction is sent to manual review", "scoring", 0, 100, "pts"),

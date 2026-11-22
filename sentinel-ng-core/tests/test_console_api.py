@@ -37,10 +37,20 @@ def score(**overrides):
 # ───────────────────────────── Scoring ─────────────────────────────
 
 class TestScoring:
-    def test_duplicate_transaction_returns_409(self):
+    def test_retry_replays_the_original_decision(self):
+        body = txn()
+        first = client.post("/v1/score", json=body, headers=H)
+        assert first.status_code == 200
+        retry = client.post("/v1/score", json=body, headers=H)
+        assert retry.status_code == 200
+        assert retry.headers.get("Idempotent-Replayed") == "true"
+        assert retry.json()["risk_score"] == first.json()["risk_score"]
+        assert retry.json()["recommended_action"] == first.json()["recommended_action"]
+
+    def test_reused_id_for_a_different_payment_returns_409(self):
         body = txn()
         assert client.post("/v1/score", json=body, headers=H).status_code == 200
-        dup = client.post("/v1/score", json=body, headers=H)
+        dup = client.post("/v1/score", json={**body, "amount": body["amount"] + 1}, headers=H)
         assert dup.status_code == 409
         assert "already been scored" in dup.json()["detail"]
 

@@ -5,8 +5,8 @@ regional fraud heatmaps, and cross-border transaction analysis.
 """
 import logging
 import math
-from typing import Optional, List, Dict, Tuple
-from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timezone
 from sqlmodel import SQLModel, Field, Session, select
 
 logger = logging.getLogger("sentinel.geo_intelligence")
@@ -48,7 +48,7 @@ class DeviceTerritoryProfile(SQLModel, table=True):
     # Risk indicators
     cross_border_count: int = 0
     impossible_travel_count: int = 0
-
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 class GeoTransaction(SQLModel, table=True):
     """
@@ -68,8 +68,8 @@ class GeoTransaction(SQLModel, table=True):
     state: Optional[str] = None
     country: str = "NG"
 
-    timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
-
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 # ════════════════════════════════════════════════════════════════
 # Nigerian City Coordinate Database (Mock GeoIP)
@@ -155,7 +155,8 @@ class GeoIntelligenceService:
     def resolve_location_to_coords(self, location: str) -> Optional[Tuple[float, float]]:
         """
         Resolves a location string to coordinates.
-        In production: use MaxMind GeoIP2 or Google Maps Geocoding API.
+        Uses the reference table of Nigerian cities; unknown locations
+        resolve to None rather than a fabricated point.
         """
         if not location:
             return None
@@ -164,19 +165,55 @@ class GeoIntelligenceService:
 
     def resolve_ip_to_coords(self, ip_address: str) -> Optional[Tuple[float, float]]:
         """
-        Resolves an IP address to geographic coordinates.
-        Mock implementation - in production: use MaxMind GeoIP2 database.
+        Resolves an IP address to geographic coordinates using the configured
+        MaxMind GeoLite2 database (GEOIP_DB_PATH). Returns None when the
+        database is not configured or the IP is not resolvable — never a
+        guessed location.
         """
         if not ip_address:
             return None
 
-        # Mock: hash IP to deterministically assign a Nigerian city
-        ip_hash = sum(int(octet) for octet in ip_address.split('.') if octet.isdigit())
-        cities = list(NIGERIAN_CITY_COORDS.keys())
-        # Only pick Nigerian cities (first 20)
-        ng_cities = cities[:20]
-        assigned_city = ng_cities[ip_hash % len(ng_cities)]
-        return NIGERIAN_CITY_COORDS[assigned_city]
+        reader = self._get_geoip_reader()
+        if reader is None:
+            logger.warning("[GEO] No GeoIP database configured; cannot resolve IP %s", ip_address)
+            return None
+
+        try:
+            city_record = reader.get(ip_address)
+        except Exception as exc:
+            logger.error("[GEO] GeoIP lookup failed for %s: %s", ip_address, exc)
+            return None
+
+        if not city_record:
+            return None
+        location = city_record.get("location") or {}
+        lat = location.get("latitude")
+        lon = location.get("longitude")
+        if lat is None or lon is None:
+            return None
+        return (float(lat), float(lon))
+
+    def _get_geoip_reader(self):
+        """Lazily load and cache the MaxMind GeoLite2 reader."""
+        import os
+        db_path = os.getenv("GEOIP_DB_PATH", "").strip()
+        if not db_path:
+            return None
+        reader = getattr(self, "_geoip_reader", None)
+        if reader is not None:
+            return reader
+        try:
+            import maxminddb
+            reader = maxminddb.open_database(db_path)
+            self._geoip_reader = reader
+            logger.info("[GEO] Loaded GeoIP database from %s", db_path)
+        except ImportError:
+            logger.error("[GEO] maxminddb package required for GeoIP lookups (pip install maxminddb)")
+            return None
+        except Exception as exc:
+            logger.error("[GEO] Failed to open GeoIP database %s: %s", db_path, exc)
+            return None
+        return reader
 
     # ──────────────────── Impossible Travel Detection ────────────────────
 
@@ -268,7 +305,7 @@ class GeoIntelligenceService:
         profile.last_known_latitude = latitude
         profile.last_known_longitude = longitude
         profile.last_known_city = city
-        profile.last_transaction_time = datetime.utcnow().isoformat()
+        profile.last_transaction_time = datetime.now(timezone.utc).isoformat()
 
         # Detect cross-border
         if country != "NG":
@@ -350,6 +387,33 @@ class GeoIntelligenceService:
 
     # ──────────────────── Full Geo Analysis Pipeline ────────────────────
 
+    @staticmethod
+    def _parse_time(timestamp: Optional[str]) -> datetime:
+        """The transaction's own time (UTC). Accepts a trailing Z; naive times are taken as UTC."""
+        if timestamp:
+            try:
+                parsed = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
+        return datetime.now(timezone.utc)
+
+    def _locate(self, location: Optional[str], ip_address: Optional[str]):
+        """(lat, lon, city, country) or None. Country is only claimed when it is known."""
+        city = location.lower().strip() if location else None
+        coords = self.resolve_location_to_coords(location) if location else None
+        if coords:
+            return coords[0], coords[1], city, "NG"
+        coords = self.resolve_ip_to_coords(ip_address) if ip_address else None
+        if coords:
+            return coords[0], coords[1], city or "unknown", None
+        return None
+
+    def _profile(self, session: Session, device_id: str, account_id: str) -> Optional[DeviceTerritoryProfile]:
+        return session.exec(select(DeviceTerritoryProfile).where(
+            DeviceTerritoryProfile.device_id == device_id,
+            DeviceTerritoryProfile.account_id == account_id)).first()
+
     def analyze_transaction_geography(
         self,
         session: Session,
@@ -360,80 +424,102 @@ class GeoIntelligenceService:
         location: Optional[str],
         timestamp: str
     ) -> dict:
-        """
-        Complete geographic analysis pipeline for a single transaction.
-        Returns aggregated risk boosts and flags.
-        """
-        total_risk_boost = 0
-        all_flags = []
-        analysis_details = {}
+        """Read-only geographic analysis of one transaction against the device's history.
 
-        # 1. Resolve coordinates
-        coords = self.resolve_location_to_coords(location)
-        if not coords and ip_address:
-            coords = self.resolve_ip_to_coords(ip_address)
+        Nothing is written: scoring is also used for backtests, shadow rules, explanations and
+        bulk jobs, which must not change history. The live path records the observation
+        afterwards with ``record_transaction_geography``.
 
-        if not coords:
+        Impossible travel compares this transaction with the device's *previous* position and
+        time; the territory check uses the home zone as it stood before this transaction.
+        """
+        located = self._locate(location, ip_address)
+        if not located:
             return {"risk_boost": 0, "flags": [], "details": "No geographic data available"}
+        current_lat, current_lon, city, country = located
+        current_time = self._parse_time(timestamp)
 
-        current_lat, current_lon = coords
-        city = location.lower().strip() if location else "unknown"
-        current_time = datetime.fromisoformat(timestamp) if timestamp else datetime.utcnow()
+        total_risk_boost = 0
+        all_flags: List[str] = []
+        analysis_details: Dict[str, Any] = {}
 
-        # 2. Store geo transaction
-        geo_txn = GeoTransaction(
-            transaction_id=transaction_id,
-            device_id=device_id,
-            account_id=account_id,
-            ip_address=ip_address,
-            latitude=current_lat,
-            longitude=current_lon,
-            city=city,
-            country="NG" if city in list(NIGERIAN_CITY_COORDS.keys())[:20] else "INTL"
-        )
-        session.add(geo_txn)
-
-        # 3. Device Territory Analysis
-        if device_id:
-            profile = self.update_device_territory(
-                session, device_id, account_id,
-                current_lat, current_lon, city
-            )
-
-            # Check impossible travel
-            if profile.last_known_latitude and profile.last_transaction_time:
-                last_time = datetime.fromisoformat(profile.last_transaction_time)
-                travel_result = self.detect_impossible_travel(
-                    current_lat, current_lon, current_time,
-                    profile.last_known_latitude, profile.last_known_longitude,
-                    last_time
-                )
-                total_risk_boost += travel_result["risk_boost"]
-                all_flags.extend(travel_result["flags"])
-                analysis_details["impossible_travel"] = travel_result
-
-            # Check territory anomaly
+        profile = self._profile(session, device_id, account_id) if device_id else None
+        if profile is not None:
+            if profile.last_known_latitude is not None and profile.last_transaction_time:
+                last_time = self._parse_time(profile.last_transaction_time)
+                if current_time > last_time:
+                    travel_result = self.detect_impossible_travel(
+                        current_lat, current_lon, current_time,
+                        profile.last_known_latitude, profile.last_known_longitude, last_time)
+                    total_risk_boost += travel_result["risk_boost"]
+                    all_flags.extend(travel_result["flags"])
+                    analysis_details["impossible_travel"] = travel_result
             territory_result = self.check_territory_anomaly(profile, current_lat, current_lon)
             total_risk_boost += territory_result["risk_boost"]
             all_flags.extend(territory_result["flags"])
             analysis_details["territory"] = territory_result
 
-        # 4. Regional Risk Heatmap
-        country = "NG" if city in list(NIGERIAN_CITY_COORDS.keys())[:20] else "INTL"
-        regional_result = self.get_regional_risk_score(state=city, country=country)
-        total_risk_boost += regional_result["regional_risk_boost"]
-        all_flags.extend(regional_result["flags"])
-        analysis_details["regional"] = regional_result
+        # Regional heatmap: a fixed prior (every Lagos customer would gain points for living in
+        # Lagos), not an observation about this customer, so it only scores with experimental
+        # modules on. Impossible travel and device territory are observed behaviour and always count.
+        if country:
+            regional_result = self.get_regional_risk_score(state=city, country=country)
+            analysis_details["regional"] = regional_result
+            from .experimental import experimental_enabled
 
-        session.commit()
+            if experimental_enabled():
+                total_risk_boost += regional_result["regional_risk_boost"]
+                all_flags.extend(regional_result["flags"])
 
         return {
             "risk_boost": min(total_risk_boost, 50),  # Cap at 50
             "flags": all_flags,
             "coordinates": {"lat": current_lat, "lon": current_lon},
             "resolved_city": city,
-            "details": analysis_details
+            "details": analysis_details,
         }
+
+    def record_transaction_geography(
+        self,
+        session: Session,
+        transaction_id: str,
+        account_id: str,
+        device_id: Optional[str],
+        ip_address: Optional[str],
+        location: Optional[str],
+        timestamp: str,
+    ) -> bool:
+        """Record a scored transaction's position and extend the device's home zone (live path only)."""
+        located = self._locate(location, ip_address)
+        if not located:
+            return False
+        lat, lon, city, country = located
+        when = self._parse_time(timestamp)
+        session.add(GeoTransaction(transaction_id=transaction_id, device_id=device_id, account_id=account_id,
+                                   ip_address=ip_address, latitude=lat, longitude=lon, city=city,
+                                   country=country or "UNKNOWN"))
+        if device_id:
+            profile = self._profile(session, device_id, account_id)
+            if profile is None:
+                profile = DeviceTerritoryProfile(device_id=device_id, account_id=account_id, home_city=city,
+                                                 home_country=country or "UNKNOWN", min_latitude=lat,
+                                                 max_latitude=lat, min_longitude=lon, max_longitude=lon)
+            profile.min_latitude = min(profile.min_latitude, lat) if profile.min_latitude is not None else lat
+            profile.max_latitude = max(profile.max_latitude, lat) if profile.max_latitude is not None else lat
+            profile.min_longitude = min(profile.min_longitude, lon) if profile.min_longitude is not None else lon
+            profile.max_longitude = max(profile.max_longitude, lon) if profile.max_longitude is not None else lon
+            profile.total_transactions = (profile.total_transactions or 0) + 1
+            # Keep the latest position only: an out-of-order (older) event must not move it back.
+            last = self._parse_time(profile.last_transaction_time) if profile.last_transaction_time else None
+            if last is None or when >= last:
+                profile.last_known_latitude, profile.last_known_longitude = lat, lon
+                profile.last_known_city = city
+                profile.last_transaction_time = when.isoformat()
+            if country and country != "NG":
+                profile.cross_border_count = (profile.cross_border_count or 0) + 1
+            session.add(profile)
+        session.commit()
+        return True
 
 
 # Singleton

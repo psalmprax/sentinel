@@ -1,5 +1,5 @@
 # ---- Build & test -----------------------------------------------------------
-FROM golang:1.24-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 # CGO is required by the SQLite driver (local/standalone mode)
 RUN apk add --no-cache build-base
@@ -14,7 +14,7 @@ RUN go vet ./... \
  && CGO_ENABLED=1 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sentinel-go .
 
 # ---- Runtime ----------------------------------------------------------------
-FROM alpine:3.20
+FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata \
  && adduser -D -u 10001 sentinel
 WORKDIR /home/sentinel

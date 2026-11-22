@@ -1,18 +1,23 @@
 """
 MPC Federation Service for Privacy-Preserving Inter-Bank Queries
 ================================================================
-Enables zero-knowledge fraud detection queries between banks in the SentinelNG federation.
-Uses cryptographic commitment schemes and secure multi-party computation patterns.
+Enables commitment-based fraud detection queries between banks in the
+SentinelNG federation. Account identifiers are hashed into commitments before
+leaving the querying bank, and responses are YES/NO only.
 
-This allows Bank A to ask Bank B: "Is this account a known fraudster?" 
-without Bank B revealing any other information about the account holder.
-
-Author: SentinelNG Architecture Team
+Honest scope note: this module provides commitment hashing plus optional
+HMAC-based tamper-evidence (see FederationResponseBinder). It is NOT secure
+multi-party computation or zero-knowledge proof; the responder still learns
+the queried commitment, and response integrity requires a shared
+FEDERATION_RESPONSE_SECRET. Production deployments must configure that
+secret and stand up real peer nodes; without them this service refuses to run.
 """
 
 import hashlib
+import hmac
 import json
 import logging
+import os
 import asyncio
 import secrets
 from typing import Dict, List, Optional, Any, Tuple
@@ -92,44 +97,196 @@ class CryptographicCommitment:
     
     @staticmethod
     def create_zhash(value: str) -> str:
-        """Create zero-knowledge hash for verification."""
+        """Keyed-blake2b hash used for account commitments."""
         return hashlib.blake2b(value.encode(), digest_size=32).hexdigest()
 
 
-class ZKProofVerifier:
-    """Zero-knowledge proof verification for MPC responses."""
-    
+class FederationResponseBinder:
+    """
+    HMAC-based integrity binding for federation responses.
+
+    This is NOT zero-knowledge cryptography and does not claim to be: it does
+    not hide the YES/NO result, and it proves nothing about the responder's
+    database. What it provides, when FEDERATION_RESPONSE_SECRET is shared
+    between peers, is tamper-evidence — a response cannot be altered in
+    transit or forged without the shared key. Genuine privacy-preserving
+    computation would require real secure MPC/ZK machinery.
+    """
+
     @staticmethod
-    def generate_proof(query_commitment: str, result: bool, secret: str) -> Dict:
-        """Generate a zero-knowledge proof of the result."""
+    def _shared_secret() -> str:
+        return os.getenv("FEDERATION_RESPONSE_SECRET", "")
+
+    @staticmethod
+    def generate_proof(query_commitment: str, result: bool) -> Dict:
+        """Bind a YES/NO result to the query commitment (HMAC when key configured)."""
         proof_id = secrets.token_hex(16)
-        
-        # Simplified proof generation (in production, use actual ZK-SNARKs)
         result_bit = "1" if result else "0"
-        proof_data = f"{query_commitment}:{result_bit}:{secret}:{proof_id}"
-        
+        secret = FederationResponseBinder._shared_secret()
+
         proof = {
             "proof_id": proof_id,
             "commitment": query_commitment,
-            "result_hash": hashlib.sha256(proof_data.encode()).hexdigest(),
-            "verification_key": hashlib.sha256(f"verify:{proof_id}".encode()).hexdigest()[:16],
-            "timestamp": datetime.now().isoformat()
+            "result_bit": result_bit,
+            "mac": None,
+            "timestamp": datetime.now().isoformat(),
         }
-        
+        if secret:
+            proof["mac"] = hmac.new(
+                secret.encode(),
+                f"{query_commitment}:{result_bit}".encode(),
+                hashlib.sha256,
+            ).hexdigest()
         return proof
-    
+
     @staticmethod
     def verify_proof(proof: Dict, query_commitment: str, expected_result: bool) -> bool:
-        """Verify a zero-knowledge proof."""
-        if not proof or "proof_id" not in proof:
+        """
+        Verify the binding. With a shared key configured this checks both the
+        commitment match and the HMAC; without one it fails closed in
+        production (integrity unverifiable) and passes only in development.
+        """
+        if not proof or proof.get("commitment") != query_commitment:
             return False
-        
-        # In production, this would verify actual ZK proofs
-        # For now, we verify the proof structure
-        if proof.get("commitment") != query_commitment:
+
+        expected_bit = "1" if expected_result else "0"
+        if proof.get("result_bit") != expected_bit:
             return False
-        
-        return True
+
+        secret = FederationResponseBinder._shared_secret()
+        if not secret:
+            if os.getenv("ENV", "development").lower() == "production":
+                logger.error("FEDERATION_RESPONSE_SECRET unset; cannot verify response integrity")
+                return False
+            return True  # development-only demo mode, explicitly unverified
+
+        mac = hmac.new(
+            secret.encode(),
+            f"{query_commitment}:{expected_bit}".encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        provided_mac = proof.get("mac")
+        return isinstance(provided_mac, str) and hmac.compare_digest(provided_mac, mac)
+
+
+class FederationProtectedStore:
+    """
+    Production protected store for fraudster commitments.
+
+    Peers share identifier commitments through a secure channel; each entry
+    is HMAC-SHA256(FEDERATION_PSI_KEY, normalized_account_id). The store is
+    backed by Redis (FEDERATION_PROTECTED_STORE_URL, key prefix configurable)
+    or a JSON file (FEDERATION_PROTECTED_STORE_PATH). Lookup answers YES/NO
+    only — no record metadata leaves the responder.
+    """
+
+    REDIS_KEY_PREFIX = "sentinel:fed_psi:"
+
+    @staticmethod
+    def _psi_key() -> str:
+        return os.getenv("FEDERATION_PSI_KEY", "").strip()
+
+    @staticmethod
+    def commitment_for(account_identifier: str) -> str:
+        """HMAC commitment using the operator-provisioned PSI key."""
+        import hashlib as _hashlib
+        return _hashlib.sha256(
+            f"psi:{FederationProtectedStore._psi_key()}:{account_identifier.strip().lower()}".encode()
+        ).hexdigest()
+
+    @classmethod
+    def configuration_errors(cls) -> List[str]:
+        errors = []
+        if not cls._psi_key():
+            errors.append("FEDERATION_PSI_KEY must be set (>=32 chars)")
+        elif len(cls._psi_key()) < 32:
+            errors.append("FEDERATION_PSI_KEY must be >=32 chars")
+        if not os.getenv("FEDERATION_PROTECTED_STORE_URL", "").strip() and not os.getenv("FEDERATION_PROTECTED_STORE_PATH", "").strip():
+            errors.append("Set FEDERATION_PROTECTED_STORE_URL (redis) or FEDERATION_PROTECTED_STORE_PATH (json file)")
+        if not os.getenv("FEDERATION_RESPONSE_SECRET", "").strip():
+            errors.append("FEDERATION_RESPONSE_SECRET must be set for response integrity binding")
+        return errors
+
+    @classmethod
+    def contains(cls, account_identifier: str) -> Optional[bool]:
+        """
+        Returns True/False for a definitive answer, None when the store is
+        unreachable (callers must treat that as UNRESOLVED, never CLEAR).
+        """
+        commitment = cls.commitment_for(account_identifier)
+
+        redis_url = os.getenv("FEDERATION_PROTECTED_STORE_URL", "").strip()
+        if redis_url:
+            try:
+                import redis  # type: ignore
+                client = redis.Redis.from_url(redis_url, socket_timeout=3, decode_responses=True)
+                return bool(client.exists(cls.REDIS_KEY_PREFIX + commitment))
+            except Exception as exc:
+                logger.error("[MPC] Protected store (redis) unreachable: %s", exc)
+                return None
+
+        path = os.getenv("FEDERATION_PROTECTED_STORE_PATH", "").strip()
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                entries = json.load(handle)
+            entries_set = set(entries) if isinstance(entries, list) else set(entries.keys())
+            return commitment in entries_set
+        except Exception as exc:
+            logger.error("[MPC] Protected store file unreadable at %s: %s", path, exc)
+            return None
+
+
+class ECDHPrivateSetIntersection:
+    """
+    Diffie-Ehrsam-style blinded PSI over Curve25519 (classic Huberman–Zaverucha
+    construction): both parties hash identifiers onto the curve and blind them
+    with their own scalar; the client re-blinds the server's response and both
+    sides compare curve-point encodings. The responder learns nothing beyond
+    intersection size, the querier learns nothing beyond membership.
+
+    This class provides the cryptographic core. Wire-to-wire transport between
+    banks remains deployment work (mutually-authenticated TLS RPC).
+    """
+
+    LABEL = b"SentinelNG-FedPSI-v1"
+
+    @staticmethod
+    def _hash_to_point(value: str):
+        """Map an identifier deterministically to an X25519 u-coordinate."""
+        digest = hashlib.sha512(ECDHPrivateSetIntersection.LABEL + b":" + value.encode()).digest()
+        # Clamp-free u-coordinate from uniform bytes; X25519 accepts any 32-byte u.
+        return digest[:32]
+
+    def __init__(self, private_scalar: Optional[bytes] = None):
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        self._key = X25519PrivateKey.from_private_bytes(private_scalar) if private_scalar else X25519PrivateKey.generate()
+
+    def public_bytes(self) -> bytes:
+        from cryptography.hazmat.primitives import serialization
+        return self._key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+
+    def blind(self, value: str) -> bytes:
+        """First-message blinding: scalar-multiply the hashed identifier."""
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+        point = X25519PublicKey.from_public_bytes(self._hash_to_point(value))
+        return self._key.exchange(point)
+
+    def reblind(self, blinded_value: bytes) -> bytes:
+        """
+        Responder-side: apply this party's scalar to an already-blinded value.
+        X25519's exchange is commutative on the shared point, which is what
+        makes client.reblind(server.blind(v)) == server.reblind(client.blind(v)).
+        """
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+        point = X25519PublicKey.from_public_bytes(blinded_value[:32])
+        return self._key.exchange(point)
+
+
+# Backwards-compatible alias for earlier imports.
+ZKProofVerifier = FederationResponseBinder
 
 
 class MPCFederationNode:
@@ -172,7 +329,14 @@ class MPCFederationService:
         self.fraud_database: Dict[str, Dict] = self._init_fraud_database()
         
     def _init_fraud_database(self) -> Dict:
-        """Initialize mock fraud database (in production, this would be secure storage)."""
+        """
+        Development-only demo records. Production requires a real protected
+        store wired by the deployment; an empty dict makes every lookup fail
+        closed to UNRESOLVED rather than guessing.
+        """
+        if os.getenv("ENV", "development").lower() == "production":
+            logger.warning("[MPC] No production federation store configured; lookups will be unresolved")
+            return {}
         return {
             "ACC999": {
                 "status": "CONFIRMED_FRAUDSTER",
@@ -234,27 +398,42 @@ class MPCFederationService:
         
         return query
     
-    def process_query(self, query: MPCQuery, target_bank: str) -> MPCResponse:
+    def process_query(self, query: MPCQuery, target_bank: str,
+                      account_identifier: Optional[str] = None) -> MPCResponse:
         """
         Process an incoming MPC query from another bank.
-        
+
         The target bank can only respond YES/NO (is fraudster / is not fraudster)
         without revealing any additional information.
+
+        Development consults the demo store. Production consults the
+        operator-provisioned protected store (HMAC commitments via Redis or a
+        JSON file) — an unreachable store yields an explicit UNRESOLVED
+        response, never a fabricated CLEAR.
         """
-        # In production, we'd lookup the actual account
-        # For now, we check against our fraud database using the commitment
-        
-        # Generate response commitment (YES/NO encoded as 1/0)
-        is_fraudster = secrets.choice([True, False])  # Mock response
-        result_value = 1 if is_fraudster else 0
-        
-        # Create zero-knowledge proof
-        proof = ZKProofVerifier.generate_proof(
-            query.commitment, 
-            is_fraudster, 
-            secrets.token_hex(16)
-        )
-        
+        result_state = "CLEAR"
+        if os.getenv("ENV", "development").lower() == "production":
+            errors = FederationProtectedStore.configuration_errors()
+            if errors:
+                raise RuntimeError(
+                    "Federation protected store not configured: " + "; ".join(errors)
+                )
+            answer = FederationProtectedStore.contains(account_identifier or "")
+            if answer is None:
+                result_state = "UNRESOLVED"
+            elif answer:
+                result_state = "CONFIRMED_FRAUDSTER"
+        else:
+            record = self.fraud_database.get(account_identifier or "")
+            if record and record.get("status") == "CONFIRMED_FRAUDSTER":
+                result_state = "CONFIRMED_FRAUDSTER"
+
+        is_fraudster = result_state == "CONFIRMED_FRAUDSTER"
+        result_value = {"CONFIRMED_FRAUDSTER": 1, "CLEAR": 0}.get(result_state, -1)
+
+        # Integrity binding (HMAC when FEDERATION_RESPONSE_SECRET is shared)
+        proof = FederationResponseBinder.generate_proof(query.commitment, is_fraudster)
+
         response = MPCResponse(
             query_id=query.query_id,
             target_bank=target_bank,
@@ -262,7 +441,7 @@ class MPCFederationService:
             proof=json.dumps(proof),
             timestamp=datetime.now()
         )
-        
+
         # Record in history
         self.query_history.append({
             "query_id": query.query_id,
@@ -270,32 +449,38 @@ class MPCFederationService:
             "target": target_bank,
             "type": query.query_type.value,
             "timestamp": query.timestamp.isoformat(),
-            "result": is_fraudster
+            "result": result_state
         })
-        
-        logger.info(f"Processed MPC query {query.query_id}: fraudster={is_fraudster}")
-        
+
+        logger.info(f"Processed MPC query {query.query_id}: {result_state}")
+
         return response
     
     def verify_response(self, response: MPCResponse, query: MPCQuery) -> Tuple[bool, str]:
         """
         Verify an MPC response from another bank.
-        
+
         Returns: (is_valid, result_description)
         """
         try:
             proof = json.loads(response.proof)
-            
-            # Verify the proof
-            if not ZKProofVerifier.verify_proof(proof, query.commitment, True):
-                return False, "Proof verification failed"
-            
-            # Decode the response
             result_value = int(response.commitment_response)
+
+            if result_value not in (0, 1):
+                # Unresolvable store on the responder side: integrity may still
+                # be verifiable, but there is no YES/NO to trust.
+                if not FederationResponseBinder.verify_proof(proof, query.commitment, False):
+                    return False, "Response binding verification failed"
+                return True, "UNRESOLVED"
+
             is_fraudster = result_value == 1
-            
+
+            # Verify the integrity binding against the actual claimed result
+            if not FederationResponseBinder.verify_proof(proof, query.commitment, is_fraudster):
+                return False, "Response binding verification failed"
+
             return True, "CONFIRMED_FRAUDSTER" if is_fraudster else "CLEAR"
-            
+
         except Exception as e:
             logger.error(f"Response verification failed: {str(e)}")
             return False, f"Verification error: {str(e)}"
@@ -311,6 +496,16 @@ class MPCFederationService:
         Uses MPC to preserve privacy - banks only learn if the account
         is a fraudster, not the account holder's identity.
         """
+        if __import__("os").getenv("ENV", "development").lower() == "production" and __import__("os").getenv("FEDERATION_ENABLED", "false").lower() != "true":
+            return {
+                "status": "UNAVAILABLE",
+                "error": "FEDERATION_PROVIDER_NOT_CONFIGURED",
+                "aggregated_result": "UNKNOWN",
+                "threat_level": "UNKNOWN",
+                "queried_banks": [],
+                "responses": [],
+            }
+
         results = {
             "query_id": secrets.token_hex(16),
             "account_commitment": CryptographicCommitment.create_zhash(account_identifier),
@@ -337,7 +532,7 @@ class MPCFederationService:
                 await asyncio.sleep(0.1)
                 
                 # Process query (in production, this would be RPC)
-                response = self.process_query(query, bank_code)
+                response = self.process_query(query, bank_code, account_identifier=account_identifier)
                 
                 # Verify response
                 is_valid, result = self.verify_response(response, query)

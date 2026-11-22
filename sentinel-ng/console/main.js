@@ -11,6 +11,7 @@ const ROUTES = {
   score: { label: 'Score a transaction', icon: 'bolt', load: () => import('./views/score.js'), scope: 'score' },
   cases: { label: 'Cases', icon: 'folder', load: () => import('./views/cases.js') },
   claims: { label: 'Disputes', icon: 'inbox', load: () => import('./views/claims.js') },
+  holds: { label: 'Held payments', icon: 'lock', load: () => import('./views/holds.js') },
   entity: { label: 'Entity profile', icon: 'network', load: () => import('./views/entity.js'), hidden: true },
   rules: { label: 'Rules & lab', icon: 'sliders', load: () => import('./views/rules.js'), group: 'Administration' },
   lists: { label: 'Lists', icon: 'shieldList', load: () => import('./views/lists.js') },

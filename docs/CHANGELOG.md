@@ -4,6 +4,69 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.6.0] - 2026-11-21
+
+Merges the `stage` branch (production hardening, jurisdiction packs, mTLS, the gateway and eleven platform capabilities) into `master` (2.3–2.5). Where both branches built the same thing, the stronger version was kept or the two were combined.
+
+### Reliability
+- **Alerts survive a NATS outage.** The core keeps undeliverable events in an `event_outbox` table and delivers them in order when NATS returns; the Go edge writes its alert in the same database transaction as the decision. Scoring never fails because the broker is down.
+- **Safe retries.** Sending the same transaction again returns the original decision (`Idempotent-Replayed: true`); reusing an ID for a different payment is 409. Applies to the core and the Go edge.
+- **Readiness** needs the database; Redis and NATS outages report `degraded` instead of taking pods out of rotation.
+
+### Security
+- **Gateway no longer injects the master key.** Stage's gateway added `X-Sentinel-Key` to every proxied request, giving anyone who could reach it admin rights. It now forwards each caller's own credentials.
+- **No simulated success in production.** Without a connected core, reversals and Post-No-Debit restrictions raise instead of reporting success; a failed reversal keeps the case open (502). SMS and email are not "sent" without a provider.
+- **Production start-up checks** (`config.py`): PostgreSQL with `sslmode=verify-full`, `tls://` NATS, `rediss://` Redis, explicit CORS origins, a populated watch list, loadable mTLS material, no mock providers, and `SENTINEL_EXPERIMENTAL` off.
+- **OAuth2 client-credentials tokens** are accepted alongside managed keys and SSO, under the same scope policy. Registering a client needs `admin`.
+- **Verified-key cache** (bounded; revocation clears it at once in the worker that handled it, other workers within `API_KEY_CACHE_TTL_SECONDS`, default 60).
+- **Four-eyes model promotion** in production: whoever trained a model cannot promote it.
+- Insider scoring and device authentication no longer fabricate results.
+
+### Platform (from stage)
+- Jurisdiction packs (`SENTINEL_JURISDICTION`), persisted transaction graph, follow-the-money tracing, entity resolution, behavioural biometrics, settlement holds, explanations, drift monitoring, artifact governance (`/v1/admin/model-artifacts`), shadow replay, bulk scoring, ECDH-PSI federation, voice enrolment.
+- Channel signals on `/v1/score` (`crypto_asset`, `vasp_*`, `mcc`, `terminal_tenure_days`, `video_*`) replace the hard-coded placeholders.
+- Kubernetes: gateway with configurable upstreams, network policy, Redis, Helm chart, Grafana dashboard; GitHub Actions CI. Alembic revision `0004_v26`.
+
+### Fixed after the merge (audit of the combined code)
+- **Impossible travel never fired**: the device's last position was overwritten with the current one before the comparison. Geography now compares against prior history and the transaction's own time, and every listed Nigerian city counts as domestic.
+- **Scoring no longer writes history.** Base rules recorded geography and terminal activity on every call, including backtests, shadow rules, explanations and bulk jobs. Analysis is read-only; the live path records once, after the decision is stored.
+- **Payment holds now work.** They were never created. A `MANUAL_REVIEW` decision returns a `hold` (also on replay); analysts release or decline it in the console's **Held payments** page or `POST /v1/holds/{id}/decision`; one decision wins, it is audited, and the outcome (or the expiry) is published on `sentinel.hold.decided`.
+- **Bulk scoring gives live decisions** (lists, velocity, consortium, screening, ML, policy and the rules in force, not base rules with defaults), stores results with the job so any worker serves them, and fails jobs a restart interrupted.
+- **Entity clusters**: a payment's device and IP are linked to the session owner only; linking the payee made every merchant look like shared infrastructure.
+- **Explanations** read the stored decision; a recheck under today's rules is labelled as such.
+- **Shadow replay** evaluates outcome-trained candidates on their own features (it used the synthetic ensemble and failed with a 500).
+- **Behavioural baselines** need five sessions, not five keystrokes.
+- **Trace-driven freezes** apply Post-No-Debit in the core and are audited.
+- **Tenant isolation** for holds, entity links, behaviour profiles, graph edges, bulk jobs, voice enrolments, geography and replay runs.
+- **Models**: outcome-trained models are stored in the database (a file on one pod was invisible to the others) and replicas pick up promotions within `CHAMPION_RECHECK_SECONDS`; legacy model files are unpickled only when their SHA-256 matches an approved governance record (refused in production).
+- **Outboxes** claim rows with `SKIP LOCKED`, so replicas never publish an event twice.
+- **Kubernetes**: writable `/tmp` and model volumes under the read-only root filesystem (start-up crashed), a ReadWriteMany claim for case evidence, and the watch list production requires.
+- **Dependencies**: 2 critical and 34 high CVEs patched (anyio, certifi, mcp, starlette, strawberry, urllib3; pgx, x/crypto, x/text, compress, otel; jackson-databind in the Java SDK); Go 1.26; Dependabot, `go mod tidy`/`verify`, race tests and `govulncheck` in CI.
+- The Go edge did not compile against the real Fiber library (`HeaderXRealIP`); CI now builds and tests it.
+
+### Second review of the stage features
+- **`/v1/tenant/score` runs the live decision pipeline** (lists, velocity, consortium, screening, ML, policy, holds and safe retries), isolated to the bank. It was base rules only; the deprecation is lifted.
+- **Drift monitoring is shared by every replica.** The champion's training distribution is stored with the model, and drift is measured against its latest stored decisions using the features it actually sees. Restarts lose nothing and nothing is recorded per request; legacy models keep the per-process window.
+- **The pattern graph is bounded** (`GRAPH_MAX_EDGES`, default 200,000; `GRAPH_MAX_AGE_HOURS`, default 168) and analysis is locked against concurrent inserts.
+- **OAuth**: access/refresh tokens and codes stored as SHA-256 digests (tokens issued before the upgrade must be re-requested); grants and scopes enforced per client; single-use codes; refresh tokens rotate and expire (`OAUTH_REFRESH_TOKEN_DAYS`); `POST /v1/oauth/revoke` (RFC 7009) and `DELETE /v1/oauth/clients/{id}`; callers can grant only scopes they hold; a bad secret is 401 with `Cache-Control: no-store`.
+- **Signed federation**: alerts, queries and replies carry an HMAC under `FEDERATION_SHARED_KEY`, a timestamp and a nonce. Replies are bound to their query, so forged or replayed answers are dropped. Peers are queried in parallel, and production refuses to federate without a key.
+- **Confirmation of payee**: `GET /v1/payments/name-inquiry/{account}?expected_name=` returns MATCH / CLOSE_MATCH / NO_MATCH, ignoring order, case, accents and titles.
+- **NIBSS** calls go through the resilient client (retries, circuit breaker, mTLS, an idempotency key on reports). An unreachable provider gives 503, never a silent "unknown" or "not verified".
+- **KYC**: a changed watchlist file is reloaded without a restart. A broken update keeps the last good lists; outside production it used to swap in the demo lists. Hard mode now gives 503 `SCREENING_UNAVAILABLE` instead of a 500.
+- **mTLS**: a mismatched key or expired certificate is refused at start-up, with a warning `MTLS_EXPIRY_WARNING_DAYS` before expiry and when the key file is readable by others.
+- **Production checks**: a master key of at least 32 characters, a cutoff for the previous key, https-only CORS and OIDC, and any real notification channel.
+- **Audit**: regulatory returns and fraud reports filed or failed are audited, and the export is admin only with validated dates.
+- **Gateway rate limits are atomic across replicas** (a Redis sorted set in one transaction). Each replica used to read, modify and write back a JSON list, so concurrent requests overwrote each other and got through over the limit.
+- **Onboarding**: an unreachable NIBSS is flagged `BVN_VERIFICATION_UNAVAILABLE` (and still held for review), not reported as a failed BVN; an unreadable registration date is flagged instead of silently ignored.
+- **Fixed**: the automatic NIBSS report raised a `TypeError` (wrong argument name) and never filed.
+
+### Changed behaviour
+- PEP / sanctions screening runs once, in the base rules (it ran twice when both pipelines were active).
+- The fixed regional risk table (e.g. +5 for Lagos) only scores with experimental modules on; impossible travel and device territory always count.
+- `crewai` is no longer pinned to 1.11.1, whose pydantic and python-dotenv bounds made the requirements unresolvable.
+
+---
+
 ## [2.5.0] - 2026-11-21
 
 Fixes the flaws found in a self-review of 2.4. Several were serious: cross-bank data mixing, simulated modules adding points to live scores, a race that let parallel payments beat the ₦20,000 cap, and a start-up crash with several workers.

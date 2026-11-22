@@ -27,5 +27,11 @@ def experimental_enabled() -> bool:
     return os.getenv("SENTINEL_EXPERIMENTAL", "false").lower() in ("1", "true", "yes", "on")
 
 
+# Real features that happen to live under an experimental prefix.
+VALIDATED_PATHS = (
+    "/v1/admin/ml/shadow-replay",  # replays stored history against a candidate model (model_governance)
+)
+
+
 def is_experimental_path(path: str) -> bool:
-    return path.startswith(EXPERIMENTAL_PREFIXES)
+    return path.startswith(EXPERIMENTAL_PREFIXES) and not path.startswith(VALIDATED_PATHS)

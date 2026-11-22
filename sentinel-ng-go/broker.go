@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -12,19 +14,23 @@ import (
 var nc *nats.Conn
 
 // InitBroker connects to NATS and keeps reconnecting in the background.
-// Scoring never depends on the broker: events are dropped while it is down.
+// Scoring never depends on the broker: outside production, events are dropped while it is down.
+// In production NATS_URL is required (validateRuntimeConfig also insists on tls://).
 func InitBroker() {
 	natsURL := os.Getenv("NATS_URL")
 	if natsURL == "" {
+		if isProduction() {
+			log.Fatal("NATS_URL must be set in production")
+		}
 		natsURL = nats.DefaultURL
 	}
 
-	conn, err := nats.Connect(natsURL,
+	options := []nats.Option{
 		nats.Name("sentinel-ng-go"),
-		nats.Timeout(2*time.Second),
+		nats.Timeout(2 * time.Second),
 		nats.RetryOnFailedConnect(true),
 		nats.MaxReconnects(-1),
-		nats.ReconnectWait(2*time.Second),
+		nats.ReconnectWait(2 * time.Second),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			if err != nil {
 				log.Printf("NATS disconnected: %v", err)
@@ -33,8 +39,17 @@ func InitBroker() {
 		nats.ReconnectHandler(func(c *nats.Conn) {
 			log.Printf("NATS reconnected to %s", c.ConnectedUrl())
 		}),
-	)
+	}
+	if strings.HasPrefix(natsURL, "tls://") {
+		natsURL = "nats://" + strings.TrimPrefix(natsURL, "tls://")
+		options = append(options, nats.Secure())
+	}
+
+	conn, err := nats.Connect(natsURL, options...)
 	if err != nil {
+		if isProduction() {
+			log.Fatalf("NATS client could not be created in production for %s: %v", natsURL, err)
+		}
 		log.Printf("Warning: NATS client could not be created for %s: %v", natsURL, err)
 		return
 	}
@@ -47,11 +62,11 @@ func BrokerConnected() bool {
 	return nc != nil && nc.IsConnected()
 }
 
-// PublishEvent wraps payload in the same envelope the Python core uses.
-func PublishEvent(subject string, payload interface{}) {
+// PublishEvent wraps payload in the same envelope the Python core uses and
+// returns an error when the event could not be handed to NATS.
+func PublishEvent(subject string, payload interface{}) error {
 	if !BrokerConnected() {
-		log.Printf("NATS not connected; dropped event on %s", subject)
-		return
+		return fmt.Errorf("NATS is not connected")
 	}
 
 	data, err := json.Marshal(map[string]interface{}{
@@ -64,12 +79,12 @@ func PublishEvent(subject string, payload interface{}) {
 		},
 	})
 	if err != nil {
-		log.Printf("Failed to marshal event for %s: %v", subject, err)
-		return
+		return fmt.Errorf("failed to marshal event data: %w", err)
 	}
 	if err := nc.Publish(subject, data); err != nil {
-		log.Printf("Failed to publish event to %s: %v", subject, err)
+		return fmt.Errorf("failed to publish event to %s: %w", subject, err)
 	}
+	return nil
 }
 
 // CloseBroker flushes pending messages and closes the connection.

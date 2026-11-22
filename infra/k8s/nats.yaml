@@ -14,11 +14,49 @@ spec:
       labels:
         app: nats
     spec:
+      volumes:
+        - name: nats-tls
+          secret:
+            secretName: nats-tls
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+              - key: ca.crt
+                path: ca.crt
       containers:
-      - name: nats
-        image: nats:latest
-        ports:
-        - containerPort: 4222
+        - name: nats
+          image: nats:2.10.26-alpine
+          args:
+            - "-m"
+            - "8222"
+            - "--tls"
+            - "--tlscert"
+            - "/tls/tls.crt"
+            - "--tlskey"
+            - "/tls/tls.key"
+            - "--tlsca"
+            - "/tls/ca.crt"
+          ports:
+            - containerPort: 4222
+            - containerPort: 8222
+          volumeMounts:
+            - name: nats-tls
+              mountPath: /tls
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /varz
+              port: 8222
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /varz
+              port: 8222
+            initialDelaySeconds: 15
+            periodSeconds: 20
 ---
 apiVersion: v1
 kind: Service
@@ -28,7 +66,10 @@ spec:
   selector:
     app: nats
   ports:
-    - protocol: TCP
+    - name: client
       port: 4222
       targetPort: 4222
+    - name: monitoring
+      port: 8222
+      targetPort: 8222
   type: ClusterIP

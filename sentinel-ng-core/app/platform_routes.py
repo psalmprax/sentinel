@@ -1,0 +1,372 @@
+"""
+Next-Platform Feature Routes
+============================
+Endpoints for: entity resolution, behavioral biometrics, payment holds,
+follow-the-money tracing, explainability, feature-drift monitoring, model
+governance, shadow replay, and bulk scoring. All require authentication;
+destructive/admin surfaces live under /v1/admin.
+"""
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlmodel import Session
+
+from .database import get_session
+from .security import verify_api_key
+
+router = APIRouter(tags=["Platform"], dependencies=[Depends(verify_api_key)])
+
+admin_router = APIRouter(
+    prefix="/v1/admin",
+    tags=["Platform Admin"],
+    dependencies=[Depends(verify_api_key)],
+)
+
+
+# ───────────────────── Entity Resolution ─────────────────────
+
+class LinkItem(BaseModel):
+    account_id: str
+    identifier_type: str   # DEVICE | IP | EMAIL | PHONE
+    value: str
+
+
+class LinkRequest(BaseModel):
+    links: List[LinkItem]
+    source: str = "manual"
+
+
+@router.post("/v1/entities/link")
+async def link_entities(request: LinkRequest):
+    """Record observed identifier associations (device/IP/email/phone ↔ account)."""
+    from .entity_resolution import entity_resolution
+    counts = entity_resolution.link_identifiers(
+        [item.model_dump() for item in request.links],
+        source=request.source,
+    )
+    return {"status": "LINKED", **counts}
+
+
+@router.get("/v1/entities/{account_id}/cluster")
+async def get_entity_cluster(account_id: str):
+    """Union-find cluster of accounts sharing identifiers with this account."""
+    from .entity_resolution import entity_resolution
+    return entity_resolution.get_cluster(account_id)
+
+
+# ───────────────────── Behavioral Biometrics ─────────────────────
+
+@router.post("/v1/behavior/profile")
+async def ingest_behavior_profile(session_id: str, account_id: str, telemetry: Dict[str, Any]):
+    """Fold raw interaction timing telemetry into the account baseline."""
+    from .behavioral_biometrics import behavioral_biometrics
+    return behavioral_biometrics.ingest_session(session_id, account_id, telemetry)
+
+
+@router.post("/v1/behavior/analyze")
+async def analyze_behavior(account_id: str, telemetry: Dict[str, Any]):
+    """Score a live session's interaction patterns against the baseline."""
+    from .behavioral_biometrics import behavioral_biometrics
+    return behavioral_biometrics.analyze(account_id, telemetry)
+
+
+# ───────────────────── Payment Holds ─────────────────────
+
+@router.get("/v1/holds/pending")
+async def list_pending_holds(limit: int = 100):
+    from .payment_hold import payment_hold_service
+    return {"holds": payment_hold_service.pending_holds(limit=limit)}
+
+
+@router.get("/v1/holds/{hold_id}")
+async def get_hold(hold_id: str):
+    from .payment_hold import payment_hold_service
+    hold = payment_hold_service.get_hold(hold_id)
+    if hold is None:
+        raise HTTPException(status_code=404, detail="Hold not found")
+    return hold
+
+
+class HoldDecision(BaseModel):
+    action: str          # RELEASE | DECLINE
+    analyst: Optional[str] = None  # used for key-authenticated case systems; SSO users are always themselves
+    notes: str = ""
+
+
+@router.post("/v1/holds/{hold_id}/decision")
+async def decide_hold(request: Request, hold_id: str, decision: HoldDecision):
+    """Release or decline a held payment. Recorded against the SSO user (a body-supplied name
+    can't override it) or, for key-authenticated case systems, the analyst they name; audited
+    with the credential used, and published on sentinel.hold.decided."""
+    from .audit import AuditAction, audit_logger
+    from .payment_hold import payment_hold_service, HoldDecisionError
+    from .security import current_actor
+
+    actor = current_actor(request, decision.analyst)
+    if not actor:
+        raise HTTPException(status_code=422, detail="An identified analyst is required")
+    if payment_hold_service.get_hold(hold_id) is None:  # tenant-scoped lookup
+        raise HTTPException(status_code=404, detail="Hold not found")
+    try:
+        result = payment_hold_service.decide(hold_id, decision.action, actor, decision.notes)
+    except HoldDecisionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    audit_logger.log(AuditAction.HOLD_DECIDED, actor_id=actor, resource_type="payment_hold", resource_id=hold_id,
+                     details={"action": decision.action.upper(), "transaction_id": result["transaction_id"],
+                              "credential": (getattr(request.state, "principal", None) or {}).get("key_id")})
+    return result
+
+
+# ───────────────────── Explainability ─────────────────────
+
+@router.get("/v1/explain/{txn_id}")
+async def explain_decision(txn_id: str, session: Session = Depends(get_session)):
+    """
+    Line-by-line explanation of a stored decision.
+
+    ``decision_explanation`` is authoritative: the reason codes stored with the decision, from
+    the full pipeline (lists, velocity, consortium, screening, session signals, ML, policy).
+    ``rule_recheck`` re-runs only the base rules under today's rules and says whether they
+    still agree, which is useful after a rule change. Approximate ML attributions are added
+    where a trained ensemble exists, plus plain-language adverse-action notices.
+    """
+    from sqlmodel import select
+    from .models import Transaction, RiskAssessment
+    from .scorers import Scorer
+    from .explainer import explainer
+
+    assessment = session.exec(
+        select(RiskAssessment).where(RiskAssessment.transaction_id == txn_id).order_by(RiskAssessment.id)
+    ).first()
+    txn = session.get(Transaction, txn_id)
+    if assessment is None and txn is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    result: Dict[str, Any] = {
+        "transaction_id": txn_id,
+        "stored_risk_score": assessment.risk_score if assessment else None,
+        "stored_action": getattr(assessment.recommended_action, "value", assessment.recommended_action) if assessment else None,
+        "stored_flags": [f for f in assessment.flags.split(",") if f] if assessment else [],
+    }
+    if assessment is not None:
+        from .decisioning import stored_reasons
+
+        result["decision_explanation"] = explainer.explain_stored(stored_reasons(assessment))
+        result["adverse_action_notices"] = explainer.adverse_action_notice(result["stored_flags"])
+
+    if txn is not None:
+        from .rules_engine import rules_provider
+
+        recheck = explainer.explain_rules(Scorer(), txn, rules=rules_provider.get(session))
+        recheck["note"] = "Base rules only, under today's rules; the stored decision is authoritative."
+        result["rule_recheck"] = recheck
+
+    try:
+        from .ensemble_scorer import ensemble_scorer
+        if ensemble_scorer.is_trained:
+            from .feature_engineering import feature_extractor
+            from .ml_pipeline import FEATURE_NAMES
+            features = feature_extractor.extract_all_features(
+                amount=float(txn.amount) if txn else 0.0,
+                currency=getattr(txn, "currency", "NGN") or "NGN",
+                channel=getattr(txn, "channel", "WEB") or "WEB",
+                timestamp=str(getattr(txn, "timestamp", "")) or "2024-01-01T00:00:00Z",
+                sender_id=getattr(txn, "sender_id", "UNKNOWN") or "UNKNOWN",
+                receiver_id=getattr(txn, "receiver_id", "UNKNOWN") or "UNKNOWN",
+            )
+            ordered = {name: float(features.get(name, 0.0)) for name in FEATURE_NAMES}
+            ml_explanation = explainer.explain_ml(ordered, ensemble_scorer)
+            if ml_explanation:
+                result["ml_explanation"] = ml_explanation
+    except Exception as exc:
+        # ML explanation is best-effort; never fail the endpoint.
+        result["ml_explanation"] = {"available": False, "reason": str(exc)}
+
+    return result
+
+
+# ───────────────────── Follow-the-Money (admin) ─────────────────────
+
+@admin_router.post("/trace-funds")
+async def trace_funds(
+    request: Request,
+    transaction_id: str,
+    max_hops: int = 3,
+    lookback_hours: int = 72,
+    auto_freeze: bool = False,
+    case_reference: str = "",
+):
+    """
+    Trace layering paths outward from a confirmed-fraud transaction.
+    auto_freeze=False (default) produces the evidence pack only; freezing
+    downstream accounts requires an explicit operator action per trace.
+    """
+    from .funds_tracer import funds_tracer, MAX_HOPS_HARD_LIMIT
+
+    trace_result = funds_tracer.trace(
+        transaction_id=transaction_id,
+        max_hops=min(max(max_hops, 1), MAX_HOPS_HARD_LIMIT),
+        lookback_hours=max(lookback_hours, 1),
+    )
+    response: Dict[str, Any] = {
+        "trace": trace_result,
+        "evidence_pack": funds_tracer.build_evidence_pack(trace_result, case_reference),
+    }
+    if auto_freeze and trace_result.get("status") == "TRACED":
+        # Same semantics as POST /v1/account/{id}/freeze: Post-No-Debit in the core, audited
+        # against the operator, so every freeze from a trace can be accounted for and lifted.
+        from .audit import AuditAction, audit_logger
+        from .main import _core_restriction
+        from .security import current_actor
+
+        actor = current_actor(request)
+        freezes = funds_tracer.freeze_downstream_accounts(trace_result, exclude=set())
+        reason = f"Funds trace from {transaction_id}" + (f" ({case_reference})" if case_reference else "")
+        for account_id, state in freezes.items():
+            if state != "FROZEN":
+                continue
+            core = await _core_restriction(account_id, reason, lift=False)
+            audit_logger.log(AuditAction.FREEZE_ACCOUNT, actor_id=actor, resource_type="account",
+                             resource_id=account_id, details={"reason": reason, "source": "trace-funds",
+                                                              "core_banking": core})
+        response["freeze_results"] = freezes
+    elif auto_freeze:
+        response["freeze_results"] = {"skipped": trace_result.get("status")}
+    return response
+
+
+# ───────────────────── Drift Monitoring ─────────────────────
+
+@admin_router.get("/drift/status")
+async def drift_status(session: Session = Depends(get_session)):
+    """Feature drift of the champion model (from stored decisions, identical on every replica);
+    falls back to the legacy per-process window when no champion is promoted."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from .drift_monitor import drift_monitor
+    return await run_in_threadpool(drift_monitor.status, session)
+
+
+@admin_router.post("/drift/reset-window")
+async def drift_reset_window():
+    from .drift_monitor import drift_monitor
+    cleared = drift_monitor.reset_window()
+    return {"status": "WINDOW_CLEARED", "cleared_samples": cleared}
+
+
+# ───────────────────── Model Governance ─────────────────────
+
+@admin_router.get("/model-artifacts")
+async def list_models(name: Optional[str] = None):
+    from .model_governance import model_governance as model_registry
+    records = model_registry.list_records(name)
+    return {"models": records, "count": len(records)}
+
+
+class GovernanceAction(BaseModel):
+    actor: str
+    notes: str = ""
+    status: str = ""     # for generic transitions: PENDING_APPROVAL | APPROVED | REJECTED | RETIRED
+
+
+@admin_router.post("/model-artifacts/{record_id}/approve")
+async def approve_model(record_id: int, action: GovernanceAction):
+    from .model_governance import model_governance as model_registry, ModelStatus
+    try:
+        record = model_registry.transition(record_id, ModelStatus.APPROVED, action.actor)
+        return {"status": "APPROVED", "model": record}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@admin_router.post("/model-artifacts/{record_id}/reject")
+async def reject_model(record_id: int, action: GovernanceAction):
+    from .model_governance import model_governance as model_registry, ModelStatus
+    try:
+        record = model_registry.transition(record_id, ModelStatus.REJECTED, action.actor)
+        return {"status": "REJECTED", "model": record}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@admin_router.post("/model-artifacts/{record_id}/retire")
+async def retire_model(record_id: int, action: GovernanceAction):
+    from .model_governance import model_governance as model_registry, ModelStatus
+    try:
+        record = model_registry.transition(record_id, ModelStatus.RETIRED, action.actor)
+        return {"status": "RETIRED", "model": record}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@admin_router.get("/model-artifacts/{record_id}/verify-integrity")
+async def verify_model_integrity(record_id: int):
+    """Re-hash the artifact on disk against its registered digest."""
+    from .model_governance import model_governance as model_registry
+    records = {r["id"] for r in model_registry.list_records()}
+    if record_id not in records:
+        raise HTTPException(status_code=404, detail="Model record not found")
+    intact = model_registry.verify_artifact_integrity(record_id)
+    return {"id": record_id, "integrity_ok": intact}
+
+
+# ───────────────────── Shadow Replay ─────────────────────
+
+@admin_router.post("/ml/shadow-replay")
+async def start_shadow_replay(request: Request, n_samples: int = 1000, version: Optional[str] = None):
+    """Replay recent stored decisions against an outcome-trained candidate model (the newest,
+    or ``version``) and report agreement, flips and precision/recall on confirmed outcomes."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from .security import current_actor
+    from .shadow_replay import shadow_replay_service
+
+    request_id = await run_in_threadpool(shadow_replay_service.start_replay, n_samples, version,
+                                         current_actor(request))
+    job = shadow_replay_service.get_job(request_id)
+    return {"status": job["status"] if job else "FAILED", "request_id": request_id}
+
+
+@admin_router.get("/ml/shadow-replay/{request_id}")
+async def shadow_replay_status(request_id: str):
+    from .shadow_replay import shadow_replay_service
+    job = shadow_replay_service.get_job(request_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Replay request not found")
+    return job
+
+
+# ───────────────────── Bulk Scoring ─────────────────────
+
+@admin_router.post("/bulk/score", status_code=202)
+async def submit_bulk_score(request: Request, payload: Dict[str, List[Dict[str, Any]]]):
+    """Score a batch with the live decision pipeline, without storing the items (see bulk_scoring)."""
+    from .security import current_actor
+
+    transactions = payload.get("transactions") or []
+    try:
+        from .bulk_scoring import bulk_scoring_service
+        return bulk_scoring_service.submit(transactions, submitted_by=current_actor(request) or "api")
+    except ValueError as exc:
+        code = str(exc)
+        status = 413 if code.startswith("BATCH_TOO_LARGE") else 422
+        raise HTTPException(status_code=status, detail=code)
+
+
+@admin_router.get("/bulk/jobs/{request_id}")
+async def bulk_job_status(request_id: str):
+    from .bulk_scoring import bulk_scoring_service
+    job = bulk_scoring_service.get_job(request_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Bulk job not found")
+    return job
+
+
+@admin_router.get("/bulk/jobs/{request_id}/results")
+async def bulk_job_results(request_id: str, offset: int = 0, limit: int = 100):
+    from .bulk_scoring import bulk_scoring_service
+    page = bulk_scoring_service.get_results_page(request_id, offset=offset, limit=limit)
+    if page is None:
+        raise HTTPException(status_code=404, detail="Results unavailable (job unknown, still running, or expired)")
+    return {"results": page, "offset": offset, "count": len(page)}

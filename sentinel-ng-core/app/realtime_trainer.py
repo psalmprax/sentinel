@@ -6,10 +6,10 @@ from the Kafka durable stream.
 import logging
 import time
 from typing import Dict, List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .ml_pipeline import FraudModelTrainer, FEATURE_NAMES, MODEL_DIR
+from .ml_pipeline import FEATURE_NAMES, MODEL_DIR
 from .ensemble_scorer import EnsembleScorer
 from .feature_engineering import feature_extractor
 
@@ -39,13 +39,23 @@ class RealtimeTrainer:
     MIN_IMPROVEMENT_THRESHOLD = 0.005  # Must improve F1 by at least 0.5%
 
     def __init__(self):
+        import os as _os
         self.training_buffer: List[Dict] = []
         self.label_buffer: List[int] = []
         self.last_retrain_time: Optional[datetime] = None
         self.current_model_metrics: dict = {}
         self.retrain_count: int = 0
-        self.trainer = FraudModelTrainer()
-        self.ensemble = EnsembleScorer()
+        self.is_retraining: bool = False
+        # Serve-and-train share ONE model instance: a promoted challenger must
+        # be the model that actually answers score_transaction() calls.
+        from .ml_pipeline import FraudModelTrainer, fraud_trainer
+        from .ensemble_scorer import ensemble_scorer as _shared_ensemble
+        self.trainer = fraud_trainer          # serving singleton: promotions go live instantly
+        self.ensemble = _shared_ensemble      # same for the ensemble champion
+        try:
+            self.batch_size = int(_os.getenv("REALTIME_RETRAIN_BATCH_SIZE", "5000"))
+        except ValueError:
+            self.batch_size = 5000
 
     def add_labeled_sample(
         self,
@@ -63,20 +73,34 @@ class RealtimeTrainer:
         self.training_buffer.append(feature_vector)
         self.label_buffer.append(1 if is_fraud else 0)
 
-        # Check if retraining is needed
-        if len(self.training_buffer) >= self.BATCH_SIZE:
-            logger.info(f"[RETRAIN] Buffer full ({len(self.training_buffer)} samples). Triggering retrain...")
-            return self.retrain()
+        # Auto-trigger retraining off the request path when the buffer is full.
+        if len(self.training_buffer) >= self.batch_size:
+            import threading
+            logger.info(
+                f"[RETRAIN] Buffer full ({len(self.training_buffer)} samples). Scheduling background retrain..."
+            )
+            if not self.is_retraining:
+                self.is_retraining = True
+                thread = threading.Thread(target=self._retrain_and_release, daemon=True)
+                thread.start()
+                return {"status": "scheduled", "buffer_size": len(self.training_buffer)}
+            return {"status": "skipped_retrain_in_progress", "buffer_size": len(self.training_buffer)}
 
         return None
 
+    def _retrain_and_release(self):
+        try:
+            self.retrain()
+        finally:
+            self.is_retraining = False
+
     def should_retrain(self) -> bool:
         """Check if retraining is due based on schedule or buffer size."""
-        if len(self.training_buffer) >= self.BATCH_SIZE:
+        if len(self.training_buffer) >= self.batch_size:
             return True
 
         if self.last_retrain_time:
-            elapsed = datetime.utcnow() - self.last_retrain_time
+            elapsed = datetime.now(timezone.utc) - self.last_retrain_time
             if elapsed > timedelta(hours=self.RETRAIN_INTERVAL_HOURS):
                 return True
 
@@ -103,7 +127,7 @@ class RealtimeTrainer:
         start_time = time.time()
         try:
             # Train single model
-            challenger_metrics = self.trainer.train(X, y)
+            challenger_metrics = self.trainer.train(X, y, data_source="realtime_feedback")
 
             # Train ensemble
             ensemble_metrics = self.ensemble.train(X, y)
@@ -123,6 +147,12 @@ class RealtimeTrainer:
             if best_f1 > champion_f1 + self.MIN_IMPROVEMENT_THRESHOLD:
                 self.current_model_metrics = challenger_metrics if best_model == "single" else ensemble_metrics
                 promoted = True
+                if best_model == "single":
+                    # Persist so restarted workers serve the promoted challenger too.
+                    try:
+                        self.trainer._save_model()
+                    except Exception as save_exc:
+                        logger.error(f"[RETRAIN] Failed to persist promoted model: {save_exc}")
                 logger.info(f"[RETRAIN] Challenger PROMOTED: F1 {champion_f1:.4f} → {best_f1:.4f} ({best_model})")
             else:
                 logger.info(f"[RETRAIN] Challenger NOT promoted: F1 {best_f1:.4f} vs champion {champion_f1:.4f}")
@@ -130,7 +160,7 @@ class RealtimeTrainer:
             # Clear buffer
             self.training_buffer.clear()
             self.label_buffer.clear()
-            self.last_retrain_time = datetime.utcnow()
+            self.last_retrain_time = datetime.now(timezone.utc)
             self.retrain_count += 1
 
             result = {
@@ -144,7 +174,7 @@ class RealtimeTrainer:
                 "training_samples": len(X),
                 "training_duration_s": round(training_duration, 2),
                 "retrain_count": self.retrain_count,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
             }
 
         except Exception as e:
@@ -194,7 +224,7 @@ class RealtimeTrainer:
         """Returns current retraining service status."""
         return {
             "buffer_size": len(self.training_buffer),
-            "batch_threshold": self.BATCH_SIZE,
+            "batch_threshold": self.batch_size,
             "retrain_count": self.retrain_count,
             "last_retrain": self.last_retrain_time.isoformat() if self.last_retrain_time else None,
             "current_metrics": self.current_model_metrics,

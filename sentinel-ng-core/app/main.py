@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import re
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -20,7 +20,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 # Load environment variables before importing modules that read them at import time.
 load_dotenv()
@@ -72,8 +72,22 @@ from .intel_routes import (  # noqa: E402
     channel_router, compliance_router, consortium_router, integrations_router, session_router,
 )
 from .model_routes import router as model_router  # noqa: E402
+from .config import APP_VERSION, ConfigurationError, assert_production_startup  # noqa: E402
 # Register every table with the metadata before init_db() runs create_all.
 from . import compliance, consortium, model_registry, payment_controls, session_intel  # noqa: E402,F401
+from . import model_governance  # noqa: E402,F401
+from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
+from . import shadow_replay  # noqa: E402,F401
+from .oauth2 import oauth2_service  # noqa: E402
+from .graph_store import graph_store as _graph_store  # noqa: E402
+from .payment_hold import payment_hold_service as _payment_hold_service  # noqa: E402
+from .entity_resolution import entity_resolution as _entity_resolution  # noqa: E402
+from .behavioral_biometrics import BehaviorProfile as _BehaviorProfile  # noqa: E402,F401
+from .bulk_scoring import BulkJob as _BulkJob  # noqa: E402,F401
+from .platform_routes import router as platform_router, admin_router as platform_admin_router  # noqa: E402
+from .jurisdiction_routes import router as jurisdiction_router  # noqa: E402
+from .jurisdictions import get_jurisdiction  # noqa: E402
+from .experimental import experimental_enabled  # noqa: E402
 from . import tenancy  # noqa: E402
 
 tenancy.install()
@@ -91,7 +105,6 @@ from .ussd_adapter import ussd_adapter  # noqa: E402
 from .voice_biometrics import voice_scorer  # noqa: E402
 from .websockets import DASHBOARD_CHANNEL, notifier  # noqa: E402
 
-APP_VERSION = "2.5.0"
 SERVICE_SOURCE = "sentinel-ng-core"
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -141,6 +154,12 @@ async def _subscribe_when_connected() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Fail before serving traffic when production configuration is unsafe.
+    try:
+        assert_production_startup()
+    except ConfigurationError as exc:
+        logger.critical("Production configuration rejected: %s", exc)
+        raise
     from .compliance import install_log_redaction
     from .experimental import experimental_enabled
     from .security import master_key_enabled
@@ -172,9 +191,26 @@ async def lifespan(app: FastAPI):
         init_telemetry()
         logger.info("OpenTelemetry tracing enabled -> %s", os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
 
+    try:
+        from .bulk_scoring import bulk_scoring_service
+
+        if (n := bulk_scoring_service.fail_interrupted_jobs()):
+            logger.warning("Marked %d bulk job(s) interrupted by the restart as FAILED", n)
+    except Exception as exc:
+        logger.warning("Bulk job recovery skipped: %s", exc)
+
+    # Rebuild the in-memory transaction graph from persisted edges so network analysis survives restarts.
+    if experimental_enabled():
+        try:
+            _graph_store.restore_into(_get_fraud_graph())
+        except Exception as exc:
+            logger.warning("Graph restore skipped: %s", exc)
+
     background = [
         asyncio.create_task(broker.start_background_connector()),
         asyncio.create_task(_subscribe_when_connected()),
+        # Settlement holds that nobody reviewed in time are released or refused per policy.
+        asyncio.create_task(_payment_hold_service.run_sweeper_forever()),
     ]
     if os.getenv("SLA_MONITOR_ENABLED", "true").lower() == "true":
         from . import sla
@@ -222,8 +258,9 @@ app = FastAPI(
     title="SentinelNG Core Engine",
     version=APP_VERSION,
     description="Real-time fraud scoring, investigation and case management API.",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    # Interactive docs are a reconnaissance aid; production serves only the API.
+    docs_url=None if os.getenv("ENV", "development").lower() == "production" else "/docs",
+    redoc_url=None if os.getenv("ENV", "development").lower() == "production" else "/redoc",
     lifespan=lifespan,
 )
 
@@ -294,12 +331,13 @@ Instrumentator().instrument(app).expose(app, include_in_schema=False)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-allowed_origins = [o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+allowed_origins = [o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:7400").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "X-Sentinel-Key", "X-Request-ID", "Authorization"],
+    allow_headers=["Content-Type", "X-Sentinel-Key", "X-Request-ID", "Authorization", "X-Bank-Code"],
+    allow_credentials=False,
     expose_headers=["X-Request-ID"],
 )
 
@@ -322,9 +360,19 @@ async def health():
 
 @app.get("/v1/ready", tags=["Health"])
 async def readiness_check():
-    if not check_db():
-        raise HTTPException(status_code=503, detail="Database unavailable")
-    return {"status": "ready"}
+    """Ready when the database answers. NATS and Redis are reported: events wait in the outbox and
+    shared counters fall back to in-process ones, so their outage degrades rather than stops scoring."""
+    checks = {"database": check_db(), "nats": broker.is_connected(), "redis": False}
+    try:
+        from .redis_cache import cache
+
+        checks["redis"] = bool(cache.use_redis and cache.redis_client.ping())
+    except Exception:
+        pass
+    body = {"checks": checks, "outbox_backlog": broker.outbox_backlog()}
+    if not checks["database"]:
+        return JSONResponse(status_code=503, content={"status": "not_ready", **body})
+    return {"status": "ready" if all(checks.values()) else "degraded", **body}
 
 
 @app.get("/v1/health", tags=["Health"])
@@ -358,6 +406,17 @@ app.include_router(model_router)
 app.include_router(integrations_router)
 app.include_router(channel_router)
 app.include_router(compliance_router)
+app.include_router(platform_router)
+app.include_router(platform_admin_router)
+# Jurisdiction-neutral rails (identity, fraud intelligence, name inquiry, regulatory export)
+app.include_router(jurisdiction_router)
+
+
+def _get_fraud_graph():
+    """Lazy import to avoid circular imports at module load."""
+    from .graph_network import fraud_graph
+
+    return fraud_graph
 
 
 @app.get("/v1/auth/config", tags=["Auth"])
@@ -505,6 +564,37 @@ class ScoreResponse(BaseModel):
     customer_warning: Optional[Dict[str, Any]] = None
     # CBN instant-payment controls the payment breaches (device cap, opt-out, limits); refuse when non-empty
     policy_blocks: List[Dict[str, Any]] = []
+    # Present when the payment must not settle until reviewed: hold_id, expires_at and the
+    # expiry policy. The outcome is published on sentinel.hold.decided.
+    hold: Optional[Dict[str, Any]] = None
+
+
+def _replay(session: Session, stored: Transaction, incoming: Transaction) -> "ScoreResponse":
+    """The stored decision for a retried transaction, or 409 if the ID now names a different payment."""
+    if (stored.sender_id, stored.receiver_id, float(stored.amount)) != (
+            incoming.sender_id, incoming.receiver_id, float(incoming.amount)):
+        raise HTTPException(status_code=409, detail=f"Transaction '{incoming.transaction_id}' has already been "
+                                                    "scored with different details")
+    assessment = session.exec(select(RiskAssessment).where(RiskAssessment.transaction_id == stored.transaction_id)
+                              .order_by(RiskAssessment.id)).first()
+    if assessment is None:
+        raise HTTPException(status_code=409, detail=f"Transaction '{incoming.transaction_id}' has already been "
+                                                    "scored but has no stored assessment")
+    report = session.exec(select(InvestigationReport)
+                          .where(InvestigationReport.transaction_id == stored.transaction_id)).first()
+    data = assessment.model_dump()
+    try:
+        reasons = json.loads(assessment.reasons or "[]")
+    except ValueError:
+        reasons = []
+    return ScoreResponse(
+        **{k: v for k, v in data.items()
+           if k not in ("reasons", "shadow_score", "shadow_level", "customer_warning", "warning_response", "tenant_id")},
+        reason_codes=reasons,
+        investigation_id=report.id if report else None,
+        customer_warning={"code": assessment.customer_warning} if assessment.customer_warning else None,
+        hold=_payment_hold_service.hold_for_transaction(session, stored.transaction_id),
+    )
 
 
 def _audit_sampled(transaction_id: str, rate: float) -> bool:
@@ -556,12 +646,16 @@ def _open_investigation(session: Session, txn: Transaction, assessment: Dict[str
 
 @app.post("/v1/score", response_model=ScoreResponse, dependencies=[Depends(get_api_key)], tags=["Scoring"])
 @limiter.limit(SCORING_RATE_LIMIT)
-async def score_transaction(request: Request, payload: TransactionIn, session: Session = Depends(get_session)):
+async def score_transaction(request: Request, response: Response, payload: TransactionIn,
+                            session: Session = Depends(get_session)):
     """Score a transaction in real time.
 
     Returns the decision with reason codes (each signal's contribution), opens an
     investigation with an SLA when the score crosses ``auto_alert_score``, and
     evaluates the shadow rule set if one is running.
+
+    Retries are safe: the same transaction sent again (same ID, parties and amount) returns the
+    original decision with ``Idempotent-Replayed: true``. Reusing an ID for a different payment is 409.
     """
     txn = Transaction(**payload.model_dump())
     for field in ("sender_id", "receiver_id", "location", "description"):
@@ -576,15 +670,22 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
         overrides = get_shadow_overrides(session)
         shadow_rules = {**rules, **overrides} if overrides else None
 
-        if session.get(Transaction, txn.transaction_id):
-            raise HTTPException(status_code=409, detail=f"Transaction '{txn.transaction_id}' has already been scored")
+        existing = session.get(Transaction, txn.transaction_id)
+        if existing:
+            return _replay(session, existing, txn)
 
         # Decide on history *before* this transaction is written.
-        decision = decision_engine.decide(session, txn, rules, shadow_rules)
+        from .kyc_screening import ScreeningUnavailableError
+
+        try:
+            decision = decision_engine.decide(session, txn, rules, shadow_rules)
+        except ScreeningUnavailableError as exc:
+            # KYC_FAIL_CLOSED_RUNTIME: refuse rather than wave an unscreened payment through.
+            raise HTTPException(status_code=503, detail=f"SCREENING_UNAVAILABLE: {exc}")
 
         # Snapshot before commit: committing expires ORM attributes (and refresh costs a round trip).
         txn_data = txn.model_dump()
-        txn_id, sender_id, receiver_id, txn_amount = txn.transaction_id, txn.sender_id, txn.receiver_id, txn.amount
+        txn_id = txn.transaction_id
 
         flags = decision.flags
         assessment = RiskAssessment(
@@ -606,7 +707,13 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
         try:
             session.flush()
             session.add(assessment)
+            hold = None
+            if _payment_hold_service.should_hold_decision(decision.action):
+                # Committed with the decision: the bank holds the funds until it is decided or expires.
+                hold = _payment_hold_service.add_hold(session, txn, decision.score,
+                                                      reason=",".join(r["code"] for r in decision.reasons[:5]))
             session.flush()
+            hold_data = _payment_hold_service._to_dict(hold) if hold else None
         except IntegrityError:
             session.rollback()
             raise HTTPException(status_code=409, detail=f"Transaction '{txn_id}' has already been scored")
@@ -630,10 +737,14 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
                                                    audit_sample=True).id
 
         metrics_service.record_transaction(decision.score, decision.action.value)
-        return decision, rules, txn_data, assessment_data, investigation_id
+        return decision, rules, txn_data, assessment_data, investigation_id, hold_data
 
     froze: List[str] = []
-    decision, rules, txn_data, assessment_data, investigation_id = await run_in_threadpool(_decide_and_store)
+    result = await run_in_threadpool(_decide_and_store)
+    if isinstance(result, ScoreResponse):  # idempotent replay
+        response.headers["Idempotent-Replayed"] = "true"
+        return result
+    decision, rules, txn_data, assessment_data, investigation_id, hold_data = result
     txn_id, sender_id, receiver_id, txn_amount = (txn_data["transaction_id"], txn_data["sender_id"],
                                                   txn_data["receiver_id"], txn_data["amount"])
     if froze:
@@ -649,23 +760,48 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
         "channel": txn_data["channel"],
         "location": txn_data["location"],
         "investigation_id": investigation_id,
+        "hold": hold_data,
     }
     if decision.score > rules["alert_publish_score"]:
         await broker.publish_event("sentinel.risk.alert", event)
     await notifier.broadcast_to_account(DASHBOARD_CHANNEL, {"type": "TRANSACTION_SCORED", **event})
 
-    # Regulatory kill-switch: auto-report critical cases to NIBSS.
-    if decision.score >= 90:
-        logger.warning("CRITICAL RISK (%s) - auto-reporting %s to NIBSS", decision.score, txn_id)
+    # Best-effort enrichment: identifier links (entity clusters) and the persistent graph edge.
+    # Never blocks or fails scoring.
+    try:
+        observed = Transaction(**txn_data)  # detached copy
+        _entity_resolution.link_from_transaction(observed)
+        scorer.record_observations(observed)
+        edge = dict(sender=sender_id, receiver=receiver_id, amount=float(txn_amount),
+                    timestamp=txn_data.get("timestamp") or "", transaction_id=txn_id,
+                    channel=txn_data.get("channel") or "")
+        _graph_store.persist_edge(**edge)  # the funds tracer reads persisted edges
+        if experimental_enabled():
+            # The in-memory pattern graph is experimental and unbounded; production never feeds it.
+            _get_fraud_graph().add_transaction(**edge)
+    except Exception as exc:
+        logger.warning("Enrichment hooks skipped for %s: %s", txn_id, exc)
+
+    # Regulatory kill-switch: critical cases go to the active jurisdiction's fraud-intelligence
+    # service (NIBSS for Nigeria, behind NIBSS_ENABLED). A reporting outage must not fail the
+    # scoring call - the decision is already committed - so a failed report is audited for follow-up.
+    pack = get_jurisdiction()
+    intel_enabled = os.getenv("NIBSS_ENABLED", "false").lower() == "true" if pack.code == "ng" else True
+    if decision.score >= 90 and pack.fraud_intel is not None and intel_enabled:
+        logger.warning("CRITICAL RISK (%s) - auto-reporting %s to %s fraud intelligence", decision.score, txn_id, pack.name)
         try:
-            await fraud_db.report_suspicious_activity(
+            reported = await pack.fraud_intel.report_suspicious_activity(
                 transaction_id=txn_id,
                 amount=txn_amount,
                 parties={"sender": sender_id, "receiver": receiver_id},
-                suspicion_reason=f"Automated SentinelNG Critical Alert: {assessment_data['analysis']}",
+                reason=f"Automated SentinelNG Critical Alert: {assessment_data['analysis']}",
             )
-        except Exception as exc:  # A reporting outage must not fail the scoring call
-            logger.error("NIBSS auto-report failed for %s: %s", txn_id, exc)
+        except Exception as exc:
+            logger.error("Fraud-intelligence auto-report failed for %s: %s", txn_id, exc)
+            reported = False
+        if not reported:
+            audit_logger.log(AuditAction.REGULATORY_REPORT_FAILED, actor_id="risk-engine", resource_type="transaction",
+                             resource_id=txn_id, details={"jurisdiction": pack.code, "score": decision.score})
 
     return ScoreResponse(
         **{k: v for k, v in assessment_data.items()
@@ -675,6 +811,7 @@ async def score_transaction(request: Request, payload: TransactionIn, session: S
         shadow=decision.shadow,
         customer_warning=decision.customer_warning,
         policy_blocks=decision.policy_blocks,
+        hold=hold_data,
     )
 
 
@@ -688,18 +825,20 @@ async def investigate_transaction(
 ):
     """Generate (or refresh) the AI investigation narrative for a transaction.
 
-    Uses the stored assessment when score/flags are omitted. If the transaction
-    already has a queue item, its narrative is updated instead of creating a duplicate.
+    A stored assessment is the single source of truth: caller-supplied score/flags are ignored
+    when one exists, so a caller cannot inflate or soften a case. A known transaction without an
+    assessment is 409. Only unknown transactions use the parameters, and those ad-hoc narratives
+    are never persisted. An existing queue item has its narrative updated, never duplicated.
     """
-    from sqlmodel import select
-
     stored = session.exec(
         select(RiskAssessment).where(RiskAssessment.transaction_id == txn_id).order_by(RiskAssessment.id.desc())
     ).first()
-    if score is None:
-        score = stored.risk_score if stored else 0.0
-    if flags is None:
-        flags = stored.flags if stored else ""
+    if stored is not None:
+        score, flags = stored.risk_score, stored.flags or ""
+    else:
+        if session.get(Transaction, txn_id) is not None:
+            raise HTTPException(status_code=409, detail="TRANSACTION_NOT_SCORED: run POST /v1/score before investigating")
+        score, flags = score or 0.0, flags or ""
     flag_list = [f for f in flags.split(",") if f]
 
     narrative = await investigator.generate_narrative(txn_id, score, flag_list)
@@ -741,8 +880,9 @@ async def query_federated_mesh(receiver_id: str):
 
 @app.get("/v1/insider-score/{staff_id}", response_model=StaffRiskReport, dependencies=[Depends(get_api_key)],
          tags=["Security"])
-async def get_staff_risk(staff_id: str, branch_id: str = "HQ", access_time: Optional[int] = Query(None, ge=0, le=23)):
-    res = insider.score_staff(staff_id, branch_id=branch_id, access_time=access_time)
+async def get_staff_risk(staff_id: str, branch_id: str = "HQ", access_time: Optional[int] = Query(None, ge=0, le=23),
+                         bulk_export: bool = False):
+    res = insider.score_staff(staff_id, branch_id=branch_id, access_time=access_time, bulk_export=bulk_export)
     return StaffRiskReport(**res)
 
 
@@ -759,7 +899,7 @@ async def authorize_user(user_id: str):
           tags=["Identity"])
 async def onboard_identity(reg: RegistrationRequest):
     """Score a new registration attempt for synthetic identity risk."""
-    score, flags = await identity_scorer.score_onboarding(
+    score, flags, bvn_verified = await identity_scorer.score_onboarding(
         bvn=reg.bvn,
         email=reg.email,
         phone=reg.phone,
@@ -770,7 +910,7 @@ async def onboard_identity(reg: RegistrationRequest):
         score=score,
         flags=flags,
         recommendation=identity_scorer.get_recommendation(score),
-        bvn_verified=True,  # The scoring call only returns when BVN lookup succeeded
+        bvn_verified=bvn_verified,
     )
 
 
@@ -788,6 +928,15 @@ async def verify_liveness(challenge_id: str, payload: str, signature: str):
     if not success:
         raise HTTPException(status_code=403, detail=message)
     return {"status": "success", "message": message}
+
+
+@app.post("/v1/biometrics/voice/enroll", dependencies=[Depends(get_api_key)], tags=["Security"])
+async def enroll_voiceprint(account_id: str, voiceprint_hash: str):
+    """Store an account's voiceprint hash (from the mobile SDK's enrolment flow) for speaker verification.
+    Re-enrolling replaces the active voiceprint."""
+    if not voice_scorer.enroll_voiceprint(account_id, voiceprint_hash):
+        raise HTTPException(status_code=503, detail="VOICE_ENROLLMENT_FAILED")
+    return {"status": "ENROLLED", "account_id": account_id}
 
 
 @app.post("/v1/identity/video/analyze", dependencies=[Depends(get_api_key)], tags=["Identity"])
@@ -866,12 +1015,17 @@ async def clear_chaos():
           tags=["NIBSS"])
 async def verify_bvn(bvn: str, fingerprint: Optional[str] = None, face: Optional[str] = None,
                      phone: Optional[str] = None):
-    """Verify BVN with NIBSS and optional biometrics."""
-    return await bvn_verifier.verify(bvn, fingerprint, face, phone)
+    """Verify BVN with NIBSS and optional biometrics. 503 when the provider can't answer."""
+    result = await bvn_verifier.verify(bvn, fingerprint, face, phone)
+    if not result.available:
+        raise HTTPException(status_code=503, detail=result.error)
+    return result
 
 
 @app.get("/v1/nibss/bvn/{bvn}", dependencies=[Depends(get_api_key)], tags=["NIBSS"])
 async def get_bvn_details(bvn: str):
+    if not bvn_verifier.api_key or not bvn_verifier.api_url:
+        raise HTTPException(status_code=503, detail="NIBSS BVN provider unavailable")
     details = await bvn_verifier.get_details(bvn)
     if not details:
         raise HTTPException(status_code=404, detail="BVN not found")
@@ -881,7 +1035,10 @@ async def get_bvn_details(bvn: str):
 @app.post("/v1/nibss/fraud/lookup", response_model=FraudCheckResult, dependencies=[Depends(get_api_key)],
           tags=["NIBSS"])
 async def check_fraud_database(account: str, include_history: bool = False):
-    return await fraud_db.lookup(account, include_history)
+    result = await fraud_db.lookup(account, include_history)
+    if not result.available:
+        raise HTTPException(status_code=503, detail=result.error or "NIBSS fraud provider unavailable")
+    return result
 
 
 @app.post("/v1/nibss/report", dependencies=[Depends(get_api_key)], tags=["NIBSS"])
@@ -892,17 +1049,97 @@ async def report_to_nibss(transaction_id: str, amount: float, sender_id: str, re
         parties={"sender": sender_id, "receiver": receiver_id},
         suspicion_reason=reason,
     )
-    return {"reported": success}
+    if not success:
+        raise HTTPException(status_code=503, detail="NIBSS reporting provider unavailable or rejected the report")
+    return {"reported": True}
 
 
 @app.get("/v1/nibss/nip/name-inquiry/{account_number}", dependencies=[Depends(get_api_key)], tags=["NIBSS"])
 async def nip_name_inquiry(account_number: str, bank_code: Optional[str] = None):
-    return await nip_adapter.query_account(account_number, bank_code)
+    result = await nip_adapter.query_account(account_number, bank_code)
+    if result.get("status") in ("NOT_CONFIGURED", "UNAVAILABLE"):
+        raise HTTPException(status_code=503, detail="NIBSS NIP provider unavailable")
+    return result
 
 
 @app.get("/v1/nibss/nip/status/{rrn}", dependencies=[Depends(get_api_key)], tags=["NIBSS"])
 async def nip_transaction_status(rrn: str):
-    return await nip_adapter.get_transaction_status(rrn)
+    result = await nip_adapter.get_transaction_status(rrn)
+    if result.get("status") == "UNAVAILABLE":
+        raise HTTPException(status_code=503, detail="NIBSS NIP provider unavailable")
+    return result
+
+
+# ─────────────────────────────── OAuth2 client credentials ───────────────────────────────
+
+@app.post("/v1/oauth/clients", dependencies=[Depends(get_api_key)], tags=["Auth"])
+async def register_oauth_client(request: Request, name: str, redirect_uris: List[str] = Query(None),
+                                scopes: List[str] = Query(None), grant_types: List[str] = Query(None),
+                                tenant_id: Optional[str] = None):
+    """Register an OAuth2 client for a bank integration (admin). Tenant administrators can only
+    register clients for their own tenant."""
+    caller_tenant = (getattr(request.state, "principal", None) or {}).get("tenant_id")
+    if caller_tenant:
+        if tenant_id and tenant_id != caller_tenant:
+            raise HTTPException(403, "Tenant administrators can only register clients for their own tenant")
+        tenant_id = caller_tenant
+    from .security import has_scope
+
+    caller = getattr(request.state, "principal", None) or {}
+    # A client can never hold a permission its creator lacks.
+    if any(not has_scope(caller, scope) for scope in (scopes or ["read"])):
+        raise HTTPException(403, "You cannot grant permissions you do not have")
+    try:
+        client_info = oauth2_service.create_client(name=name, redirect_uris=redirect_uris or [], scopes=scopes,
+                                                   grant_types=grant_types, tenant_id=tenant_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    audit_logger.log(AuditAction.OAUTH_CLIENT_CREATE, actor_id=current_actor(request), resource_type="oauth_client",
+                     resource_id=str(client_info.get("client_id")), details={"name": name, "scopes": scopes})
+    return client_info
+
+
+@app.post("/v1/oauth/token", tags=["Auth"])
+@limiter.limit(os.getenv("OAUTH_TOKEN_RATE_LIMIT", "30/minute"))
+async def issue_oauth_token(request: Request, grant_type: str = Form(...), client_id: str = Form(...),
+                            client_secret: str = Form(...), code: Optional[str] = Form(None),
+                            refresh_token: Optional[str] = Form(None), redirect_uri: Optional[str] = Form(None),
+                            scope: Optional[str] = Form(None)):
+    """OAuth2 token endpoint (application/x-www-form-urlencoded): client_credentials,
+    authorization_code and refresh_token grants. The bearer token it returns authenticates API calls."""
+    result = await run_in_threadpool(oauth2_service.token, grant_type, code, refresh_token, client_id,
+                                     client_secret, redirect_uri, scope)
+    if "error" in result:
+        # RFC 6749 §5.2: a failed client authentication is 401, every other error 400.
+        return JSONResponse(status_code=401 if result["error"] == "invalid_client" else 400,
+                            content={"error": result["error"]},
+                            headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+    return JSONResponse(content=result, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+@app.post("/v1/oauth/revoke", tags=["Auth"])
+@limiter.limit(os.getenv("OAUTH_TOKEN_RATE_LIMIT", "30/minute"))
+async def revoke_oauth_token(request: Request, token: str = Form(...), client_id: str = Form(...),
+                             client_secret: str = Form(...)):
+    """RFC 7009 token revocation. Always 200, so it can't be used to probe which tokens exist."""
+    await run_in_threadpool(oauth2_service.revoke_token, token, client_id, client_secret)
+    return {}
+
+
+@app.delete("/v1/oauth/clients/{client_id}", dependencies=[Depends(get_api_key)], tags=["Auth"])
+async def deactivate_oauth_client(client_id: str, request: Request):
+    """Deactivate an OAuth2 client (admin); its tokens stop working at once."""
+    from .oauth2 import OAuthClient
+
+    with Session(engine) as session:
+        client = session.exec(select(OAuthClient).where(OAuthClient.client_id == client_id)).first()
+        caller_tenant = (getattr(request.state, "principal", None) or {}).get("tenant_id")
+        if client is None or (caller_tenant and client.tenant_id != caller_tenant):
+            raise HTTPException(404, "OAuth client not found")
+    oauth2_service.deactivate_client(client_id)
+    audit_logger.log(AuditAction.API_KEY_REVOKE, actor_id=current_actor(request), resource_type="oauth_client",
+                     resource_id=client_id)
+    return {"status": "deactivated", "client_id": client_id}
 
 
 if __name__ == "__main__":

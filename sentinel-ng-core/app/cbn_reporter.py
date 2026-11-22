@@ -6,7 +6,7 @@ Central Bank of Nigeria in the standard CBN-F-102 format.
 import csv
 import io
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlmodel import Session, select
 from .models import InvestigationReport, Transaction
 
@@ -56,7 +56,7 @@ def generate_cbn_f102_csv(session: Session, start_date: str = None, end_date: st
     writer = csv.writer(output)
     writer.writerow(CBN_F102_HEADERS)
 
-    report_date = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+    report_date = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     for idx, rep in enumerate(reports):
         txn = session.get(Transaction, rep.transaction_id)
@@ -70,7 +70,7 @@ def generate_cbn_f102_csv(session: Session, start_date: str = None, end_date: st
         beneficiary_name = txn.receiver_name if txn and hasattr(txn, 'receiver_name') else "N/A"
         
         writer.writerow([
-            f"CBN-F102-{datetime.utcnow().strftime('%Y%m%d')}-{idx + 1:04d}",
+            f"CBN-F102-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{idx + 1:04d}",
             REPORTING_ENTITY,
             report_date,
             rep.transaction_id,

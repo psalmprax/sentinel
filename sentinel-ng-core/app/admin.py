@@ -194,10 +194,15 @@ async def resolve_case(
     core_response = None
     actor = current_actor(request, analyst_id)
     if action == "REVERSE":
-        core_response = await core_adapter.reverse_transaction(
-            report.transaction_id,
-            reason=resolution_notes or "Analyst confirmed fraud",
-        )
+        from .integrations import CircuitOpenError, ProviderError
+        try:
+            core_response = await core_adapter.reverse_transaction(
+                report.transaction_id,
+                reason=resolution_notes or "Analyst confirmed fraud",
+            )
+        except (ProviderError, CircuitOpenError) as exc:
+            # The case stays open: marking it reversed when no money moved would mislead everyone downstream.
+            raise HTTPException(status_code=502, detail=f"Reversal not performed: {exc}")
         report.status = "REVERSED_BY_ANALYST"
     else:
         report.status = "DISMISSED_BY_ANALYST"
@@ -468,13 +473,17 @@ async def ml_score_transaction(
     Scores a transaction using the ML dynamic scoring engine.
     Returns probability-based risk assessment.
     """
-    from datetime import datetime
+    from datetime import datetime, timezone
     from .ml_scorer import ml_scorer
+
+    if not ml_scorer.provenance()["ml_available"]:
+        raise HTTPException(status_code=503, detail="ML_MODEL_UNAVAILABLE")
+
     result = ml_scorer.score_transaction(
         amount=amount,
         currency=currency,
         channel=channel,
-        timestamp=timestamp or datetime.utcnow().isoformat(),
+        timestamp=timestamp or datetime.now(timezone.utc).isoformat(),
         sender_id=sender_id,
         receiver_id=receiver_id,
     )
@@ -482,16 +491,22 @@ async def ml_score_transaction(
 
 @router.get("/ml/status")
 async def ml_model_status():
-    """Returns the current ML model status and metadata."""
-    from .ml_pipeline import MODEL_PATH, METADATA_PATH
+    """Returns the current ML model status, provenance, and metadata."""
+    from .ml_pipeline import METADATA_PATH
+    from .ml_scorer import ml_scorer
     import json
-    
+
+    provenance = ml_scorer.provenance()
     if METADATA_PATH.exists():
         with open(METADATA_PATH) as f:
             metadata = json.load(f)
-        return {"status": "loaded", "metadata": metadata}
+        return {"status": "loaded" if provenance["ml_available"] else "unavailable", "provenance": provenance, "metadata": metadata}
     else:
-        return {"status": "no_model", "message": "No model trained yet. Call POST /v1/admin/ml/train"}
+        return {
+            "status": "no_model",
+            "provenance": provenance,
+            "message": "No model trained yet. Call POST /v1/admin/ml/train",
+        }
 
 # ──────────────────────── Ensemble Scoring ────────────────────────
 
@@ -511,10 +526,10 @@ async def ensemble_score(amount: float, channel: str = "WEB", currency: str = "N
     from .feature_engineering import feature_extractor
     from .ensemble_scorer import ensemble_scorer
     from .ml_pipeline import FEATURE_NAMES
-    from datetime import datetime
+    from datetime import datetime, timezone
     features = feature_extractor.extract_all_features(
         amount=amount, currency=currency, channel=channel,
-        timestamp=datetime.utcnow().isoformat(), sender_id="TEST", receiver_id="TEST"
+        timestamp=datetime.now(timezone.utc).isoformat(), sender_id="TEST", receiver_id="TEST"
     )
     vector = [features.get(f, 0.0) for f in FEATURE_NAMES]
     return ensemble_scorer.predict_with_breakdown(vector)
@@ -537,8 +552,8 @@ async def graph_account_risk(account_id: str):
 async def ingest_to_graph(sender: str, receiver: str, amount: float, transaction_id: str, channel: str = "WEB"):
     """Add a transaction to the in-memory graph for network analysis."""
     from .graph_network import fraud_graph
-    from datetime import datetime
-    fraud_graph.add_transaction(sender, receiver, amount, datetime.utcnow().isoformat(), transaction_id, channel)
+    from datetime import datetime, timezone
+    fraud_graph.add_transaction(sender, receiver, amount, datetime.now(timezone.utc).isoformat(), transaction_id, channel)
     return {"status": "ingested", "total_nodes": len(fraud_graph.nodes), "total_edges": len(fraud_graph.edges)}
 
 # ──────────────────────── Real-Time Retraining ────────────────────────
@@ -573,20 +588,60 @@ async def create_jwt_token(bank_code: str, role: str = "analyst", tier: str = "S
 # ──────────────────────── LSTM Sequence Analysis ────────────────────────
 
 @router.post("/ml/lstm/score")
-async def lstm_score_sequence(account_id: str = "UNKNOWN"):
+async def lstm_score_sequence(account_id: str, session: Session = Depends(get_session)):
     """
     Score a transaction sequence using the LSTM model.
-    Uses the account's recent transaction history from the feature store.
+    Builds the sequence from the account's real transaction history; refuses
+    to score accounts with fewer than two recorded transactions.
     """
     from .lstm_model import sequence_detector
-    # Build a mock sequence for demo (in production: pull from feature store)
-    demo_sequence = [
-        {"amount": 5000, "hour": 10, "channel": "WEB", "time_delta_hours": 24, "is_new_recipient": False},
-        {"amount": 15000, "hour": 14, "channel": "MOBILE", "time_delta_hours": 8, "is_new_recipient": False},
-        {"amount": 50000, "hour": 2, "channel": "ATM", "time_delta_hours": 1, "is_new_recipient": True},
-    ]
-    result = sequence_detector.predict_sequence_risk(demo_sequence)
+
+    statement = (
+        select(Transaction)
+        .where(Transaction.sender_id == account_id)
+        .order_by(Transaction.timestamp.desc())
+        .limit(10)
+    )
+    txns = list(session.exec(statement).all())
+
+    if len(txns) < 2:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "INSUFFICIENT_TRANSACTION_HISTORY",
+                "detail": f"Account {account_id} has {len(txns)} recorded transactions; at least 2 required",
+            },
+        )
+
+    # Oldest → newest so deltas read forward in time.
+    from datetime import datetime, timezone
+
+    txns = list(reversed(txns))
+    known_receivers: set = set()
+    sequence = []
+    previous_ts: datetime | None = None
+    for txn in txns:
+        try:
+            txn_ts = datetime.fromisoformat(txn.timestamp.replace("Z", "+00:00")) if txn.timestamp else None
+        except (ValueError, AttributeError):
+            txn_ts = None
+        delta_hours = 24.0
+        if previous_ts is not None and txn_ts is not None:
+            delta_hours = max((txn_ts - previous_ts).total_seconds() / 3600.0, 0.0)
+        sequence.append({
+            "amount": float(txn.amount),
+            "hour": txn_ts.hour if txn_ts is not None else 12,
+            "channel": (txn.channel or "WEB").upper(),
+            "time_delta_hours": min(delta_hours, 168.0),
+            "is_new_recipient": bool(txn.receiver_id and txn.receiver_id not in known_receivers),
+        })
+        if txn.receiver_id:
+            known_receivers.add(txn.receiver_id)
+        previous_ts = txn_ts
+
+    result = sequence_detector.predict_sequence_risk(sequence)
     result["account_id"] = account_id
+    result["sequence_size"] = len(sequence)
     return result
 
 # ──────────────────────── Feature Store ────────────────────────
@@ -772,8 +827,9 @@ async def verify_voice_biometric(account_id: str, voice_sample_hash: str = ""):
     result = await biometric_service.verify_voice(account_id, voice_sample_hash)
     return result.to_dict() if hasattr(result, 'to_dict') else {
         "account_id": account_id, "biometric_type": "VOICE",
-        "verified": result.verified, "confidence": result.confidence_score,
+        "verified": result.verified,        "confidence": result.confidence,
         "risk_adjustment": result.risk_adjustment,
+
     }
 
 @router.post("/biometrics/fingerprint/verify")
@@ -783,7 +839,8 @@ async def verify_fingerprint(account_id: str, fingerprint_hash: str = ""):
     result = await biometric_service.verify_fingerprint(account_id, fingerprint_hash)
     return result.to_dict() if hasattr(result, 'to_dict') else {
         "account_id": account_id, "biometric_type": "FINGERPRINT",
-        "verified": result.verified, "confidence": result.confidence_score,
+        "verified": result.verified,        "confidence": result.confidence,
+
     }
 
 @router.post("/biometrics/face/verify")
@@ -793,7 +850,8 @@ async def verify_face(account_id: str, face_hash: str = ""):
     result = await biometric_service.verify_face(account_id, face_hash)
     return result.to_dict() if hasattr(result, 'to_dict') else {
         "account_id": account_id, "biometric_type": "FACE",
-        "verified": result.verified, "confidence": result.confidence_score,
+        "verified": result.verified,        "confidence": result.confidence,
+
     }
 
 # ──────────────────────── Redis Cache ────────────────────────

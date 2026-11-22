@@ -7,9 +7,15 @@ image:
   repository: sentinel-registry.local
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart version
-  tag: "latest"
+  tag: "2.0.1"
 
 imagePullSecrets: []
+
+secrets:
+  databaseUrl: ""
+  redisUrl: ""
+  sentinelApiKey: ""
+  jwtSecret: ""
 nameOverride: ""
 fullnameOverride: ""
 
@@ -22,10 +28,17 @@ serviceAccount:
 
 podAnnotations: {}
 
-podSecurityContext: {}
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
   # fsGroup: 2000
 
-securityContext: {}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
   # capabilities:
   #   drop:
   #   - ALL
@@ -94,24 +107,24 @@ affinity:
 # Application configuration
 config:
   database:
-    url: "postgresql://postgres:5432/sentinel"
+    url: ""
     pool_size: 20
     max_overflow: 10
   
   redis:
-    url: "redis://redis:6379/0"
+    url: ""
     ttl: 300
   
   nats:
-    url: "nats://nats:4222"
+    url: "tls://nats:4222"
     max_reconnect: 60
   
   kafka:
-    brokers: "localhost:9092"
+    brokers: ""
     consumer_group: "sentinel-consumers"
   
   jwt:
-    secret: "changeme-in-production"
+    secret: ""
     ttl_hours: 24
   
   rate_limiting:
@@ -120,7 +133,7 @@ config:
     premium_tier: 10000
   
   cors:
-    allowed_origins: "*"
+    allowed_origins: "https://sentinel.example.com"
 
 # Environment variables
 env:

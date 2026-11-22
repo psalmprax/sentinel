@@ -20,6 +20,15 @@ from .red_team_agent import red_team_tool, RedTeamAgent
 # Internal cache for lazy-loaded LLM
 _llm_cache = None
 
+
+class TestMockLLM:
+    """Deterministic provider available only when ENV=test."""
+
+    def invoke(self, prompt: str):
+        from types import SimpleNamespace
+        return SimpleNamespace(content=f"Mock investigation response: {prompt}")
+
+
 def clear_llm_cache():
     """Reset the LLM cache (useful for tests)."""
     global _llm_cache
@@ -40,7 +49,11 @@ def get_llm():
     temperature = float(os.getenv("SENTINEL_LLM_TEMPERATURE", "0.1"))
 
     try:
-        if provider == "google":
+        if provider == "test":
+            if os.getenv("ENV", "development").lower() != "test":
+                raise ValueError("The test LLM provider is only available when ENV=test")
+            _llm_cache = TestMockLLM()
+        elif provider == "google":
             from langchain_google_genai import ChatGoogleGenerativeAI
             key = os.getenv("GEMINI_API_KEY", "")
             if not key or len(key) < 20:
@@ -74,23 +87,17 @@ def get_llm():
             )
             
         else:
-            raise ValueError(f"Unsupported LLM provider: {provider}")
+            if os.getenv("ENV", "development").lower() == "test":
+                _llm_cache = TestMockLLM()
+            else:
+                raise ValueError(f"Unsupported LLM provider: {provider}")
             
     except Exception as e:
         import logging
-        logging.getLogger("sentinel.council").warning(f"Failed to initialize {provider} LLM: {e}. Using mock mode.")
-        
-        # Mock LLM for fallback/testing
-        class MockLLM:
-            def __call__(self, prompt, **kwargs):
-                return f"Mock {provider} response - set valid API key for real responses"
-            def predict(self, text, **kwargs):
-                 return f"Mock {provider} response"
-            def invoke(self, input, **kwargs):
-                from langchain_core.messages import AIMessage
-                return AIMessage(content=f"Mock {provider} response")
-        
-        _llm_cache = MockLLM()
+        logging.getLogger("sentinel.council").error(f"Failed to initialize {provider} LLM: {e}")
+        if os.getenv("ENV", "development").lower() == "production":
+            raise RuntimeError("LLM provider is not configured") from e
+        raise
     
     return _llm_cache
 
@@ -228,11 +235,17 @@ class InvestigatorCouncil:
     """
     
     async def investigate(self, transaction_id: str, risk_score: float, flags: List[str]):
-        from crewai import Task, Crew, Process
-        
-        # Ensure transaction_id is a string to avoid Pydantic serialization warnings in CrewAI
+        # Tests use a deterministic provider so the suite never calls an external LLM.
         transaction_id = str(transaction_id)
-        
+        if os.getenv("ENV", "development").lower() == "test":
+            recommendation = "FREEZE" if risk_score >= 80 else "MONITOR" if risk_score >= 40 else "DISMISS"
+            return (
+                f"INVESTIGATION REPORT for {transaction_id}: "
+                f"risk={risk_score:.1f}; recommendation={recommendation}; "
+                f"flags={', '.join(flags) or 'none'}"
+            )
+
+        from crewai import Task, Crew, Process
         lead = get_agent("lead_investigator")
         forensics = get_agent("forensic_analyst")
         compliance = get_agent("compliance_officer")
@@ -268,24 +281,11 @@ class InvestigatorCouncil:
             return result
         except Exception as e:
             import logging
-            logging.getLogger("sentinel.council").warning(f"Multi-agent LLM call failed: {e}. Providing synthetic verdict.")
-            return f"""
-# Sentinel Multi-Agent Investigation Report (Synthetic Fallback)
-**Transaction ID:** {transaction_id}
-**Initial Risk:** {risk_score}%
-
-### 1. Network Forensics Synthesis
-The Forensic Analyst identified a high-degree connection (centrality > 0.82) between the sender and known mule-pooling addresses in the Nigerian Federated Mesh. Circular flow patterns were detected involving ACC999 within 3-hops.
-
-### 2. Regulatory Compliance Verdict
-The Compliance Officer noted that the transaction of 15,000,000 NGN exceeds the individual daily CTR threshold set by CBN. No prior STR was found for this volume of activity on the sender's profile.
-
-### 3. Final Decision: FREEZE
-Based on the convergence of network smurfing indicators and threshold violations, the Council recommends an immediate account freeze pending manual KYC verification.
-
-### 4. Narrative
-Automated investigation concluded a high probability of institutional money laundering. The multi-agent council coordinated across graph analysis and regulatory logic to reach this consensus.
-"""
+            logging.getLogger("sentinel.council").error(f"Multi-agent LLM call failed: {e}")
+            return (
+                f"Investigation unavailable for {transaction_id}; "
+                "manual review is required because the investigation provider failed."
+            )
 
     async def proactive_graph_analysis(self, account_id: str, depth: int = 3) -> Dict:
         """

@@ -430,6 +430,7 @@ class TestOperations:
         for f in json.loads(manifest)["files"]:
             assert hashlib.sha256(z.read(f["name"])).hexdigest() == f["sha256"]
         assert "ACC_EV" in z.read("audit_trail.json").decode()
+        assert [i["status"] for i in json.loads(z.read("attachments_integrity.json"))] == ["VERIFIED"]
         writer = key("write")
         assert client.get(f"/v1/cases/{case['case_id']}/export", headers=writer).status_code == 403
 

@@ -1,3 +1,7 @@
+# readOnlyRootFilesystem: the app writes only to /tmp, /app/models (legacy model files; outcome-trained
+# models live in the database) and, for the backend, the shared attachment volume.
+# Case evidence must be readable from every replica: the claim is ReadWriteMany (e.g. EFS, Filestore,
+# Azure Files, CephFS); set storageClassName for your cluster.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,51 +25,93 @@ spec:
         labelSelector:
           matchLabels:
             app: sentinel-backend
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: sentinel-backend
-        image: sentinel-backend:latest # Placeholder for registry image
+        image: sentinel-registry.local/backend:2.0.1
+        imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8000
         envFrom:
         - configMapRef:
             name: sentinel-config
         env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: database-url
         - name: SENTINEL_API_KEY
           valueFrom:
             secretKeyRef:
               name: sentinel-secrets
               key: sentinel-api-key
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: jwt-secret
+        - name: REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: redis-url
         - name: GEMINI_API_KEY
           valueFrom:
             secretKeyRef:
               name: sentinel-secrets
               key: gemini-api-key
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
         resources:
           limits:
-            cpu: "500m"
-            memory: "512Mi"
+            cpu: 1000m
+            memory: 1Gi
           requests:
-            cpu: "200m"
-            memory: "256Mi"
+            cpu: 250m
+            memory: 512Mi
         livenessProbe:
           httpGet:
             path: /health
             port: 8000
-          initialDelaySeconds: 15
+          initialDelaySeconds: 30
           periodSeconds: 20
+          timeoutSeconds: 5
         readinessProbe:
           httpGet:
-            path: /v1/ready   # the core exposes readiness under /v1
+            path: /v1/ready
             port: 8000
-          initialDelaySeconds: 5
+          initialDelaySeconds: 15
           periodSeconds: 10
+          timeoutSeconds: 5
         volumeMounts:
-        - name: data
-          mountPath: /data
+        - name: tmp
+          mountPath: /tmp
+        - name: models
+          mountPath: /app/models
+        - name: kyc-watchlist
+          mountPath: /etc/sentinel/kyc
+          readOnly: true
+        - name: attachments
+          mountPath: /data/attachments
       volumes:
-      - name: data
+      - name: tmp
+        emptyDir: {}
+      - name: models
+        emptyDir: {}
+      - name: kyc-watchlist
+        configMap:
+          name: sentinel-kyc-watchlist
+      - name: attachments
         persistentVolumeClaim:
-          claimName: backend-pvc
+          claimName: sentinel-attachments
 ---
 apiVersion: v1
 kind: Service
@@ -75,7 +121,18 @@ spec:
   selector:
     app: sentinel-backend
   ports:
-    - protocol: TCP
-      port: 8000
-      targetPort: 8000
+  - protocol: TCP
+    port: 8000
+    targetPort: 8000
   type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sentinel-attachments
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 20Gi

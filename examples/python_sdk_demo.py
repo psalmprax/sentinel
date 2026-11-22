@@ -1,11 +1,19 @@
 import asyncio
+import os
 from sentinel_sdk.client import SentinelClient, Transaction
+
+
+def required_env(name):
+    value = os.getenv(name)
+    if not value:
+        raise RuntimeError(f"{name} must be set")
+    return value
 
 async def main():
     # Initialize the client
     client = SentinelClient(
-        api_key="sentinel-dev-key", 
-        base_url="http://localhost:8010" # Pointing to the Nginx Gateway
+        api_key=required_env("SENTINEL_API_KEY"),
+        base_url=os.getenv("SENTINEL_BASE_URL", "http://localhost:7400")
     )
 
     # 1. Prepare a Transaction

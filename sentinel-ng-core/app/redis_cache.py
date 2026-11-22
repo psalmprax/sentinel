@@ -22,6 +22,7 @@ import json
 import time
 import hashlib
 import logging
+import os
 from typing import Optional, Any, Dict, Tuple
 
 logger = logging.getLogger("sentinel.cache")
@@ -120,6 +121,7 @@ class RedisCache:
 
     def __init__(self, redis_url: str = None):
         self.redis_url = redis_url
+        self.fail_closed = os.getenv("ENV", "development").lower() == "production"
         self.redis_client = None
         self.fallback = InMemoryFallback(max_size=50000)
         self.use_redis = False
@@ -304,7 +306,9 @@ class RedisCache:
     # ──────────────────── Utilities ────────────────────
 
     def _fallback_mode(self):
-        """Switch to fallback mode on Redis failure."""
+        """Switch to fallback mode only for development; production fails closed."""
+        if self.fail_closed:
+            raise RuntimeError("Redis is unavailable in production; refusing in-memory fallback")
         if self.use_redis:
             self.use_redis = False
             logger.warning("[CACHE] Switching to in-memory fallback due to Redis error")
@@ -340,7 +344,7 @@ class RedisCache:
     @staticmethod
     def hash_key(data: str) -> str:
         """Hash long data into a fixed-length cache key."""
-        return hashlib.md5(data.encode()).hexdigest()
+        return hashlib.md5(data.encode(), usedforsecurity=False).hexdigest()  # cache key, not security
 
 
 # ── Singleton ──

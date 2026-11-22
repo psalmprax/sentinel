@@ -4,7 +4,7 @@ Handles customer dispute lifecycle from submission through investigation to reso
 """
 import logging
 from typing import Optional, List, Tuple
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlmodel import SQLModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlmodel import Session, select
@@ -23,7 +23,7 @@ class FraudClaim(SQLModel, table=True):
     description: str
     amount_disputed: float
     status: str = "SUBMITTED"  # SUBMITTED, UNDER_REVIEW, APPROVED, DENIED, REFUNDED
-    submitted_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    submitted_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     resolved_at: Optional[str] = None
     resolution_notes: Optional[str] = None
     assigned_analyst: Optional[str] = None
@@ -179,7 +179,7 @@ async def resolve_claim(
     claim.status = new_status.upper()
     claim.resolution_notes = resolution_notes
     claim.assigned_analyst = assigned_analyst
-    claim.resolved_at = datetime.utcnow().isoformat()
+    claim.resolved_at = datetime.now(timezone.utc).isoformat()
 
     session.add(claim)
     session.commit()

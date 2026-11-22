@@ -7,9 +7,11 @@ Builds sender↔receiver transaction graphs to detect:
 - Fan-out/Fan-in patterns (one-to-many or many-to-one transfers)
 """
 import logging
+import os
+import threading
 from typing import Dict, List, Set, Tuple, Optional
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger("sentinel.graph")
 
@@ -61,16 +63,53 @@ class FraudGraphAnalyzer:
     REPORTING_THRESHOLD = 5_000_000
     SMURFING_AMOUNT = 4_900_000  # Just below threshold
 
+    # Bounded: the graph keeps the newest MAX_EDGES edges, none older than MAX_AGE_HOURS
+    # (the patterns look at days, not years). Without a bound it grows for the life of the process.
+    MAX_EDGES = int(os.getenv("GRAPH_MAX_EDGES", "200000"))
+    MAX_AGE_HOURS = float(os.getenv("GRAPH_MAX_AGE_HOURS", "168"))
+
     def __init__(self):
+        self._lock = threading.RLock()
+        self._reset()
+
+    def _reset(self) -> None:
         self.nodes: Dict[str, AccountNode] = {}
         self.edges: List[TransactionEdge] = []
         self.adjacency: Dict[str, List[str]] = defaultdict(list)  # sender → [receivers]
         self.reverse_adj: Dict[str, List[str]] = defaultdict(list)  # receiver → [senders]
 
+    @staticmethod
+    def _age_hours(edge: "TransactionEdge", now: datetime) -> float:
+        try:
+            when = datetime.fromisoformat(str(edge.timestamp).replace("Z", "+00:00"))
+            when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+            return (now - when).total_seconds() / 3600
+        except ValueError:
+            return 0.0  # undated edges are kept until the size bound removes them
+
+    def _prune(self) -> None:
+        """Drop the oldest tenth (and anything past the age limit), then rebuild the indexes.
+        Rebuilding once per tenth keeps the cost amortised O(1) per edge."""
+        now = datetime.now(timezone.utc)
+        keep = self.edges[len(self.edges) // 10:]
+        keep = [e for e in keep if self._age_hours(e, now) <= self.MAX_AGE_HOURS]
+        dropped = len(self.edges) - len(keep)
+        self._reset()
+        for e in keep:
+            self._index(e)
+        logger.info("[GRAPH] Pruned %d old edges; %d remain", dropped, len(self.edges))
+
     def add_transaction(self, sender: str, receiver: str, amount: float,
                         timestamp: str, transaction_id: str, channel: str = ""):
         """Add a transaction edge to the graph."""
         edge = TransactionEdge(sender, receiver, amount, timestamp, transaction_id, channel)
+        with self._lock:
+            self._index(edge)
+            if len(self.edges) > self.MAX_EDGES:
+                self._prune()
+
+    def _index(self, edge: "TransactionEdge") -> None:
+        sender, receiver, amount = edge.sender, edge.receiver, edge.amount
         self.edges.append(edge)
 
         # Update sender node
@@ -345,7 +384,7 @@ class FraudGraphAnalyzer:
                 "smurfing": smurfing,
                 "rapid_layering": rapid_layering,
             },
-            "analyzed_at": datetime.utcnow().isoformat(),
+            "analyzed_at": datetime.now(timezone.utc).isoformat(),
         }
 
         logger.info(
@@ -429,4 +468,16 @@ class FraudGraphAnalyzer:
 
 
 # Singleton (in-memory graph — in production, use Neo4j or TigerGraph)
+
+def _locked(method):
+    def wrapper(self, *args, **kwargs):
+        with self._lock:  # analysis must not see the graph half-pruned or mid-insert
+            return method(self, *args, **kwargs)
+    wrapper.__name__, wrapper.__doc__ = method.__name__, method.__doc__
+    return wrapper
+
+
+for _name in ("analyze_all_patterns", "get_account_risk_from_graph"):
+    setattr(FraudGraphAnalyzer, _name, _locked(getattr(FraudGraphAnalyzer, _name)))
+
 fraud_graph = FraudGraphAnalyzer()

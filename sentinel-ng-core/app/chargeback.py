@@ -15,7 +15,7 @@ This extends claims.py with card-scheme-specific workflows.
 """
 import logging
 from typing import Optional, List, Dict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 logger = logging.getLogger("sentinel.chargeback")
@@ -72,8 +72,8 @@ class Chargeback:
         self.amount = amount
         self.currency = currency
         self.status = ChargebackStatus.INITIATED
-        self.created_at = datetime.utcnow()
-        self.updated_at = datetime.utcnow()
+        self.created_at = datetime.now(timezone.utc)
+        self.updated_at = datetime.now(timezone.utc)
         self.issuer_bank: str = ""
         self.acquirer_bank: str = ""
         self.merchant_id: str = ""
@@ -86,11 +86,11 @@ class Chargeback:
 
     def _add_event(self, event_type: str, description: str):
         self.timeline.append({
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "event": event_type,
             "description": description,
         })
-        self.updated_at = datetime.utcnow()
+        self.updated_at = datetime.now(timezone.utc)
 
     def to_dict(self) -> dict:
         return {
@@ -108,7 +108,7 @@ class Chargeback:
             "updated_at": self.updated_at.isoformat(),
             "timeline": self.timeline,
             "evidence_count": len(self.evidence),
-            "days_open": (datetime.utcnow() - self.created_at).days,
+            "days_open": (datetime.now(timezone.utc) - self.created_at).days,
         }
 
 
@@ -133,7 +133,7 @@ class ChargebackManager:
                          issuer_bank: str = "", acquirer_bank: str = "",
                          merchant_id: str = "", currency: str = "NGN") -> dict:
         """File a new chargeback."""
-        chargeback_id = f"CB-{datetime.utcnow().strftime('%Y%m%d')}-{self.stats['total_filed'] + 1:04d}"
+        chargeback_id = f"CB-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{self.stats['total_filed'] + 1:04d}"
 
         cb = Chargeback(chargeback_id, transaction_id, card_scheme,
                         reason_code, amount, currency)
@@ -170,7 +170,7 @@ class ChargebackManager:
 
         cb.evidence.append({
             "type": "REPRESENTMENT",
-            "submitted_at": datetime.utcnow().isoformat(),
+            "submitted_at": datetime.now(timezone.utc).isoformat(),
             **evidence,
         })
         cb.status = ChargebackStatus.REPRESENTMENT

@@ -93,4 +93,6 @@ class SlidingWindow:
 
 def rate_limit_storage_uri() -> str:
     """Storage for the HTTP rate limiter: Redis when configured, otherwise memory."""
-    return os.getenv("RATE_LIMIT_STORAGE_URI") or os.getenv("REDIS_URL") or "memory://"
+    # RATE_LIMIT_STORAGE_URL is the spelling used in older .env files and Helm values.
+    return (os.getenv("RATE_LIMIT_STORAGE_URI") or os.getenv("RATE_LIMIT_STORAGE_URL")
+            or os.getenv("REDIS_URL") or "memory://")

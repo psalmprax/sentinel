@@ -77,7 +77,7 @@ class AlertRoutingService:
     ) -> int:
         import json
         from sqlmodel import create_engine, Session
-        from datetime import datetime
+        from datetime import datetime, timezone
         
         engine = create_engine(self.db_url, echo=False)
         
@@ -91,7 +91,7 @@ class AlertRoutingService:
             recipient_phone=recipient_phone,
             webhook_url=webhook_url,
             priority=priority,
-            created_at=datetime.utcnow().isoformat()
+            created_at=datetime.now(timezone.utc).isoformat()
         )
         
         with Session(engine) as session:

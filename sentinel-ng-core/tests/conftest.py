@@ -3,7 +3,7 @@ import pytest
 import warnings
 
 # Hermetic test configuration (set before the app is imported).
-os.environ.setdefault("SENTINEL_API_KEY", "2348000000101")
+os.environ.setdefault("SENTINEL_API_KEY", "test-only-api-key")
 os.environ.setdefault("NATS_URL", "nats://127.0.0.1:4299")
 # The suite scores hundreds of transactions; production keeps its own limit.
 os.environ.setdefault("SCORING_RATE_LIMIT", "100000/minute")
@@ -18,6 +18,13 @@ os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
 os.environ["OTEL_SDK_DISABLED"] = "true"
 os.environ["OTEL_PYTHON_DISABLED"] = "true"
 os.environ["TELEMETRY_ENABLED"] = "false"
+# Tests use an explicit deterministic provider; production never enables this provider.
+os.environ.setdefault("ENV", "test")
+os.environ.setdefault("SENTINEL_LLM_PROVIDER", "test")
+os.environ.setdefault("SUSPICIOUS_STAFF_IDS", "STAFF_ADMIN_MALICIOUS")
+# Keep test data out of the development sentinel.db in the repository root.
+# Must be set before app.database builds its engine (i.e., before app imports).
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test.db")
 
 # Global warning filters for immediate effect
 warnings.filterwarnings("ignore", category=UserWarning, message=".*Pydantic serializer warnings.*")

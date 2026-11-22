@@ -1,31 +1,51 @@
 """
 NIBSS Integration Adapters
 
-This module provides adapters for integrating with NIBSS (Nigerian Interbank Settlement Scheme)
-services:
+Adapters for NIBSS (Nigerian Interbank Settlement Scheme) services:
 - BVN Verification
-- Fraud Database Lookup
-- NIP (N Instant Payments) Transaction Scoring
-- Suspicious Activity Reporting
+- Fraud Database Lookup and Suspicious Activity Reporting
+- NIP (NIBSS Instant Payment) name inquiry and transaction status
+
+Every call goes through the shared resilient client (integrations.ResilientClient):
+retries with back-off, a circuit breaker, mTLS from NIBSS_MTLS_* and the provider status
+shown on the console's System page. Reports carry an Idempotency-Key, so a retry can't
+file the same report twice. When a service is not configured or can't answer, the result
+says so (``available=False`` / ``status``) — never a made-up answer such as an "UNKNOWN"
+account name.
 """
 
-import os
-import httpx
-from typing import Optional
-from pydantic import BaseModel
-from datetime import datetime
 import logging
+import os
+from datetime import datetime, timezone
+from typing import Optional
+
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger("sentinel.nibss")
 
 # Configuration
-NIBSS_BVN_API_URL = os.getenv("NIBSS_BVN_API_URL", "https://api.nibss.gov.ng/bvn")
+NIBSS_BVN_API_URL = os.getenv("NIBSS_BVN_API_URL", "").strip().rstrip("/")
 NIBSS_BVN_API_KEY = os.getenv("NIBSS_BVN_API_KEY", "")
-NIBSS_FRAUD_API_URL = os.getenv("NIBSS_FRAUD_API_URL", "https://fraud.nibss.gov.ng/api")
+NIBSS_FRAUD_API_URL = os.getenv("NIBSS_FRAUD_API_URL", "").strip().rstrip("/")
 NIBSS_FRAUD_API_KEY = os.getenv("NIBSS_FRAUD_API_KEY", "")
-NIBSS_NIP_API_URL = os.getenv("NIBSS_NIP_API_URL", "https://nip-gateway.nibss.gov.ng")
+NIBSS_NIP_API_URL = os.getenv("NIBSS_NIP_API_URL", "").strip().rstrip("/")
 NIBSS_BANK_CODE = os.getenv("NIBSS_BANK_CODE", "058")
 NIBSS_TIMEOUT = int(os.getenv("NIBSS_TIMEOUT_SECONDS", "5"))
+
+
+def _client(name: str, retries: int = 1):
+    from .integrations import ResilientClient
+    from .tls_client import mtls_client_kwargs
+
+    mtls = mtls_client_kwargs("NIBSS")
+    return ResilientClient(name, "nibss", timeout=NIBSS_TIMEOUT, retries=retries,
+                           cert=mtls.get("cert"), verify=mtls.get("verify", True))
+
+
+def _failure(exc: Exception) -> str:
+    from .integrations import CircuitOpenError
+
+    return "NIBSS_CIRCUIT_OPEN" if isinstance(exc, CircuitOpenError) else f"NIBSS_UNAVAILABLE: {str(exc)[:200]}"
 
 
 class BVNDetails(BaseModel):
@@ -47,11 +67,12 @@ class BVNDetails(BaseModel):
 
 
 class BVNVerificationResult(BaseModel):
-    """Result of BVN verification."""
+    """Result of BVN verification. ``available`` is False when NIBSS gave no answer."""
     is_verified: bool
     bvn_details: Optional[BVNDetails] = None
     match_score: Optional[float] = None
     error: Optional[str] = None
+    available: bool = True
 
 
 class BVNVerifier:
@@ -81,98 +102,36 @@ class BVNVerifier:
         Returns:
             BVNVerificationResult with verification status and details
         """
-        if not self.api_key:
-            logger.warning("NIBSS BVN API key not configured - using mock mode")
-            return self._mock_verify(bvn)
-        
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            try:
-                response = await client.post(
-                    f"{self.api_url}/verify",
-                    json={
-                        "bvn": bvn,
-                        "bank_code": NIBSS_BANK_CODE,
-                        "biometrics": {
-                            "fingerprint": fingerprint,
-                            "face": face
-                        },
-                        "phone_verification": phone
-                    },
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "Content-Type": "application/json"
-                    }
-                )
-                
-                if response.status_code == 200:
-                    data = response.json()
-                    return BVNVerificationResult(
-                        is_verified=data.get("is_verified", False),
-                        bvn_details=BVNDetails(**data.get("bvn_details", {})),
-                        match_score=data.get("match_score")
-                    )
-                else:
-                    return BVNVerificationResult(
-                        is_verified=False,
-                        error=f"NIBSS API error: {response.status_code}"
-                    )
-                    
-            except httpx.TimeoutException:
-                return BVNVerificationResult(
-                    is_verified=False,
-                    error="NIBSS BVN verification timed out"
-                )
-            except Exception as e:
-                logger.error(f"BVN verification error: {e}")
-                return BVNVerificationResult(
-                    is_verified=False,
-                    error=str(e)
-                )
-    
+        if not self.api_key or not self.api_url:
+            return BVNVerificationResult(is_verified=False, available=False, error="NIBSS_BVN_PROVIDER_NOT_CONFIGURED")
+        try:
+            response = await _client("nibss_bvn").request(
+                "POST", f"{self.api_url}/verify",
+                json_body={"bvn": bvn, "bank_code": NIBSS_BANK_CODE,
+                           "biometrics": {"fingerprint": fingerprint, "face": face}, "phone_verification": phone},
+                headers={"Authorization": f"Bearer {self.api_key}"})
+            data = response.json()
+        except Exception as exc:  # provider errors, circuit open, malformed body
+            logger.error("BVN verification unavailable: %s", exc)
+            return BVNVerificationResult(is_verified=False, available=False, error=_failure(exc))
+        return BVNVerificationResult(
+            is_verified=bool(data.get("is_verified", False)),
+            bvn_details=BVNDetails(**data["bvn_details"]) if data.get("bvn_details") else None,
+            match_score=data.get("match_score"),
+        )
+
     async def get_details(self, bvn: str) -> Optional[BVNDetails]:
         """Get BVN details without biometric verification."""
-        if not self.api_key:
-            return self._mock_bvn_details(bvn)
+        if not self.api_key or not self.api_url:
+            return None
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            try:
-                response = await client.get(
-                    f"{self.api_url}/{bvn}",
-                    headers={"Authorization": f"Bearer {self.api_key}"}
-                )
-                
-                if response.status_code == 200:
-                    return BVNDetails(**response.json())
-                    
-            except Exception as e:
-                logger.error(f"Error fetching BVN details: {e}")
-        
-        return None
-    
-    def _mock_verify(self, bvn: str) -> BVNVerificationResult:
-        """Mock verification for testing without NIBSS."""
-        return BVNVerificationResult(
-            is_verified=True,
-            bvn_details=self._mock_bvn_details(bvn),
-            match_score=0.95
-        )
-    
-    def _mock_bvn_details(self, bvn: str) -> BVNDetails:
-        """Generate mock BVN details for testing."""
-        return BVNDetails(
-            bvn=bvn,
-            first_name="John",
-            last_name="Doe",
-            date_of_birth="1990-01-01",
-            phone_number="+2348012345678",
-            registration_date="2020-01-01",
-            gender="M",
-            nationality="Nigerian",
-            state_of_origin="Lagos",
-            lga_of_origin="Ikeja",
-            watch_listed=False,
-            risk_score=0
-        )
+        try:
+            response = await _client("nibss_bvn").request(
+                "GET", f"{self.api_url}/{bvn}", headers={"Authorization": f"Bearer {self.api_key}"})
+            return BVNDetails(**response.json())
+        except Exception as exc:
+            logger.error("Error fetching BVN details: %s", exc)
+            return None
 
 
 class FraudCheckResult(BaseModel):
@@ -182,7 +141,9 @@ class FraudCheckResult(BaseModel):
     first_seen: Optional[datetime] = None
     report_count: int = 0
     total_amount: float = 0.0
-    history: list = []
+    history: list = Field(default_factory=list)
+    available: bool = True
+    error: Optional[str] = None
 
 
 class NIBSSFraudDB:
@@ -208,53 +169,27 @@ class NIBSSFraudDB:
         Returns:
             FraudCheckResult with blacklist status and details
         """
-        if not self.api_key:
-            logger.warning("NIBSS Fraud API key not configured - using mock mode")
-            return self._mock_lookup(account)
+        if not self.api_key or not self.api_url:
+            return FraudCheckResult(is_blacklisted=False, available=False, error="NIBSS_FRAUD_PROVIDER_NOT_CONFIGURED")
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            try:
-                response = await client.post(
-                    f"{self.api_url}/lookup",
-                    json={
-                        "account": account,
-                        "bank_code": NIBSS_BANK_CODE,
-                        "include_history": include_history
-                    },
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "Content-Type": "application/json"
-                    }
-                )
-                
-                if response.status_code == 200:
-                    data = response.json()
-                    return FraudCheckResult(
-                        is_blacklisted=data.get("is_blacklisted", False),
-                        fraud_type=data.get("fraud_type"),
-                        first_seen=datetime.fromisoformat(data["first_seen"]) if data.get("first_seen") else None,
-                        report_count=data.get("report_count", 0),
-                        total_amount=data.get("total_amount", 0.0),
-                        history=data.get("history", [])
-                    )
-                else:
-                    return FraudCheckResult(
-                        is_blacklisted=False,
-                        error=f"NIBSS Fraud API error: {response.status_code}"
-                    )
-                    
-            except httpx.TimeoutException:
-                return FraudCheckResult(
-                    is_blacklisted=False,
-                    error="NIBSS fraud lookup timed out"
-                )
-            except Exception as e:
-                logger.error(f"Fraud lookup error: {e}")
-                return FraudCheckResult(
-                    is_blacklisted=False,
-                    error=str(e)
-                )
-    
+        try:
+            response = await _client("nibss_fraud").request(
+                "POST", f"{self.api_url}/lookup",
+                json_body={"account": account, "bank_code": NIBSS_BANK_CODE, "include_history": include_history},
+                headers={"Authorization": f"Bearer {self.api_key}"})
+            data = response.json()
+            return FraudCheckResult(
+                is_blacklisted=bool(data.get("is_blacklisted", False)),
+                fraud_type=data.get("fraud_type"),
+                first_seen=datetime.fromisoformat(data["first_seen"]) if data.get("first_seen") else None,
+                report_count=data.get("report_count", 0),
+                total_amount=data.get("total_amount", 0.0),
+                history=data.get("history", []),
+            )
+        except Exception as exc:
+            logger.error("Fraud lookup unavailable: %s", exc)
+            return FraudCheckResult(is_blacklisted=False, available=False, error=_failure(exc))
+
     async def report_suspicious_activity(
         self,
         transaction_id: str,
@@ -263,41 +198,22 @@ class NIBSSFraudDB:
         suspicion_reason: str
     ) -> bool:
         """Report suspicious activity to NIBSS fraud database."""
-        if not self.api_key:
-            logger.warning("NIBSS Fraud API key not configured - cannot report")
+        if not self.api_key or not self.api_url:
             return False
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            try:
-                response = await client.post(
-                    f"{self.api_url}/report",
-                    json={
-                        "transaction_id": transaction_id,
-                        "amount": amount,
-                        "parties": parties,
-                        "suspicion_reason": suspicion_reason,
-                        "reporting_bank": NIBSS_BANK_CODE,
-                        "timestamp": datetime.utcnow().isoformat()
-                    },
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "Content-Type": "application/json"
-                    }
-                )
-                
-                return response.status_code in (200, 201)
-                
-            except Exception as e:
-                logger.error(f"Error reporting to NIBSS: {e}")
-                return False
-    
-    def _mock_lookup(self, account: str) -> FraudCheckResult:
-        """Mock fraud lookup for testing."""
-        return FraudCheckResult(
-            is_blacklisted=False,
-            report_count=0,
-            total_amount=0.0
-        )
+        try:
+            await _client("nibss_fraud", retries=2).request(
+                "POST", f"{self.api_url}/report",
+                json_body={"transaction_id": transaction_id, "amount": amount, "parties": parties,
+                           "suspicion_reason": suspicion_reason, "reporting_bank": NIBSS_BANK_CODE,
+                           "timestamp": datetime.now(timezone.utc).isoformat()},
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                # One report per transaction: retries (ours or the caller's) can't file it twice.
+                idempotency_key=f"sar-{NIBSS_BANK_CODE}-{transaction_id}")
+            return True
+        except Exception as exc:
+            logger.error("Error reporting %s to NIBSS: %s", transaction_id, exc)
+            return False
 
 
 class NIPTransaction(BaseModel):
@@ -340,59 +256,31 @@ class NIBSSNIPAdapter:
         Returns:
             Dictionary with account details
         """
-        if not self.api_key:
-            return self._mock_name_inquiry(account_number)
+        if not self.api_key or not self.api_url:
+            return {"account_number": account_number, "valid": False, "status": "NOT_CONFIGURED"}
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            try:
-                response = await client.post(
-                    f"{self.api_url}/name-inquiry",
-                    json={
-                        "account_number": account_number,
-                        "bank_code": bank_code or self.bank_code
-                    },
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "Content-Type": "application/json"
-                    }
-                )
-                
-                if response.status_code == 200:
-                    return response.json()
-                    
-            except Exception as e:
-                logger.error(f"NIP name inquiry error: {e}")
-        
-        return {"account_name": "UNKNOWN", "valid": False}
-    
+        try:
+            response = await _client("nibss_nip").request(
+                "POST", f"{self.api_url}/name-inquiry",
+                json_body={"account_number": account_number, "bank_code": bank_code or self.bank_code},
+                headers={"Authorization": f"Bearer {self.api_key}"})
+            return response.json()
+        except Exception as exc:
+            logger.error("NIP name inquiry unavailable: %s", exc)
+            return {"account_number": account_number, "valid": False, "status": "UNAVAILABLE", "error": _failure(exc)}
+
     async def get_transaction_status(self, rrn: str) -> dict:
         """Get NIP transaction status."""
-        if not self.api_key:
-            return {"rrn": rrn, "status": "SUCCESS", "completed": True}
+        if not self.api_key or not self.api_url:
+            return {"rrn": rrn, "status": "UNAVAILABLE", "completed": False}
         
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            try:
-                response = await client.get(
-                    f"{self.api_url}/transaction/{rrn}/status",
-                    headers={"Authorization": f"Bearer {self.api_key}"}
-                )
-                
-                if response.status_code == 200:
-                    return response.json()
-                    
-            except Exception as e:
-                logger.error(f"NIP status query error: {e}")
-        
-        return {"rrn": rrn, "status": "UNKNOWN", "completed": False}
-    
-    def _mock_name_inquiry(self, account_number: str) -> dict:
-        """Mock name inquiry for testing."""
-        return {
-            "account_number": account_number,
-            "account_name": f"TEST CUSTOMER {account_number[-4:]}",
-            "bank_code": self.bank_code,
-            "valid": True
-        }
+        try:
+            response = await _client("nibss_nip").request(
+                "GET", f"{self.api_url}/transaction/{rrn}/status", headers={"Authorization": f"Bearer {self.api_key}"})
+            return response.json()
+        except Exception as exc:
+            logger.error("NIP status query unavailable: %s", exc)
+            return {"rrn": rrn, "status": "UNAVAILABLE", "completed": False, "error": _failure(exc)}
 
 
 # Singleton instances

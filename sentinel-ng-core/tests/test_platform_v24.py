@@ -77,7 +77,8 @@ class TestSessionIntelligence:
         assert "REMOTE_ACCESS_TOOL" not in codes(r)
         assert r["customer_warning"] is None
 
-    def test_quiet_session_has_no_warning(self):
+    def test_quiet_session_has_no_warning(self, monkeypatch):
+        monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")  # no simulated priors (e.g. regional tables)
         sid = "sess-" + uuid.uuid4().hex
         signals(sid, "CUST_Q", on_call=False, typing={"keystrokes": 22, "mean_interval_ms": 180, "std_interval_ms": 60})
         r = score(sender_id="CUST_Q", session_id=sid)

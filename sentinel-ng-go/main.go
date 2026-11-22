@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,9 +20,14 @@ import (
 	"github.com/joho/godotenv"
 )
 
-const serviceVersion = "2.5.0"
+const serviceVersion = "2.6.0"
 
 var botShield *BotShield
+
+var (
+	promOnce sync.Once
+	prom     *fiberprometheus.FiberPrometheus
+)
 
 func envInt(key string, fallback int) int {
 	if raw := os.Getenv(key); raw != "" {
@@ -36,39 +42,26 @@ func publicPath(path string) bool {
 	return path == "/health" || path == "/ready" || path == "/metrics"
 }
 
-func main() {
-	_ = godotenv.Load()
-
-	apiKey := os.Getenv("SENTINEL_API_KEY")
-	if apiKey == "" {
-		if os.Getenv("ENV") == "production" {
-			log.Fatal("SENTINEL_API_KEY must be set in production")
+// trustedProxies reads TRUSTED_PROXIES (comma-separated IPs/CIDRs).
+func trustedProxies() []string {
+	trusted := []string{}
+	for _, p := range strings.Split(os.Getenv("TRUSTED_PROXIES"), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			trusted = append(trusted, p)
 		}
-		apiKey = "sentinel-dev-key"
-		log.Println("Warning: using development API key")
 	}
+	return trusted
+}
 
-	riskConfig = RiskConfigFromEnv()
-	InitDB()
-	InitRedis()
-	botShield = NewBotShield(RDB)
-	InitBroker()
-
+// newApp builds the HTTP service. It is separate from main so tests can drive it.
+func newApp(apiKey string) *fiber.App {
 	// Behind the gateway every request comes from nginx, so the real client IP is
 	// read from X-Real-IP (set by nginx to $remote_addr, which clients cannot
 	// spoof) - and only when the request actually came from a trusted proxy.
-	trusted := []string{}
-	if raw := os.Getenv("TRUSTED_PROXIES"); raw != "" {
-		for _, p := range strings.Split(raw, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				trusted = append(trusted, p)
-			}
-		}
-	}
-
+	trusted := trustedProxies()
 	proxyHeader := "" // direct exposure: use the socket address
 	if len(trusted) > 0 {
-		proxyHeader = fiber.HeaderXRealIP
+		proxyHeader = "X-Real-IP" // fiber has no constant for this header
 	}
 
 	app := fiber.New(fiber.Config{
@@ -96,9 +89,10 @@ func main() {
 		Format: "${time} ${locals:requestid} ${ip} ${status} ${method} ${path} ${latency}\n",
 	}))
 
-	prometheus := fiberprometheus.New("sentinel_go")
-	prometheus.RegisterAt(app, "/metrics")
-	app.Use(prometheus.Middleware)
+	// The Prometheus collectors register globally, so they are created once per process.
+	promOnce.Do(func() { prom = fiberprometheus.New("sentinel_go") })
+	prom.RegisterAt(app, "/metrics")
+	app.Use(prom.Middleware)
 
 	// Per-client rate limit (default 600/min). Health and metrics are exempt.
 	app.Use(limiter.New(limiter.Config{
@@ -113,12 +107,12 @@ func main() {
 		},
 	}))
 
-	// API key authentication (constant-time). Repeated failures feed BotShield.
+	// API key authentication (constant-time; an empty key never matches). Repeated failures feed BotShield.
 	app.Use(func(c *fiber.Ctx) error {
 		if publicPath(c.Path()) {
 			return c.Next()
 		}
-		if !SecureEqual(c.Get("X-Sentinel-Key"), apiKey) {
+		if apiKey == "" || !SecureEqual(c.Get("X-Sentinel-Key"), apiKey) {
 			if blocked, err := botShield.TrackFailure(c.UserContext(), c.IP()); err == nil && blocked {
 				log.Printf("BotShield blocked subnet of %s after repeated auth failures", c.IP())
 			}
@@ -131,17 +125,59 @@ func main() {
 		return c.JSON(fiber.Map{"status": "healthy", "service": "sentinel-ng-go", "version": serviceVersion})
 	})
 
+	// Readiness: the database is required (no database, no scoring). Redis and NATS are
+	// reported: BotShield fails open and alerts wait in the outbox, so their outage
+	// degrades the edge without taking it out of rotation.
 	app.Get("/ready", func(c *fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.UserContext(), 2*time.Second)
 		defer cancel()
-		if err := pingDB(ctx); err != nil {
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "unavailable", "database": err.Error()})
+		checks := fiber.Map{"database": false, "redis": false, "nats": BrokerConnected()}
+		if DB != nil {
+			checks["database"] = pingDB(ctx) == nil
 		}
-		return c.JSON(fiber.Map{"status": "ready", "database": "connected", "nats": BrokerConnected()})
+		if RDB != nil {
+			checks["redis"] = RDB.Ping(ctx).Err() == nil
+		}
+		body := fiber.Map{"checks": checks, "outbox_backlog": OutboxBacklog(DB)}
+		switch {
+		case checks["database"] != true:
+			body["status"] = "not_ready"
+			return c.Status(fiber.StatusServiceUnavailable).JSON(body)
+		case checks["redis"] != true || checks["nats"] != true:
+			body["status"] = "degraded"
+		default:
+			body["status"] = "ready"
+		}
+		return c.JSON(body)
 	})
 
 	v1 := app.Group("/v1")
 	v1.Post("/score", handleScoreTransaction)
+	return app
+}
+
+func main() {
+	_ = godotenv.Load()
+	if err := validateRuntimeConfig(); err != nil {
+		log.Fatal(err)
+	}
+
+	apiKey := os.Getenv("SENTINEL_API_KEY")
+	if apiKey == "" {
+		apiKey = "sentinel-dev-key" // validateRuntimeConfig refuses this path in production
+		log.Println("Warning: using development API key")
+	}
+
+	riskConfig = RiskConfigFromEnv()
+	InitDB()
+	InitRedis()
+	botShield = NewBotShield(RDB)
+	InitBroker()
+
+	flushCtx, stopFlusher := context.WithCancel(context.Background())
+	go RunOutboxFlusher(flushCtx, DB, 2*time.Second)
+
+	app := newApp(apiKey)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -156,7 +192,7 @@ func main() {
 		}
 	}()
 
-	// Graceful shutdown: finish in-flight requests, then flush the broker.
+	// Graceful shutdown: finish in-flight requests, drain the outbox once more, then flush the broker.
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
@@ -164,5 +200,7 @@ func main() {
 	if err := app.ShutdownWithTimeout(15 * time.Second); err != nil {
 		log.Printf("shutdown error: %v", err)
 	}
+	stopFlusher()
+	FlushOutbox(context.Background(), DB, 1000)
 	CloseBroker()
 }

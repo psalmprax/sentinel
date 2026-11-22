@@ -7,8 +7,8 @@ falls back to the database when Redis is unreachable.
 import logging
 import os
 import time
-from datetime import datetime, timedelta
-from typing import Dict, List
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional
 
 import redis
 
@@ -124,7 +124,7 @@ class MetricsService:
             "status_codes": status_counts,
             "actions": action_counts,
             "risk_distribution": risk_distribution,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
     def _summary_from_db(self, hours: int) -> Dict:
@@ -158,7 +158,7 @@ class MetricsService:
     def _trends_from_redis(self, days: int) -> List[Dict]:
         trends = []
         for day in range(days):
-            day_key = (datetime.utcnow() - timedelta(days=day)).strftime("%Y-%m-%d")
+            day_key = (datetime.now(timezone.utc) - timedelta(days=day)).strftime("%Y-%m-%d")
             total = int(self.redis.get(f"fraud:day:{day_key}:total") or 0)
             blocked = int(self.redis.get(f"fraud:day:{day_key}:blocked") or 0)
             flagged = int(self.redis.get(f"fraud:day:{day_key}:flagged") or 0)

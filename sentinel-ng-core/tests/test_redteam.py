@@ -336,12 +336,16 @@ class TestVulnerabilityFindings:
         print(f"  {severity_counts}")
     
     def test_recommendations_generation(self, red_team, scorer):
-        """Test that recommendations are actionable."""
+        """Recommendations follow findings; a fully-detecting scorer yields none."""
         results = red_team.run_red_team_assessment(scorer=scorer, iterations=5)
-        
+
         assert "recommendations" in results
-        assert len(results["recommendations"]) > 0
-        
+        if results["detection_rate"] >= 1.0 and not results["vulnerabilities_found"]:
+            # Every attack was detected — no vulnerabilities to recommend against.
+            assert len(results["recommendations"]) == 0
+        else:
+            assert len(results["recommendations"]) > 0
+
         for rec in results["recommendations"]:
             assert "priority" in rec
             assert "severity" in rec

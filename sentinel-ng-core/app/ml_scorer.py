@@ -4,6 +4,7 @@ Replaces static rule-based scoring with probability-based inference.
 Combines ML model predictions with rule-based flags for a hybrid approach.
 """
 import logging
+import os
 from typing import Dict, List, Tuple, Optional
 from .feature_engineering import feature_extractor, FeatureExtractor
 from .ml_pipeline import fraud_trainer, FraudModelTrainer, FEATURE_NAMES, train_initial_model
@@ -26,16 +27,41 @@ class MLScorer:
     def __init__(self):
         self.model = fraud_trainer
         self.extractor = feature_extractor
+        self.ml_available = True
         self._ensure_model_loaded()
 
     def _ensure_model_loaded(self):
-        """Load or train the model on first use."""
+        """
+        Load a trained model on first use.
+
+        Development bootstraps by auto-training on synthetic data so the
+        endpoint is usable immediately. Production NEVER auto-trains on
+        synthetic data: an untrained system stays explicitly unavailable
+        until an operator trains on real data.
+        """
         if self.model.model is None:
             self.model._load_model()
         if self.model.model is None:
+            if os.getenv("ENV", "development").lower() == "production":
+                self.ml_available = False
+                logger.error(
+                    "[ML] No trained model in production; ML scoring unavailable. "
+                    "Train on real data via /v1/admin/ml/train (synthetic bootstrap disabled)."
+                )
+                return
             logger.info("[ML] No trained model found. Training initial model with synthetic data...")
             train_initial_model(n_samples=50000)
             self.model._load_model()
+
+    def provenance(self) -> dict:
+        """Disclose what the current model's scores are actually based on."""
+        return {
+            "ml_available": self.ml_available and self.model.model is not None,
+            "data_source": self.model.data_source or "unknown",
+            "model_type": self.model.model_type,
+            "trained_at": self.model.trained_at,
+            "metrics": self.model.metrics,
+        }
 
     def score_transaction(
         self,
@@ -115,6 +141,13 @@ class MLScorer:
         # 2. Build feature vector in the correct order
         feature_vector = [features_dict.get(f, 0.0) for f in FEATURE_NAMES]
 
+        # Record served features for drift monitoring (bounded window).
+        try:
+            from .drift_monitor import drift_monitor
+            drift_monitor.record({name: features_dict.get(name, 0.0) for name in FEATURE_NAMES})
+        except Exception:
+            pass
+
         # 3. Get ML probability
         ml_probability = self.model.predict_proba(feature_vector)
         ml_score = ml_probability * 100  # Convert to 0-100 scale
@@ -151,9 +184,14 @@ class MLScorer:
             "flags": flags,
             "confidence": round(min(ml_probability * 2, 1.0), 2) if ml_probability > 0.5 else round(1 - ml_probability, 2),
             "model_type": self.model.model_type or "unknown",
+            "model_data_source": self.model.data_source or "unknown",
             "analysis": analysis,
             "cached": False,
         }
+        # Every synthetic-data model score carries an explicit disclosure flag.
+        if self.model.data_source == "synthetic":
+            flags.append("ML_SYNTHETIC_MODEL")
+            result["flags"] = flags
 
         # ── Cache the result (5 min TTL) ──
         try:

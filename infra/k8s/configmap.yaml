@@ -3,15 +3,27 @@ kind: ConfigMap
 metadata:
   name: sentinel-config
 data:
-  CORS_ALLOWED_ORIGINS: "http://sentinel.local"
-  NATS_URL: "nats://nats-service:4222"
+  CORS_ALLOWED_ORIGINS: "https://sentinel.example.com"
+  NATS_URL: "tls://nats-service:4222"
   ENV: "production"
-  DATABASE_URL: "postgresql://sentinel:sentinel@postgres-service:5432/sentinel"
-  # Durable events and shared limits across replicas
+  SENTINEL_LLM_PROVIDER: "none"
+  THREEDS_ENABLED: "false"
+  BIOMETRIC_ENABLED: "false"
+  LIVENESS_ENABLED: "false"
+  NIBSS_ENABLED: "false"
+  CORE_BANKING_ENABLED: "false"
+  NOTIFICATIONS_ENABLED: "false"
+  # Durable, acknowledged events; worker replicas share JetStream queue groups
   NATS_JETSTREAM: "true"
-  REDIS_URL: "redis://redis-service:6379/0"
   # Production safety: simulated modules off; schema managed by Alembic (run `alembic upgrade head` in a Job)
   SENTINEL_EXPERIMENTAL: "false"
   SENTINEL_SCHEMA_MANAGEMENT: "alembic"
   # After creating managed admin keys with `python -m app.bootstrap`, switch the master key off:
   SENTINEL_MASTER_KEY_ENABLED: "true"
+  # DATABASE_URL and REDIS_URL (with credentials) come from the sentinel-secrets Secret.
+  # Writable locations under the read-only root filesystem (see backend.yaml)
+  MODEL_DIR: "/app/models"
+  ATTACHMENT_DIR: "/data/attachments"
+  # Required in production: PEP / sanctions / known-fraud lists, from the sentinel-kyc-watchlist ConfigMap
+  #   kubectl create configmap sentinel-kyc-watchlist --from-file=watchlist.json
+  KYC_WATCHLIST_PATH: "/etc/sentinel/kyc/watchlist.json"

@@ -1,9 +1,17 @@
 import 'sentinel_sdk.dart';
 
 void main() async {
+  const apiKey = String.fromEnvironment("SENTINEL_API_KEY");
+  const baseUrl = String.fromEnvironment(
+    "SENTINEL_BASE_URL",
+    defaultValue: "http://localhost:7400",
+  );
+  if (apiKey.isEmpty) {
+    throw StateError("SENTINEL_API_KEY must be supplied with --dart-define");
+  }
   final client = SentinelClient(
-    apiKey: "sentinel-dev-key",
-    baseUrl: "http://localhost:8010",
+    apiKey: apiKey,
+    baseUrl: baseUrl,
   );
 
   print("--- Scoring Transaction via Flutter SDK ---");

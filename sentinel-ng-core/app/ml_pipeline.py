@@ -10,7 +10,7 @@ import random
 import logging
 import pickle
 from typing import Dict, List, Tuple, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 logger = logging.getLogger("sentinel.ml.pipeline")
@@ -189,11 +189,20 @@ class FraudModelTrainer:
         self.model = None
         self.model_type = None
         self.metrics = {}
+        # Provenance: which kind of data the model was trained on.
+        # "synthetic" models must be disclosed wherever their scores are used.
+        self.data_source: str | None = None
+        self.trained_at: str | None = None
 
-    def train(self, X: List[List[float]], y: List[int], test_size: float = 0.2) -> dict:
+    def train(self, X: List[List[float]], y: List[int], test_size: float = 0.2,
+              data_source: str = "unspecified") -> dict:
         """
         Train the fraud classifier.
         Tries XGBoost first, falls back to sklearn GradientBoosting.
+
+        data_source labels the training corpus ("synthetic", "paysim",
+        "realtime_feedback", ...) and is persisted with the model so every
+        consumer can disclose what the scores are actually based on.
         """
         # Split data
         split_idx = int(len(X) * (1 - test_size))
@@ -233,7 +242,11 @@ class FraudModelTrainer:
 
         # Evaluate
         self.metrics = self._evaluate(X_test, y_test)
-        logger.info(f"[ML] Model trained: {self.model_type} | Metrics: {self.metrics}")
+        self.data_source = data_source
+        self.trained_at = datetime.now(timezone.utc).isoformat()
+        if data_source == "synthetic":
+            logger.warning("[ML] Model trained on SYNTHETIC data; scores must be disclosed as such")
+        logger.info(f"[ML] Model trained: {self.model_type} | source={data_source} | Metrics: {self.metrics}")
 
         # Save model
         self._save_model()
@@ -317,14 +330,19 @@ class FraudModelTrainer:
         """Persist model to disk."""
         try:
             with open(MODEL_PATH, "wb") as f:
-                pickle.dump({"model": self.model, "type": self.model_type}, f)
+                pickle.dump({
+                    "model": self.model,
+                    "type": self.model_type,
+                    "data_source": self.data_source,
+                }, f)
 
             with open(METADATA_PATH, "w") as f:
                 json.dump({
                     "model_type": self.model_type,
                     "metrics": self.metrics,
                     "feature_names": FEATURE_NAMES,
-                    "trained_at": datetime.utcnow().isoformat(),
+                    "trained_at": self.trained_at or datetime.now(timezone.utc).isoformat(),
+                    "data_source": self.data_source or "unknown",
                     "version": "1.0.0"
                 }, f, indent=2)
 
@@ -336,11 +354,21 @@ class FraudModelTrainer:
         """Load model from disk."""
         try:
             if MODEL_PATH.exists():
-                with open(MODEL_PATH, "rb") as f:
-                    data = pickle.load(f)
-                    self.model = data["model"]
-                    self.model_type = data["type"]
-                logger.info(f"[ML] Model loaded from {MODEL_PATH}")
+                from .model_governance import load_verified_artifact
+                data = load_verified_artifact(MODEL_PATH, "ml_classifier")
+                self.model = data["model"]
+                self.model_type = data["type"]
+                self.data_source = data.get("data_source", "unknown")
+                # Older pickles without provenance: fall back to metadata file.
+                if self.data_source in (None, "unknown") and METADATA_PATH.exists():
+                    try:
+                        with open(METADATA_PATH) as f:
+                            self.data_source = json.load(f).get("data_source", "unknown")
+                    except Exception:
+                        pass
+                if self.data_source == "synthetic":
+                    logger.warning("[ML] Loaded model trained on SYNTHETIC data")
+                logger.info(f"[ML] Model loaded from {MODEL_PATH} (source={self.data_source})")
         except Exception as e:
             logger.error(f"[ML] Failed to load model: {e}")
 
@@ -355,9 +383,9 @@ def train_initial_model(n_samples: int = 50000) -> dict:
     X, y = generator.generate_dataset()
 
     trainer = FraudModelTrainer()
-    metrics = trainer.train(X, y)
+    metrics = trainer.train(X, y, data_source="synthetic")
 
-    logger.info(f"[ML] Initial model trained successfully: {metrics}")
+    logger.info(f"[ML] Initial SYNTHETIC-data model trained: {metrics}")
     return metrics
 
 
