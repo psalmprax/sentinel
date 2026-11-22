@@ -160,6 +160,7 @@ class JurisdictionPack:
     data_region: str = ""
     payment_schemes: Tuple[str, ...] = ()        # instant / account-to-account rails, for documentation
     countries: Tuple[str, ...] = ()               # ISO-2 codes treated as domestic (empty = unknown)
+    timezone: str = "UTC"                          # IANA zone for local-time rules (night limits)
     regulator: str = ""
     notes: str = ""
 
@@ -177,5 +178,6 @@ class JurisdictionPack:
                 "capabilities": self.capabilities, "sanctions_lists": list(self.sanctions_lists),
                 "large_transaction_threshold": self.large_transaction_threshold, "data_region": self.data_region,
                 "payment_schemes": list(self.payment_schemes), "countries": list(self.countries),
+                "timezone": self.timezone,
                 "regulator": self.regulator,
                 "rule_defaults": dict(self.rule_defaults), "notes": self.notes}

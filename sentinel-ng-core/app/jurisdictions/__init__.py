@@ -42,6 +42,9 @@ _REGISTRY = {
     "eu": ("European Union (SEPA)", _global("build_eu")),
     "uk": ("United Kingdom", _global("build_uk")),
     "us": ("United States", _global("build_us")),
+    "in": ("India", _global("build_in")),
+    "br": ("Brazil", _global("build_br")),
+    "ke": ("Kenya", _global("build_ke")),
     "intl": ("International (configurable)", _global("build_intl")),
 }
 

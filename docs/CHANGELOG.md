@@ -26,7 +26,7 @@ Global platform and scam typologies.
 - `POST /v1/sanctions/screen` for onboarding and beneficiary checks; `GET /v1/admin/sanctions/lists` shows loaded lists against the market's required ones.
 
 ### Scam typologies
-- A catalogue of **41 scam and fraud typologies** (docs/SCAM_TYPOLOGIES.md): push-payment scams (safe account, impersonation, investment and pig butchering, romance, purchase, rental, invoice redirection, payroll diversion, CEO fraud, advance fee, prizes, job and task scams, family emergency, tech support, "sent by mistake" reversals, fake alerts, recovery, charity, sextortion, loan apps, collect-request and QR scams, Pix scams, elder exploitation), account takeover (SIM swap, phishing, remote access, malware, insider), card, first-party, identity, mules and laundering, with regional variants.
+- A catalogue of **43 scam and fraud typologies** (docs/SCAM_TYPOLOGIES.md): push-payment scams (safe account, impersonation, investment and pig butchering, romance, purchase, rental, invoice redirection, payroll diversion, CEO fraud, advance fee, prizes, job and task scams, family emergency, tech support, "sent by mistake" reversals, fake alerts, recovery, charity, sextortion, loan apps, collect-request and QR scams, Pix scams, elder exploitation), account takeover (SIM swap, phishing, remote access, malware, insider), card, first-party, identity, mules and laundering, with regional variants.
 - Every decision names the likely typologies (`typologies` in the response), and customer warnings are specific to the scam.
 - New signals, each used only when the payment carries the data: **scam wording in 16 languages**; **payee-name mismatch** from the bank's CoP/VoP check; **changed bank details** for a payee paid before by name (invoice redirection); **sending on money just received** to someone else; **escalating payments** to a recently added payee; **account draining**; **crypto on-ramps**; **new payee abroad**; **approving a payment request** from a new requester; **structuring** under the reporting threshold; **operator SIM-swap check** through the CAMARA SIM Swap API; and **established payee** (lowers the risk of large payments to long-standing payees).
 - `GET /v1/typologies/coverage` shows, per typology, which signals this deployment raises and what data or integration is missing. Extend the catalogue and lexicon without a release (`TYPOLOGY_EXTRA_PATH`, `SCAM_LEXICON_PATH`).
@@ -43,6 +43,18 @@ Global platform and scam typologies.
 - **Public benchmarks**: `scripts/benchmark.py --amlworld` / `--samld` read IBM AMLworld and SAML-D directly.
 - Typology ranking uses one yardstick for every typology (thorough indicator lists are no longer penalised).
 - Schema: revision `0006_v27r`.
+
+### Regional research pass (India, Brazil, Kenya, coached scams)
+- **Fund tracer rewritten** to follow money in time order, first-in-first-out, down every branch to five hops. It used to ignore time and drop splits. **Recovery holds** block just the traced amount still in each account for `RECOVERY_HOLD_DAYS` (default 11, as in Brazil's MED 2.0), and payments out of those accounts go to review. Endpoints: `POST /v1/admin/trace-funds?hold_amounts=true`, `GET /v1/admin/recovery-holds`, `POST /v1/admin/recovery-holds/{id}/close`.
+- New signals:
+  - `REFUND_WITHOUT_RECEIPT` (the fake "sent by mistake" SMS);
+  - `PAYEE_ACCOUNT_LOOKALIKE` (one character off a regular payee);
+  - `IMPERSONATING_PAYEE_NAME` (a payee posing as a bank, support desk or authority);
+  - `AT_LIMIT_PAYMENT`;
+  - from the session SDK, `DICTATED_PAYEE_DETAILS`, `HESITATION_ON_PAYMENT` and `PAYEE_ADDED_IN_SESSION`.
+- **Night limit** (`night_limit_amount`, local hours from the pack's timezone): Brazil's Pix overnight limit, available to every market.
+- **Packs for India, Brazil and Kenya**; typologies `DIGITAL_ARREST` and `FAKE_AGENT_PAYBILL`; Hindi, Portuguese and Swahili scam wording; a generic `str_worksheet` export for FIU-IND and COAF.
+- Schema: revision `0007_v27g`.
 
 ### Changed behaviour
 - New payload fields (all optional): `sender_name`, `receiver_name`, `sender_country`, `receiver_country`, `payee_name_verdict`, `sender_balance`, `initiation`, `sender_phone`. `currency` is validated (ISO 4217 or a 4-5 letter digital currency) and defaults to the reporting currency.

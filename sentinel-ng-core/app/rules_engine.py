@@ -148,6 +148,11 @@ RULE_SPECS: Dict[str, RuleSpec] = {
                  "Scam typology signals: scam wording in 16 languages, payee-name mismatch, changed bank details, "
                  "reversal requests, escalating payments, account draining, crypto on-ramps, request-to-pay "
                  "approvals", "behaviour"),
+        RuleSpec("night_limit_amount", 0, float,
+                 "Most that may leave an account overnight (0 = no night limit; Brazil's Pix default is R$1,000 "
+                 "for individuals)", "policy", 0, 1e12, "money"),
+        RuleSpec("night_start_hour", 20, int, "Night limit starts at this local hour", "policy", 0, 23, "h"),
+        RuleSpec("night_end_hour", 6, int, "Night limit ends at this local hour", "policy", 0, 23, "h"),
         RuleSpec("graph_motifs_enabled", True, bool,
                  "Laundering shapes around each payment: round trips, scatter-gather and fan-out bursts", "behaviour"),
         RuleSpec("sim_swap_check_enabled", True, bool,

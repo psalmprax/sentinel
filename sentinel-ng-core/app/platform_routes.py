@@ -6,11 +6,12 @@ follow-the-money tracing, explainability, feature-drift monitoring, model
 governance, shadow replay, and bulk scoring. All require authentication;
 destructive/admin surfaces live under /v1/admin.
 """
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from .database import get_session
 from .security import verify_api_key
@@ -196,11 +197,15 @@ async def trace_funds(
     lookback_hours: int = 72,
     auto_freeze: bool = False,
     case_reference: str = "",
+    hold_amounts: bool = False,
+    hold_days: Optional[float] = None,
+    min_share: float = 0.1,
 ):
     """
-    Trace layering paths outward from a confirmed-fraud transaction.
-    auto_freeze=False (default) produces the evidence pack only; freezing
-    downstream accounts requires an explicit operator action per trace.
+    Trace the money outward from a confirmed-fraud transaction (time-ordered, splits followed,
+    up to five layers). The default produces the evidence pack only. ``hold_amounts`` blocks the
+    traced money still in each account for ``hold_days`` (MED 2.0 style; payments out of those
+    accounts go to review); ``auto_freeze`` freezes the terminal accounts outright.
     """
     from .funds_tracer import funds_tracer, MAX_HOPS_HARD_LIMIT
 
@@ -208,11 +213,23 @@ async def trace_funds(
         transaction_id=transaction_id,
         max_hops=min(max(max_hops, 1), MAX_HOPS_HARD_LIMIT),
         lookback_hours=max(lookback_hours, 1),
+        value_decay_threshold=min(max(min_share, 0.0), 1.0),
     )
     response: Dict[str, Any] = {
         "trace": trace_result,
         "evidence_pack": funds_tracer.build_evidence_pack(trace_result, case_reference),
     }
+    if hold_amounts and trace_result.get("status") == "TRACED":
+        from .audit import AuditAction, audit_logger
+        from .security import current_actor
+
+        actor = current_actor(request)
+        holds = funds_tracer.hold_traced_amounts(trace_result, case_reference, actor, hold_days)
+        for hold in holds:
+            audit_logger.log(AuditAction.HOLD_DECIDED, actor_id=actor, resource_type="recovery_hold",
+                             resource_id=str(hold["id"]), details={**hold, "origin": transaction_id,
+                                                                   "case_reference": case_reference})
+        response["recovery_holds"] = holds
     if auto_freeze and trace_result.get("status") == "TRACED":
         # Same semantics as POST /v1/account/{id}/freeze: Post-No-Debit in the core, audited
         # against the operator, so every freeze from a trace can be accounted for and lifted.
@@ -370,3 +387,43 @@ async def bulk_job_results(request_id: str, offset: int = 0, limit: int = 100):
     if page is None:
         raise HTTPException(status_code=404, detail="Results unavailable (job unknown, still running, or expired)")
     return {"results": page, "offset": offset, "count": len(page)}
+
+
+@admin_router.get("/recovery-holds")
+async def list_recovery_holds(account_id: Optional[str] = None, status: Optional[str] = "ACTIVE",
+                              session: Session = Depends(get_session)):
+    from .funds_tracer import RecoveryHold
+
+    query = select(RecoveryHold).order_by(RecoveryHold.id.desc()).limit(500)
+    if account_id:
+        query = query.where(RecoveryHold.account_id == account_id)
+    if status:
+        query = query.where(RecoveryHold.status == status.upper())
+    return [h.model_dump() for h in session.exec(query).all()]
+
+
+@admin_router.post("/recovery-holds/{hold_id}/close")
+async def close_recovery_hold(hold_id: int, request: Request, outcome: str, note: str = "",
+                              session: Session = Depends(get_session)):
+    """RETURNED (the money went back to the victim) or RELEASED (the holder keeps it)."""
+    from .audit import AuditAction, audit_logger
+    from .funds_tracer import RecoveryHold
+    from .security import current_actor
+
+    outcome = outcome.upper()
+    if outcome not in ("RETURNED", "RELEASED"):
+        raise HTTPException(status_code=422, detail="outcome must be RETURNED or RELEASED")
+    hold = session.get(RecoveryHold, hold_id)
+    if hold is None:
+        raise HTTPException(status_code=404, detail="No such recovery hold")
+    if hold.status != "ACTIVE":
+        raise HTTPException(status_code=409, detail=f"Hold is already {hold.status}")
+    actor = current_actor(request)
+    hold.status, hold.closed_by, hold.note = outcome, actor, note[:1000] or None
+    hold.closed_at = datetime.now(timezone.utc).isoformat()
+    session.add(hold)
+    session.commit()
+    audit_logger.log(AuditAction.HOLD_DECIDED, actor_id=actor, resource_type="recovery_hold",
+                     resource_id=str(hold_id), details={"outcome": outcome, "amount": hold.amount,
+                                                        "account_id": hold.account_id})
+    return hold.model_dump()

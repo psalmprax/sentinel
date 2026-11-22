@@ -43,8 +43,15 @@ POST /v1/sanctions/screen                   # {"name": "...", "country": "DE"}
 POST /v1/sanctions/clearances               # {"name", "source", "ref", "reason"}: a cleared false positive
 GET  /v1/typologies                         # the scam / fraud typology catalogue
 GET  /v1/typologies/coverage                # per typology: live signals and missing data
-GET  /v1/admin/regulatory/export?format=goaml      # or fincen (BSA XML batch), fincen_worksheet, uk_sar
+GET  /v1/admin/regulatory/export?format=goaml      # or fincen (BSA XML batch), fincen_worksheet, uk_sar, str_worksheet
+POST /v1/admin/trace-funds?transaction_id=...&max_hops=5&hold_amounts=true&hold_days=11
+GET  /v1/admin/recovery-holds?account_id=...&status=ACTIVE
+POST /v1/admin/recovery-holds/{id}/close?outcome=RETURNED|RELEASED
 ```
+
+Session signals (`POST /v1/session/signals`) also accept `payee_added_this_session`,
+`longest_pause_ms` and `beneficiary_typing` (`keystrokes`, `mean_interval_ms`, `std_interval_ms` on the
+account-number field), the cues of a victim being talked through a payment.
 
 `POST /v1/score` accepts `sender_name`, `receiver_name`, `sender_country`, `receiver_country`,
 `payee_name_verdict` (`MATCH` | `CLOSE_MATCH` | `NO_MATCH` | `UNAVAILABLE`), `sender_balance`,

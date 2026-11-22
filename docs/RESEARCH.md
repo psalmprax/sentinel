@@ -134,9 +134,107 @@ Sources: FinCEN, *FinCEN SAR XML Schema User Guide* (v1.7, April 2026) and *Requ
 BSA XML Batch Reporting*; goAML XML reporting specifications published by FIUs (Switzerland, Malta,
 Uganda, Denmark, Cyprus).
 
+## 7. India (UPI)
+
+**Findings.**
+
+* The main UPI scam methods are:
+  * fake collect requests ("approve to receive money");
+  * screen-sharing or remote-access apps installed during fake support calls;
+  * "digital arrest" (police, CBI or RBI impersonation, keeping the victim on a video call);
+  * QR codes;
+  * SIM swap;
+  * collect requests disguised as coming from the victim's own bank.
+* Mule networks carry the proceeds through four to six hops. NPCI's MuleHunter has flagged over
+  4.7 lakh mule accounts, and one CBI operation found about 8.5 lakh.
+
+**What changed.**
+
+* `IMPERSONATING_PAYEE_NAME`: a payee calling itself a bank, support desk, KYC team or authority.
+  It weighs most on a personal account or a collect request.
+* A `DIGITAL_ARREST` typology, with its wording ("parcel seized", "Aadhaar misuse", "safe custody").
+* An India pack (INR, UPI/IMPS/NEFT, FIU-IND worksheet, Asia/Kolkata).
+
+Sources: Gridlines, FraudIntel, Business Today (PwC study), IGRS and NITI Aayog material on UPI
+fraud (2026).
+
+## 8. Brazil (Pix and MED 2.0)
+
+**Findings.**
+
+* MED 2.0 (Resolução BCB nº 493/2025) became mandatory on 2 February 2026.
+  * It traces Pix fraud through up to five layers of accounts, not just the first.
+  * It blocks suspect amounts automatically, for up to 11 days.
+  * Victims can contest within the bank's app, up to 80 days after the payment.
+* Fraudsters also abuse MED against merchants who were legitimately paid.
+
+**What changed.**
+
+* **The fund tracer was rewritten.** It was missing exactly the cases MED 2.0 exists for:
+  * it ignored time, so a payment made before the stolen money arrived counted as forwarding it;
+  * it dropped splits, so a mule sending 1,000,000 on in five transfers of 200,000 was lost;
+  * it could only freeze whole accounts.
+
+  It now follows the money in time order, first-in-first-out, down every branch to five hops.
+* **Time-limited holds.** It places holds on just the traced amount still in each account
+  (`RECOVERY_HOLD_DAYS`, default 11), and payments out of those accounts go to review.
+* **Night limit.** A Brazil pack applies Pix's R$1,000 overnight limit (20:00 to 06:00 local time)
+  as a general night-limit control any market can switch on.
+
+Sources: Banco Central do Brasil via Agência Brasil (September 2026); Transfeera, Topaz and legal
+commentary on MED 2.0 (2026).
+
+## 9. Kenya (M-Pesa)
+
+**Findings.**
+
+* The common scams are:
+  * the fake "sent to you by mistake" SMS (no money ever arrived; the victim "sends it back");
+  * SIM swap (up 327% at Safaricom from 2024 to 2025, from a small base);
+  * fake agents;
+  * paybill numbers one digit off a real one.
+* Safaricom masks the sender's number on notifications since March 2026.
+* In a SIM-swap case in June 2026, the High Court ruled that a bank and Safaricom cannot rely on the
+  PIN having been entered when the pattern of transactions was obviously suspicious.
+
+**What changed.**
+
+* `REFUND_WITHOUT_RECEIPT`: a "refund" or "reversal" when no matching payment arrived that week.
+  The wording is matched in Swahili as well.
+* `PAYEE_ACCOUNT_LOOKALIKE`: a new account number one character off one the customer pays regularly.
+* A `FAKE_AGENT_PAYBILL` typology.
+* A Kenya pack (KES, M-Pesa/PesaLink, goAML for the FRC, Africa/Nairobi).
+
+Sources: People Daily (21 November 2026), Scambuster Kenya, Paybill KE and other consumer guides
+(2026); Wikipedia's SIM swap article (Safaricom figures).
+
+## 10. Scams coached over the phone
+
+**Findings.**
+
+* A coached victim passes every authentication check. What gives them away is behaviour:
+  * an active call during the session;
+  * long pauses (listening);
+  * account details typed one character at a time, as if read out;
+  * a payee added in the same session;
+  * remote access;
+  * a push for the maximum amount.
+* Each cue has innocent explanations, so they count together, not alone.
+* AI agents running scams won't hesitate, so these cues will weaken over time.
+
+**What changed.**
+
+* The session SDK can now report `payee_added_this_session`, `longest_pause_ms` and
+  `beneficiary_typing`, which feed `DICTATED_PAYEE_DETAILS`, `HESITATION_ON_PAYMENT` and
+  `PAYEE_ADDED_IN_SESSION`.
+* On a call, dictation or hesitation counts as pressure for `SCAM_COACHING_PATTERN`.
+* `AT_LIMIT_PAYMENT` flags a new payee paid at the customer's maximum instant limit.
+
+Sources: Sardine, Oscilar, Fraudio, Sign3 and Zigram on behavioural signals (2026); Thomson
+Reuters, *Deception in the AI Age 2026*.
+
 ## Not yet researched
 
-These were not studied in this round: device and behavioural-biometric vendors' methods; deepfake
-voice in scam calls; country-specific scams outside the UK, US and the EU payment schemes (India's
-UPI, Brazil's Pix MED 2.0 and Kenya's M-Pesa deserve their own pass); and the Kaggle IEEE-CIS card
-data.
+Not yet studied: deepfake voice and video detection; other African, Gulf and Southeast Asian
+mobile-money and instant-payment systems (Ghana, Nigeria's NIBSS, UAE, Indonesia, the Philippines);
+MED abuse against merchants; and the Kaggle IEEE-CIS card data.
