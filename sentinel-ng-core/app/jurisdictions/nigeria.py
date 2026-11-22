@@ -38,7 +38,7 @@ class NIBSSIdentity:
             is_verified=result.is_verified,
             attributes=result.bvn_details.model_dump() if result.bvn_details else None,
             match_score=result.match_score,
-            available=True,
+            available=result.available,
             error=result.error,
         )
 
@@ -76,22 +76,28 @@ class NIBSSFraudIntel:
 class NIPNameInquiry:
     """NIP account-name confirmation (the Nigerian Verification-of-Payee)."""
 
-    async def confirm_name(self, account_number: str,
-                           bank_code: Optional[str] = None) -> NameInquiryResult:
+    async def confirm_name(self, account_number: str, bank_code: Optional[str] = None,
+                           expected_name: Optional[str] = None) -> NameInquiryResult:
         from ..nibss_adapter import nip_adapter
+        from .base import name_match
 
         result = await nip_adapter.query_account(account_number, bank_code)
         status = result.get("status")
-        if status == "NOT_CONFIGURED":
+        if status in ("NOT_CONFIGURED", "UNAVAILABLE"):
             return NameInquiryResult(
                 account_number=account_number,
                 available=False,
-                error="NAME_INQUIRY_PROVIDER_NOT_CONFIGURED",
+                error="NAME_INQUIRY_PROVIDER_NOT_CONFIGURED" if status == "NOT_CONFIGURED"
+                else result.get("error") or "NAME_INQUIRY_UNAVAILABLE",
             )
+        account_name = result.get("account_name")
+        verdict = name_match(expected_name, account_name) if expected_name else None
         return NameInquiryResult(
             account_number=account_number,
-            account_name=result.get("account_name"),
-            matched=bool(result.get("valid", False)) if result.get("account_name") else None,
+            account_name=account_name,
+            exists=bool(result.get("valid", False)) and bool(account_name),
+            matched=None if verdict is None else verdict["verdict"] == "MATCH",
+            match=verdict,
             available=True,
         )
 
@@ -115,4 +121,11 @@ def build_pack() -> JurisdictionPack:
         fraud_intel=NIBSSFraudIntel(),
         name_inquiry=NIPNameInquiry(),
         regulatory=CBNRegulatoryReporter(),
+        # Built-in rule defaults are the Nigerian values, so none are overridden here.
+        sanctions_lists=("UN", "CUSTOM", "OFAC"),   # UN; the Nigeria Sanctions List (load as CUSTOM); OFAC for USD
+        large_transaction_threshold=5_000_000,       # MLPPA 2022 cash reporting threshold for individuals
+        data_region="NG", countries=("NG",),
+        payment_schemes=("NIP", "NQR", "USSD", "POS"),
+        regulator="Central Bank of Nigeria (CBN-F-102); NFIU (STRs via goAML)",
+        notes="CBN instant-payment controls (device binding, new-device cap, limits) are on by default.",
     )

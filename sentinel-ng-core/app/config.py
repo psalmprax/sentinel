@@ -14,7 +14,7 @@ class ConfigurationError(RuntimeError):
 
 # Single source of truth for the service version, surfaced by the API root,
 # OpenAPI document and boot logs.
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.6.0"
 
 MOCK_PROVIDER_NAMES = {"mock", "demo", "test", "fake", "stub", "simulated"}
 
@@ -76,19 +76,32 @@ def load_runtime_config(*, validate: bool = True) -> RuntimeConfig:
 
 def validate_production_config(config: RuntimeConfig | None = None) -> None:
     config = config or load_runtime_config(validate=False)
-    _required("SENTINEL_API_KEY")
+    # The static master key can be switched off in favour of managed keys and SSO
+    # (SENTINEL_MASTER_KEY_ENABLED=false); only require it while it is in use.
+    if os.getenv("SENTINEL_MASTER_KEY_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off"):
+        if len(_required("SENTINEL_API_KEY")) < 32:
+            raise ConfigurationError("SENTINEL_API_KEY must contain at least 32 characters (it grants every permission)")
+        previous = os.getenv("SENTINEL_API_KEY_PREVIOUS", "").strip()
+        if previous and not os.getenv("SENTINEL_API_KEY_PREVIOUS_UNTIL", "").strip():
+            raise ConfigurationError("SENTINEL_API_KEY_PREVIOUS needs SENTINEL_API_KEY_PREVIOUS_UNTIL (when it stops working)")
     jwt_secret = _required("JWT_SECRET")
     if len(jwt_secret) < 32:
         raise ConfigurationError("JWT_SECRET must contain at least 32 characters")
     if config.database_url.startswith("sqlite"):
         raise ConfigurationError("DATABASE_URL must use PostgreSQL in production")
-    if "sslmode=verify-full" not in config.database_url:
+    if "sslmode=verify-full" not in config.database_url and os.getenv("PGSSLMODE", "").strip() != "verify-full":
         raise ConfigurationError("DATABASE_URL must enable sslmode=verify-full in production")
     _require_url("DATABASE_URL", ("postgresql", "postgres"))
     _require_url("NATS_URL", ("tls",))
     _require_url("REDIS_URL", ("rediss",))
     if not config.cors_origins or "*" in config.cors_origins:
         raise ConfigurationError("CORS_ALLOWED_ORIGINS must explicitly list trusted origins")
+    insecure = [o for o in config.cors_origins if not o.startswith("https://")]
+    if insecure:
+        raise ConfigurationError(f"CORS_ALLOWED_ORIGINS must be https:// origins in production: {', '.join(insecure)}")
+    issuer = os.getenv("OIDC_ISSUER", "").strip()
+    if issuer and not issuer.startswith("https://"):
+        raise ConfigurationError("OIDC_ISSUER must be an https:// URL (its keys verify analyst sign-ins)")
 
     # Provider names that describe fixtures or simulations are never valid in production,
     # even when the corresponding feature flag is currently disabled.
@@ -123,7 +136,16 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
         _required("NIBSS_NIP_API_KEY")
     if os.getenv("CORE_BANKING_ENABLED", "false").lower() == "true":
         _required("CORE_BANKING_URL")
-        _required("CORE_BANKING_API_KEY")
+        # The facade must authenticate us: a bearer key, an HMAC signing secret or a client certificate.
+        if not any(os.getenv(v, "").strip() for v in (
+            "CORE_BANKING_API_KEY", "CORE_BANKING_SIGNING_SECRET",
+            "CORE_BANKING_MTLS_CERT_PATH", "CORE_BANKING_CLIENT_CERT",
+        )):
+            raise ConfigurationError(
+                "CORE_BANKING_ENABLED requires CORE_BANKING_API_KEY, CORE_BANKING_SIGNING_SECRET or a client certificate"
+            )
+    if os.getenv("SENTINEL_EXPERIMENTAL", "false").strip().lower() in ("1", "true", "yes", "on"):
+        raise ConfigurationError("SENTINEL_EXPERIMENTAL must be off in production (experimental modules are unvalidated)")
     # Voice/video deepfake heuristics over caller-asserted metadata are
     # development-only: enabling those surfaces in production demands a real
     # analysis engine, otherwise the endpoints fail closed at runtime.
@@ -144,8 +166,20 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
         raise ConfigurationError(f"Unsupported SENTINEL_LLM_PROVIDER: {llm_provider}")
 
     if os.getenv("NOTIFICATIONS_ENABLED", "false").lower() == "true":
-        _required("NOTIFICATION_PROVIDER_URL")
-        _required("NOTIFICATION_PROVIDER_API_KEY")
+        # Any real channel will do: an SMS gateway, SMTP, or the bank's own notification service.
+        from .integrations import email_gateway, http_notification_configured, sms_gateway
+
+        if sms_gateway.provider == "simulated" and email_gateway.provider == "simulated" \
+                and not http_notification_configured():
+            raise ConfigurationError("NOTIFICATIONS_ENABLED needs SMS_PROVIDER (with its keys), SMTP_HOST/SMTP_FROM, "
+                                     "or NOTIFICATION_PROVIDER_URL and NOTIFICATION_PROVIDER_API_KEY")
+
+    try:
+        from .jurisdictions import get_jurisdiction
+
+        get_jurisdiction()
+    except ValueError as exc:  # unknown SENTINEL_JURISDICTION: every market call would fail at runtime
+        raise ConfigurationError(str(exc)) from exc
 
     # Sanctions/PEP screening is a regulatory must: production refuses to
     # start without an operator-supplied watchlist source that actually loads.

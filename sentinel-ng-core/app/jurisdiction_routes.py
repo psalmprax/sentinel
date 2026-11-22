@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlmodel import Session
 
@@ -48,12 +48,16 @@ class FraudReportRequest(BaseModel):
 @router.get("/jurisdiction")
 async def jurisdiction_info():
     """Discovery: which market capabilities are active on this deployment."""
+    from .jurisdictions import available_packs
+
     pack = get_jurisdiction()
     return {
         "code": pack.code,
         "name": pack.name,
         "default_currency": pack.default_currency,
         "capabilities": pack.capabilities,
+        **{k: v for k, v in pack.describe().items() if k not in ("code", "name", "capabilities")},
+        "available_packs": available_packs(),
     }
 
 
@@ -82,8 +86,11 @@ async def fraud_lookup(request: FraudLookupRequest):
 
 
 @router.post("/intel/fraud/report")
-async def fraud_report(request: FraudReportRequest):
-    """File a suspicious-activity report with the jurisdiction's fraud database."""
+async def fraud_report(request: FraudReportRequest, http_request: Request):
+    """File a suspicious-activity report with the jurisdiction's fraud database (audited)."""
+    from .audit import AuditAction, audit_logger
+    from .security import current_actor
+
     pack = get_jurisdiction()
     if pack.fraud_intel is None:
         raise HTTPException(status_code=501, detail="NOT_SUPPORTED_IN_JURISDICTION")
@@ -93,36 +100,66 @@ async def fraud_report(request: FraudReportRequest):
         parties=request.parties,
         reason=request.reason,
     )
+    audit_logger.log(AuditAction.REGULATORY_REPORT_FILED if reported else AuditAction.REGULATORY_REPORT_FAILED,
+                     actor_id=current_actor(http_request), resource_type="transaction",
+                     resource_id=request.transaction_id, details={"jurisdiction": pack.code, "amount": request.amount})
     if not reported:
         raise HTTPException(status_code=503, detail="FRAUD_REPORT_REJECTED_OR_UNAVAILABLE")
     return {"reported": True}
 
 
 @router.get("/payments/name-inquiry/{account_number}")
-async def name_inquiry(account_number: str, bank_code: Optional[str] = None):
-    """Confirm a beneficiary account name before payment (VoP-style check)."""
+async def name_inquiry(account_number: str, bank_code: Optional[str] = None,
+                       expected_name: Optional[str] = Query(None, max_length=200)):
+    """Confirm a beneficiary before payment (Confirmation of Payee). Pass ``expected_name`` (what
+    the payer typed) to get MATCH / CLOSE_MATCH / NO_MATCH; a mismatch is a classic sign of an
+    authorised-push-payment scam or a mule account."""
     pack = get_jurisdiction()
     if pack.name_inquiry is None:
         raise HTTPException(status_code=501, detail="NOT_SUPPORTED_IN_JURISDICTION")
-    result = await pack.name_inquiry.confirm_name(account_number, bank_code)
+    result = await pack.name_inquiry.confirm_name(account_number, bank_code, expected_name=expected_name)
     if not result.available:
         raise HTTPException(status_code=503, detail=result.error or "NAME_INQUIRY_UNAVAILABLE")
     return result
 
 
 @router.get("/admin/regulatory/export")
-async def regulatory_export(session: Session = Depends(get_session),
+async def regulatory_export(request: Request, session: Session = Depends(get_session),
                             start_date: Optional[str] = None,
-                            end_date: Optional[str] = None):
-    """Export the regulator-format return for this jurisdiction (CSV)."""
+                            end_date: Optional[str] = None,
+                            report_format: Optional[str] = Query(None, alias="format", max_length=16)):
+    """Export the regulator-format return for this jurisdiction: the pack's own format (CBN-F-102 CSV,
+    FinCEN SAR or UK SAR worksheet, goAML ZIP), or ``format=goaml`` in any market. Contains customer data:
+    admin only, and every export is audited."""
+    from datetime import date
+
+    from .audit import AuditAction, audit_logger
+    from .security import current_actor
+
     pack = get_jurisdiction()
     if pack.regulatory is None:
         raise HTTPException(status_code=501, detail="NOT_SUPPORTED_IN_JURISDICTION")
-    csv_content = pack.regulatory.export_regulatory_csv(session, start_date=start_date, end_date=end_date)
-    from fastapi.responses import StreamingResponse
-    import io
-    return StreamingResponse(
-        io.StringIO(csv_content),
-        media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{pack.code}_regulatory_return.csv"'},
+    for label, value in (("start_date", start_date), ("end_date", end_date)):
+        if value:
+            try:
+                date.fromisoformat(value[:10])
+            except ValueError:
+                raise HTTPException(status_code=422, detail=f"{label} must be YYYY-MM-DD")
+    audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="regulatory_return",
+                     resource_id=pack.code, details={"start_date": start_date, "end_date": end_date})
+    from .reporting_formats import FORMATS
+
+    reporter = pack.regulatory
+    if report_format in FORMATS:
+        reporter = FORMATS[report_format]()
+    elif report_format not in (None, "", "default"):
+        raise HTTPException(status_code=422, detail="format must be 'default' (the pack's return) or one of "
+                                                    + ", ".join(sorted(FORMATS)))
+    content = reporter.export_regulatory_csv(session, start_date=start_date, end_date=end_date)
+    from fastapi.responses import Response as RawResponse
+    media = getattr(reporter, "media_type", "text/csv")
+    extension = getattr(reporter, "extension", "csv")
+    return RawResponse(
+        content=content if isinstance(content, bytes) else content.encode("utf-8"), media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{pack.code}_regulatory_return.{extension}"'},
     )

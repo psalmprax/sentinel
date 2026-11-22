@@ -5,7 +5,10 @@ metadata:
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+    # Everything goes to the gateway, which routes /v1, /ws, /ingest and the UI.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"   # WebSocket live feed
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "11m"        # case evidence uploads (10 MB cap)
 spec:
   ingressClassName: nginx
   tls:

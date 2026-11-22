@@ -1,14 +1,11 @@
 import asyncio
 import json
-import os
 import logging
 import time
 from .broker import SentinelBroker
-from .investigator import SentinelInvestigator
-from .database import engine, get_session
+from .database import engine, init_db
 from sqlmodel import Session
-from .models import InvestigationReport, Action
-from .websockets import notifier
+from .models import InvestigationReport, Action, Transaction
 from .notifications import NotificationService
 from .redis_cache import cache
 from .paysim_loader import train_on_paysim
@@ -16,19 +13,36 @@ from .paysim_loader import train_on_paysim
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("sentinel.worker")
 
+broker = SentinelBroker()
+INVESTIGATION_SCORE_THRESHOLD = 50
+
+
+def _parse_action(value) -> Action:
+    """Map Python and Go action vocabularies onto the Action enum."""
+    try:
+        return Action(value)
+    except ValueError:
+        legacy = {"BLOCK": Action.FREEZE, "PASS": Action.APPROVE, "MONITOR": Action.REVIEW}
+        return legacy.get(str(value).upper(), Action.REVIEW)
+
+
 async def process_risk_alert(msg):
-    subject = msg.subject
-    reply = msg.reply
-    data = json.loads(msg.data.decode())
-    
+    try:
+        data = json.loads(msg.data.decode())
+    except (ValueError, UnicodeDecodeError):
+        logger.error("Discarding malformed risk alert on %s", msg.subject)
+        return
+
     payload = data.get("payload", {})
     txn_id = payload.get("transaction_id")
-    score = payload.get("risk_score", 0)
-    flags = payload.get("flags", "").split(",")
+    score = float(payload.get("risk_score", 0) or 0)
+    flags = [f for f in (payload.get("flags") or "").split(",") if f and f != "NONE"]
+    if not txn_id:
+        return
     
     logger.info(f"Received risk alert for transaction {txn_id} (Score: {score})")
     
-    if score > 50:
+    if score > INVESTIGATION_SCORE_THRESHOLD:
         logger.info(f"Triggering multi-agent council investigation for {txn_id}...")
         try:
             from .council_of_investigators import council
@@ -51,36 +65,51 @@ async def process_risk_alert(msg):
         )
         
         with Session(engine) as session:
-            session.add(report)
-            session.commit()
-            logger.info(f"Background investigation completed for {txn_id}")
-            
-        # 3. Customer Notifications & Real-Time Push
-        # We need the user ID and original action to notify properly.
-        # Since we receive the full payload from Go:
-        action = payload.get("recommended_action", "MANUAL_REVIEW")
-        receiver_id = payload.get("receiver_id", "unknown_user") # Assuming Go added this
-        
-        # Real-time WebSocket Push
-        alert_payload = {
+            # Investigations reference the core transaction table; events from the Go
+            # edge may describe transactions the core has not stored.
+            if session.get(Transaction, txn_id) is None:
+                logger.info("Transaction %s not in core ledger; investigation not persisted", txn_id)
+            else:
+                from sqlmodel import select
+
+                existing = session.exec(
+                    select(InvestigationReport).where(InvestigationReport.transaction_id == txn_id)
+                ).first()
+                if existing:
+                    # Enrich the queue item the API opened; keep its workflow state and SLA.
+                    existing.narrative = narrative
+                    existing.liability_assignment = assignment
+                    session.add(existing)
+                else:
+                    session.add(report)
+                session.commit()
+                logger.info("Background investigation completed for %s", txn_id)
+
+        # Customer notification: the *sender* is the account holder at risk.
+        action_enum = _parse_action(payload.get("recommended_action", Action.REVIEW.value))
+        account_id = payload.get("sender_id") or payload.get("receiver_id") or "unknown"
+
+        # The API process owns the WebSocket connections, so relay via the bus.
+        await broker.publish_event("sentinel.customer.alert", {
             "type": "FRAUD_ALERT",
+            "account_id": account_id,
             "transaction_id": txn_id,
             "risk_score": score,
-            "action": action,
-            "ai_narrative": narrative
-        }
-        await notifier.broadcast_to_account(receiver_id, alert_payload)
-        
-        # Async Outbound SMS/Email Notification
-        action_enum = getattr(Action, action, Action.REVIEW)
-        notification_service = NotificationService()
-        await notification_service.dispatch_fraud_alert(
-            account_id=receiver_id, 
-            risk_level=None, # Inferred from action inside the service
-            action=action_enum, 
-            amount=payload.get("amount", 0.0), 
-            location=payload.get("location", "Unknown Location")
-        )
+            "action": action_enum.value,
+            "ai_narrative": narrative,
+        })
+
+        try:
+            await NotificationService().dispatch_fraud_alert(
+                account_id=account_id,
+                risk_level=None,  # Inferred from action inside the service
+                action=action_enum,
+                amount=payload.get("amount", 0.0),
+                location=payload.get("location") or "Unknown Location",
+                currency=payload.get("currency"),  # the customer sees the currency they paid in
+            )
+        except Exception as exc:
+            logger.error("Notification dispatch failed for %s: %s", txn_id, exc)
 
 async def process_ml_train(msg):
     data = json.loads(msg.data.decode())
@@ -97,7 +126,8 @@ async def process_ml_train(msg):
         # Heaviest task: actual training
         # We run it in a thread if it's blocking, but for now we call it directly
         # as the worker is dedicated to these tasks.
-        results = train_on_paysim(n_samples=n_samples)
+        # Training is CPU-bound: run it off the event loop so NATS heartbeats continue.
+        results = await asyncio.to_thread(train_on_paysim, n_samples=n_samples)
         
         # Set status to COMPLETED
         cache.set_json(f"ml_train:{request_id}", {
@@ -117,8 +147,8 @@ async def process_ml_train(msg):
         }, ttl=86400)
 
 async def main():
-    broker = SentinelBroker()
-    
+    init_db()
+
     logger.info("Sentinel Worker started, attempting to connect and subscribe...")
     
     # Retry loop for initial connection and subscriptions
@@ -129,8 +159,8 @@ async def main():
             
             if broker.is_connected():
                 # Use the broker's subscribe helper which handles raw nc internally
-                await broker.subscribe("sentinel.risk.alert", callback=process_risk_alert)
-                await broker.subscribe("sentinel.ml.train", callback=process_ml_train)
+                await broker.subscribe("sentinel.risk.alert", callback=process_risk_alert, durable="sentinel-worker-alerts")
+                await broker.subscribe("sentinel.ml.train", callback=process_ml_train, durable="sentinel-worker-train")
                 logger.info("Successfully subscribed to all subjects.")
                 break # Exit retry loop once subscribed
             else:

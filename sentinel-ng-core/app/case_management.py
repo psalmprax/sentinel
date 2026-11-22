@@ -1,7 +1,12 @@
 import os
-from typing import Optional, List
 from datetime import datetime, timezone
-from sqlmodel import SQLModel, Field
+import secrets
+from typing import List, Optional
+
+from sqlalchemy import func
+from sqlmodel import Field, Session, SQLModel, select
+
+from .database import engine
 from enum import Enum
 
 
@@ -59,21 +64,47 @@ class CaseComment(SQLModel, table=True):
 
 class CaseAttachment(SQLModel, table=True):
     __tablename__ = "case_attachment"
-    
+
     id: Optional[int] = Field(default=None, primary_key=True)
-    case_id: str
+    case_id: str = Field(index=True)
     filename: str
-    file_url: str
+    file_url: str  # storage key (relative path inside ATTACHMENT_DIR)
     uploaded_by: str
-    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    content_type: Optional[str] = None
+    size_bytes: Optional[int] = None
+    sha256: Optional[str] = None
 
 
 class CaseManagementService:
-    """Case Management for investigation workflows."""
-    
-    def __init__(self):
-        self.db_url = os.getenv("DATABASE_URL", "sqlite:///sentinel.db")
-    
+    """Case management for investigation workflows (shared DB engine)."""
+
+    RESOLVED_STATES = {CaseStatus.RESOLVED.value, CaseStatus.CLOSED.value}
+
+    @staticmethod
+    def _now() -> str:
+        return datetime.utcnow().isoformat()
+
+    @staticmethod
+    def _serialize(case: "FraudCase") -> dict:
+        return {
+            "case_id": case.case_id,
+            "title": case.title,
+            "description": case.description,
+            "status": case.status,
+            "priority": case.priority,
+            "tenant_id": case.tenant_id,
+            "assigned_to": case.assigned_to,
+            "created_by": case.created_by,
+            "related_transaction_id": case.related_transaction_id,
+            "related_account_id": case.related_account_id,
+            "resolution": case.resolution,
+            "resolved_by": case.resolved_by,
+            "resolved_at": case.resolved_at,
+            "created_at": case.created_at,
+            "updated_at": case.updated_at,
+        }
+
     def create_case(
         self,
         title: str,
@@ -82,14 +113,11 @@ class CaseManagementService:
         priority: CasePriority = CasePriority.MEDIUM,
         related_transaction_id: Optional[str] = None,
         related_account_id: Optional[str] = None,
-        created_by: Optional[str] = None
+        created_by: Optional[str] = None,
     ) -> str:
-        import secrets
-        from sqlmodel import create_engine, Session
-        engine = create_engine(self.db_url, echo=False)
-        
+        if isinstance(priority, str):
+            priority = CasePriority(priority)
         case_id = f"CASE_{secrets.token_hex(6).upper()}"
-        
         case = FraudCase(
             case_id=case_id,
             tenant_id=tenant_id,
@@ -98,68 +126,48 @@ class CaseManagementService:
             priority=priority.value,
             related_transaction_id=related_transaction_id,
             related_account_id=related_account_id,
-            created_by=created_by
+            created_by=created_by,
         )
-        
         with Session(engine) as session:
             session.add(case)
             session.commit()
-        
         return case_id
-    
+
     def get_case(self, case_id: str) -> Optional[dict]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
-        
         with Session(engine) as session:
-            case = session.exec(
-                select(FraudCase).where(FraudCase.case_id == case_id)
-            ).first()
-            
+            case = session.exec(select(FraudCase).where(FraudCase.case_id == case_id)).first()
             if not case:
                 return None
-            
             comments = session.exec(
                 select(CaseComment)
                 .where(CaseComment.case_id == case_id)
                 .order_by(CaseComment.created_at.desc())
             ).all()
-            
-            return {
-                "case_id": case.case_id,
-                "title": case.title,
-                "description": case.description,
-                "status": case.status,
-                "priority": case.priority,
-                "assigned_to": case.assigned_to,
-                "created_by": case.created_by,
-                "related_transaction_id": case.related_transaction_id,
-                "related_account_id": case.related_account_id,
-                "resolution": case.resolution,
-                "resolved_by": case.resolved_by,
-                "resolved_at": case.resolved_at,
-                "created_at": case.created_at,
-                "updated_at": case.updated_at,
-                "comments": [
-                    {"author": c.author, "content": c.content, "created_at": c.created_at}
-                    for c in comments
-                ]
-            }
-    
+            data = self._serialize(case)
+            data["comments"] = [
+                {"author": c.author, "content": c.content, "created_at": c.created_at} for c in comments
+            ]
+            attachments = session.exec(
+                select(CaseAttachment).where(CaseAttachment.case_id == case_id).order_by(CaseAttachment.id.desc())
+            ).all()
+            data["attachments"] = [
+                {"id": a.id, "filename": a.filename, "uploaded_by": a.uploaded_by, "created_at": a.created_at,
+                 "content_type": a.content_type, "size_bytes": a.size_bytes, "sha256": a.sha256}
+                for a in attachments
+            ]
+            return data
+
     def list_cases(
         self,
         tenant_id: Optional[str] = None,
         status: Optional[CaseStatus] = None,
         priority: Optional[CasePriority] = None,
         assigned_to: Optional[str] = None,
-        limit: int = 50
+        limit: int = 50,
+        offset: int = 0,
     ) -> List[dict]:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
-        
         with Session(engine) as session:
             query = select(FraudCase)
-            
             if tenant_id:
                 query = query.where(FraudCase.tenant_id == tenant_id)
             if status:
@@ -168,24 +176,9 @@ class CaseManagementService:
                 query = query.where(FraudCase.priority == priority.value)
             if assigned_to:
                 query = query.where(FraudCase.assigned_to == assigned_to)
-            
-            query = query.order_by(FraudCase.created_at.desc()).limit(limit)
-            
-            cases = session.exec(query).all()
-            
-            return [
-                {
-                    "case_id": c.case_id,
-                    "title": c.title,
-                    "status": c.status,
-                    "priority": c.priority,
-                    "assigned_to": c.assigned_to,
-                    "created_at": c.created_at,
-                    "updated_at": c.updated_at
-                }
-                for c in cases
-            ]
-    
+            query = query.order_by(FraudCase.created_at.desc()).offset(offset).limit(limit)
+            return [self._serialize(c) for c in session.exec(query).all()]
+
     def update_case(
         self,
         case_id: str,
@@ -193,91 +186,58 @@ class CaseManagementService:
         priority: Optional[CasePriority] = None,
         assigned_to: Optional[str] = None,
         resolution: Optional[str] = None,
-        resolved_by: Optional[str] = None
+        resolved_by: Optional[str] = None,
     ) -> bool:
-        from sqlmodel import create_engine, Session, select
-        from datetime import datetime, timezone
-        engine = create_engine(self.db_url, echo=False)
-        
         with Session(engine) as session:
-            case = session.exec(
-                select(FraudCase).where(FraudCase.case_id == case_id)
-            ).first()
-            
+            case = session.exec(select(FraudCase).where(FraudCase.case_id == case_id)).first()
             if not case:
                 return False
-            
             if status:
                 case.status = status.value
             if priority:
                 case.priority = priority.value
-            if assigned_to:
-                case.assigned_to = assigned_to
+            if assigned_to is not None:
+                case.assigned_to = assigned_to or None
             if resolution:
                 case.resolution = resolution
                 case.resolved_by = resolved_by
-                case.resolved_at = datetime.now(timezone.utc).isoformat()
-                case.status = CaseStatus.RESOLVED.value
-            
-            case.updated_at = datetime.now(timezone.utc).isoformat()
+                case.resolved_at = self._now()
+                if case.status not in self.RESOLVED_STATES:
+                    case.status = CaseStatus.RESOLVED.value
+            case.updated_at = self._now()
+            session.add(case)
             session.commit()
-        
         return True
-    
+
     def add_comment(self, case_id: str, author: str, content: str) -> bool:
-        from sqlmodel import create_engine, Session
-        engine = create_engine(self.db_url, echo=False)
-        
-        comment = CaseComment(
-            case_id=case_id,
-            author=author,
-            content=content
-        )
-        
         with Session(engine) as session:
-            session.add(comment)
+            case = session.exec(select(FraudCase).where(FraudCase.case_id == case_id)).first()
+            if not case:
+                return False
+            session.add(CaseComment(case_id=case_id, author=author, content=content))
+            case.updated_at = self._now()
+            session.add(case)
             session.commit()
-        
         return True
-    
+
     def get_stats(self, tenant_id: Optional[str] = None) -> dict:
-        from sqlmodel import create_engine, Session, select, func
-        engine = create_engine(self.db_url, echo=False)
-        
-        with Session(engine) as session:
-            query = select(FraudCase)
+        def count(*conditions) -> int:
+            query = select(func.count()).select_from(FraudCase)
             if tenant_id:
                 query = query.where(FraudCase.tenant_id == tenant_id)
-            
-            total = session.exec(query).count()
-            
-            open_cases = session.exec(
-                query.where(FraudCase.status == CaseStatus.OPEN.value)
-            ).count()
-            
-            in_progress = session.exec(
-                query.where(FraudCase.status == CaseStatus.IN_PROGRESS.value)
-            ).count()
-            
-            resolved = session.exec(
-                query.where(FraudCase.status == CaseStatus.RESOLVED.value)
-            ).count()
-            
-            high_priority = session.exec(
-                query.where(FraudCase.priority == CasePriority.HIGH.value)
-            ).count()
-            
-            urgent = session.exec(
-                query.where(FraudCase.priority == CasePriority.URGENT.value)
-            ).count()
-            
+            for condition in conditions:
+                query = query.where(condition)
+            return int(session.exec(query).one())
+
+        with Session(engine) as session:
             return {
-                "total": total,
-                "open": open_cases,
-                "in_progress": in_progress,
-                "resolved": resolved,
-                "high_priority": high_priority,
-                "urgent": urgent
+                "total": count(),
+                "open": count(FraudCase.status == CaseStatus.OPEN.value),
+                "in_progress": count(FraudCase.status == CaseStatus.IN_PROGRESS.value),
+                "pending": count(FraudCase.status == CaseStatus.PENDING.value),
+                "resolved": count(FraudCase.status.in_(list(self.RESOLVED_STATES))),
+                "high_priority": count(FraudCase.priority == CasePriority.HIGH.value),
+                "urgent": count(FraudCase.priority == CasePriority.URGENT.value),
             }
 
 

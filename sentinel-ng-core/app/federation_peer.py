@@ -8,7 +8,8 @@ Run any SentinelNG deployment as an answering federation peer:
 Subscribes to federation.query.{BANK_CODE} over NATS and answers
 ACCOUNT_LOOKUP queries from this deployment's own fraud intelligence
 (jurisdiction pack), returning only YES/NO-style aggregates — never raw
-customer data. Two deployments configured with each other's FederationNode
+customer data. Queries and answers are signed with FEDERATION_SHARED_KEY
+(app.federation_crypto); unauthenticated queries get no answer. Two deployments configured with each other's FederationNode
 rows + one shared NATS constitute a working two-bank federation.
 """
 from __future__ import annotations
@@ -22,14 +23,21 @@ logger = logging.getLogger("sentinel.federation_peer")
 
 
 async def _handle_lookup(broker, msg) -> None:
+    from .federation_crypto import sign, verify
+
     try:
         query = json.loads(msg.data.decode())
     except Exception:
-        await msg.respond(json.dumps({"error": "MALFORMED_QUERY"}).encode())
+        await msg.respond(json.dumps(sign({"error": "MALFORMED_QUERY"})).encode())
         return
+    if not verify(query):
+        # Only participants holding FEDERATION_SHARED_KEY may ask; say nothing to anyone else.
+        logger.warning("[PEER] Ignored an unauthenticated or stale query")
+        return
+    nonce = query.get("nonce")
 
     if query.get("query_type") != "ACCOUNT_LOOKUP":
-        await msg.respond(json.dumps({"error": "UNSUPPORTED_QUERY_TYPE"}).encode())
+        await msg.respond(json.dumps(sign({"error": "UNSUPPORTED_QUERY_TYPE"}, in_reply_to=nonce)).encode())
         return
 
     account_id = query.get("account_id", "")
@@ -38,14 +46,16 @@ async def _handle_lookup(broker, msg) -> None:
         response = {"mule_cluster_hits": 0, "known_alerts": [], "unavailable": True}
     else:
         result = await pack.fraud_intel.fraud_lookup(account_id)
-        if not result.available or not result.is_flagged:
+        if not result.available:
+            response = {"mule_cluster_hits": 0, "known_alerts": [], "unavailable": True}
+        elif not result.is_flagged:
             response = {"mule_cluster_hits": 0, "known_alerts": []}
         else:
             response = {
                 "mule_cluster_hits": 1,
                 "known_alerts": [f"{result.category or 'FLAGGED'}:{account_id}"],
             }
-    await msg.respond(json.dumps(response).encode())
+    await msg.respond(json.dumps(sign(response, in_reply_to=nonce)).encode())
     logger.info("[PEER] Answered lookup for %s", account_id)
 
 

@@ -7,6 +7,7 @@ responses.
 """
 import os
 import time
+import uuid
 import hashlib
 import hmac
 import json
@@ -219,60 +220,69 @@ class SlidingWindowRateLimiter:
         self._local_windows: Dict[str, List[float]] = {}
         self.uses_shared_store = False
 
-    def _shared_get(self, client_id: str) -> Optional[List[float]]:
+    def _redis(self):
         try:
             from .redis_cache import cache
-            if not cache.use_redis:
-                return None
-            data = cache.get_json(f"ratelimit:{client_id}")
-            self.uses_shared_store = True
-            return data if isinstance(data, list) else []
+            return cache.redis_client if cache.use_redis else None
         except Exception:
             return None
 
-    def _shared_set(self, client_id: str, timestamps: List[float]):
+    def _shared_hit(self, client_id: str, limit: int, now: float) -> Optional[bool]:
+        """Atomic sliding window in a Redis sorted set (one round trip, shared by every replica).
+        A read-modify-write of a JSON list let concurrent replicas overwrite each other's hits.
+        Returns None when Redis is not in use, so the caller falls back to this process's window."""
+        r = self._redis()
+        if r is None:
+            return None
+        key = f"ratelimit:z:{client_id}"
+        member = f"{now:.6f}:{uuid.uuid4().hex[:8]}"
         try:
-            from .redis_cache import cache
-            if cache.use_redis:
-                cache.set_json(
-                    f"ratelimit:{client_id}", timestamps,
-                    ttl=self.WINDOW_SECONDS * 2,
-                )
+            pipe = r.pipeline(transaction=True)
+            pipe.zremrangebyscore(key, 0, now - self.WINDOW_SECONDS)
+            pipe.zadd(key, {member: now})
+            pipe.zcard(key)
+            pipe.expire(key, self.WINDOW_SECONDS * 2)
+            count = pipe.execute()[2]
+            self.uses_shared_store = True
+            if count > limit:
+                r.zrem(key, member)  # a refused request doesn't use up the window
+                return False
+            return True
         except Exception:
-            pass
+            return None
+
+    def _shared_count(self, client_id: str, now: float) -> Optional[int]:
+        r = self._redis()
+        if r is None:
+            return None
+        try:
+            return int(r.zcount(f"ratelimit:z:{client_id}", now - self.WINDOW_SECONDS, "+inf"))
+        except Exception:
+            return None
 
     def is_allowed(self, client_id: str, tier: RateLimitTier = RateLimitTier.STANDARD) -> bool:
         """Check if the request is within rate limits."""
         limit = RATE_LIMITS[tier]
         now = time.time()
+        shared = self._shared_hit(client_id, limit, now)
+        if shared is not None:
+            return shared
         window_start = now - self.WINDOW_SECONDS
-
-        timestamps = self._shared_get(client_id)
-        if timestamps is None:
-            timestamps = self._local_windows.setdefault(client_id, [])
-
-        recent = [ts for ts in timestamps if ts > window_start]
+        recent = [ts for ts in self._local_windows.get(client_id, []) if ts > window_start]
         if len(recent) >= limit:
-            self._shared_set(client_id, recent)
-            return False
-
-        recent.append(now)
-        self._shared_set(client_id, recent)
-        if client_id in self._local_windows:
             self._local_windows[client_id] = recent
+            return False
+        recent.append(now)
+        self._local_windows[client_id] = recent
         return True
 
     def get_remaining(self, client_id: str, tier: RateLimitTier = RateLimitTier.STANDARD) -> int:
         """Get remaining requests in the current window."""
         limit = RATE_LIMITS[tier]
         now = time.time()
-        window_start = now - self.WINDOW_SECONDS
-
-        timestamps = self._shared_get(client_id)
-        if timestamps is None:
-            timestamps = self._local_windows.get(client_id, [])
-
-        current = len([ts for ts in timestamps if ts > window_start])
+        current = self._shared_count(client_id, now)
+        if current is None:
+            current = len([ts for ts in self._local_windows.get(client_id, []) if ts > now - self.WINDOW_SECONDS])
         return max(limit - current, 0)
 
 
@@ -354,7 +364,7 @@ class APIGateway:
         self.request_count += 1
 
         # Generate correlation ID
-        correlation_id = hashlib.md5(f"{time.time()}:{self.request_count}".encode()).hexdigest()[:12]
+        correlation_id = hashlib.md5(f"{time.time()}:{self.request_count}".encode(), usedforsecurity=False).hexdigest()[:12]
 
         # 1. Authenticate
         auth = self.authenticate_request(api_key, jwt_token)

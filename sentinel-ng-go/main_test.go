@@ -13,7 +13,8 @@ import (
 )
 
 func testApp() *fiber.App {
-	DB, _ = gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	DB, _ = gorm.Open(sqlite.Open("file::memory:"), &gorm.Config{})
+	DB.AutoMigrate(&EdgeOutbox{})
 	RDB = redis.NewClient(&redis.Options{
 		Addr:         "127.0.0.1:1",
 		DialTimeout:  50 * time.Millisecond,
@@ -36,8 +37,30 @@ func TestHealthIsPublic(t *testing.T) {
 	}
 }
 
-func TestReadyFailsClosedWhenDependenciesAreUnavailable(t *testing.T) {
+func TestReadyIsDegradedWithoutRedisAndNATS(t *testing.T) {
 	app := testApp()
+	response, err := app.Test(httptest.NewRequest("GET", "/ready", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The database is up; Redis and NATS are not. BotShield fails open and alerts
+	// wait in the outbox, so the edge keeps serving but reports itself degraded.
+	if response.StatusCode != fiber.StatusOK {
+		t.Fatalf("expected 200, got %d", response.StatusCode)
+	}
+	var body map[string]interface{}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["status"] != "degraded" {
+		t.Fatalf("expected degraded body, got %#v", body)
+	}
+}
+
+func TestReadyFailsClosedWithoutDatabase(t *testing.T) {
+	app := testApp()
+	sqlDB, _ := DB.DB()
+	_ = sqlDB.Close()
 	response, err := app.Test(httptest.NewRequest("GET", "/ready", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -46,9 +69,7 @@ func TestReadyFailsClosedWhenDependenciesAreUnavailable(t *testing.T) {
 		t.Fatalf("expected 503, got %d", response.StatusCode)
 	}
 	var body map[string]interface{}
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		t.Fatal(err)
-	}
+	_ = json.NewDecoder(response.Body).Decode(&body)
 	if body["status"] != "not_ready" {
 		t.Fatalf("expected not_ready body, got %#v", body)
 	}

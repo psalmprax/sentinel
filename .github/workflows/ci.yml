@@ -9,8 +9,8 @@ jobs:
   python-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -26,20 +26,75 @@ jobs:
           SENTINEL_API_KEY: test-only-api-key
         run: python3 -m pytest tests/ -q
 
+  python-postgres:
+    # Production runs on PostgreSQL + Redis + NATS JetStream; SQLite hides foreign keys, advisory
+    # locks and concurrency, so the suite and the migrations also run against the real services.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: sentinel
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci -d sentinel" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      ENV: test
+      SENTINEL_LLM_PROVIDER: test
+      SENTINEL_API_KEY: test-only-api-key
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/sentinel
+      TEST_REDIS_URL: redis://localhost:6379/15
+      NATS_SERVER_BIN: /usr/local/bin/nats-server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r sentinel-ng-core/requirements.txt
+      - name: Install nats-server (JetStream durability test)
+        run: |
+          curl -sSL https://github.com/nats-io/nats-server/releases/download/v2.10.22/nats-server-v2.10.22-linux-amd64.tar.gz | tar xz
+          sudo mv nats-server-v2.10.22-linux-amd64/nats-server /usr/local/bin/
+      - name: Migrations match the models
+        working-directory: sentinel-ng-core
+        run: alembic upgrade head && alembic check
+      - name: Test suite on PostgreSQL
+        working-directory: sentinel-ng-core
+        run: python3 -m pytest tests/ -q
+
   go-service:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: sentinel-ng-go
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          # A supported Go release: only the two newest get security fixes.
+          go-version: "1.26"
+          cache-dependency-path: sentinel-ng-go/go.sum
+      - name: Modules are tidy and verified
+        run: |
+          go mod tidy
+          if ! git diff --exit-code go.mod go.sum; then
+            echo "::error::go.mod/go.sum are not tidy; apply the diff above"
+            exit 1
+          fi
+          go mod verify
       - name: Vet
         run: go vet ./...
-      - name: Tests
-        run: go test ./...
+      - name: Tests (race detector)
+        run: go test -race ./...
+      - name: Known vulnerabilities in reachable code
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   frontend:
     runs-on: ubuntu-latest
@@ -47,10 +102,10 @@ jobs:
       run:
         working-directory: sentinel-ng
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: sentinel-ng/package-lock.json
       - run: npm ci
@@ -59,11 +114,12 @@ jobs:
   manifests-and-images:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Validate Kubernetes manifests (structural)
         run: python3 infra/validate_manifests.py
       - name: Trivy filesystem scan (high/critical gate)
-        uses: aquasecurity/trivy-action@0.24.0
+        # Pinned by commit (v0.36.0): action tags have been re-pointed in past supply-chain incidents.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           scan-type: fs
           severity: HIGH,CRITICAL
@@ -78,8 +134,8 @@ jobs:
         image: nats:2.10-alpine
         ports: ["14222:4222"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip

@@ -1,12 +1,12 @@
-# Stage 1: Build
+# ---- Build ------------------------------------------------------------------
 FROM node:20-alpine AS build-stage
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-# Stage 2: Production
+# ---- Serve (non-root nginx on 8080) -----------------------------------------
 FROM nginx:1.27-alpine AS production-stage
 RUN mkdir -p /tmp/client_body_temp /tmp/proxy_temp \
     && chown -R nginx:nginx /tmp /var/cache/nginx /var/log/nginx /etc/nginx
@@ -15,4 +15,5 @@ COPY nginx.conf /etc/nginx/nginx.conf
 RUN chown -R nginx:nginx /usr/share/nginx/html /etc/nginx/nginx.conf
 USER nginx
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8080/ >/dev/null || exit 1
 CMD ["nginx", "-g", "daemon off;"]

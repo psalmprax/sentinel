@@ -38,7 +38,7 @@ class GraphEdge(SQLModel, table=True):
     channel: str = ""
     timestamp: str = ""
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 class GraphStore:
     """

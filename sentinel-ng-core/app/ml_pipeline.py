@@ -354,11 +354,11 @@ class FraudModelTrainer:
         """Load model from disk."""
         try:
             if MODEL_PATH.exists():
-                with open(MODEL_PATH, "rb") as f:
-                    data = pickle.load(f)
-                    self.model = data["model"]
-                    self.model_type = data["type"]
-                    self.data_source = data.get("data_source", "unknown")
+                from .model_governance import load_verified_artifact
+                data = load_verified_artifact(MODEL_PATH, "ml_classifier")
+                self.model = data["model"]
+                self.model_type = data["type"]
+                self.data_source = data.get("data_source", "unknown")
                 # Older pickles without provenance: fall back to metadata file.
                 if self.data_source in (None, "unknown") and METADATA_PATH.exists():
                     try:

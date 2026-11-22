@@ -126,22 +126,18 @@ class USSDAdapter:
         return None
 
     def _record_session_and_count(self, msisdn: str) -> int:
-        """Append now to the sliding window and return sessions inside it."""
+        """Record this session and return the sessions for the MSISDN inside the window.
+
+        Uses the shared sliding window (an atomic Redis sorted set, in-process when Redis
+        is absent), so concurrent sessions on different workers can't undercount.
+        """
         if not msisdn:
             return 0
+        from .shared_state import SlidingWindow
 
-        key = f"{_VELOCITY_KEY_PREFIX}:{msisdn}"
-        now = time.time()
-        window_start = now - VELOCITY_WINDOW_SECONDS
-
-        timestamps = cache.get_json(key)
-        if not isinstance(timestamps, list):
-            timestamps = []
-        recent = [float(ts) for ts in timestamps if float(ts) > window_start]
-        recent.append(now)
-        cache.set_json(key, recent, ttl=max(VELOCITY_WINDOW_SECONDS * 2, 300))
-
-        return len(recent)
+        if not hasattr(self, "_velocity_window"):
+            self._velocity_window = SlidingWindow(_VELOCITY_KEY_PREFIX, VELOCITY_WINDOW_SECONDS)
+        return self._velocity_window.hit(msisdn)
 
     def _get_last_cell(self, msisdn: str) -> Optional[Dict[str, Any]]:
         if not msisdn:

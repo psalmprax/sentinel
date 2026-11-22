@@ -77,7 +77,8 @@ class TestStartupGateParsesFile:
         if file_content is not None:
             watchlist.write_text(file_content)
         monkeypatch.setenv("ENV", "production")
-        monkeypatch.setenv("SENTINEL_API_KEY", "test-api-key")
+        monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
+        monkeypatch.setenv("SENTINEL_API_KEY", "prod-test-master-key-0123456789abcdef")
         monkeypatch.setenv("JWT_SECRET", "x" * 32)
         monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db:5432/sentinel?sslmode=verify-full")
         monkeypatch.setenv("NATS_URL", "tls://nats:4222")

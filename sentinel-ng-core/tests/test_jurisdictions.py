@@ -173,7 +173,7 @@ def test_regulatory_export_streams_csv(monkeypatch):
 
 
 def test_scoring_threshold_is_configurable():
-    """Amount thresholds are market-configurable class attributes."""
+    """Amount thresholds are market-configurable rules."""
     from app.scorers import Scorer
     from app.models import Transaction
 
@@ -186,11 +186,9 @@ def test_scoring_threshold_is_configurable():
     score_low, flags_low = scorer.calculate_risk(txn)
     assert "HIGH_VALUE_TRANSACTION" not in flags_low
 
-    # A market with smaller denominations lowers the bar via env-driven config.
-    original_threshold = Scorer.HIGH_VALUE_THRESHOLD
-    Scorer.HIGH_VALUE_THRESHOLD = 500.0
-    try:
-        _, flags_high = scorer.calculate_risk(txn)
-        assert "HIGH_VALUE_TRANSACTION" in flags_high
-    finally:
-        Scorer.HIGH_VALUE_THRESHOLD = original_threshold
+    # A market with smaller denominations lowers the bar (SCORING_HIGH_VALUE_THRESHOLD seeds the
+    # analyst-tunable high_amount_threshold rule).
+    from app.rules_engine import defaults
+    _, flags_high = scorer.calculate_risk(txn, rules={**defaults(), "high_amount_threshold": 500.0,
+                                                      "medium_amount_threshold": 250.0})
+    assert "HIGH_VALUE_TRANSACTION" in flags_high

@@ -13,3 +13,17 @@ data:
   NIBSS_ENABLED: "false"
   CORE_BANKING_ENABLED: "false"
   NOTIFICATIONS_ENABLED: "false"
+  # Durable, acknowledged events; worker replicas share JetStream queue groups
+  NATS_JETSTREAM: "true"
+  # Production safety: simulated modules off; schema managed by Alembic (run `alembic upgrade head` in a Job)
+  SENTINEL_EXPERIMENTAL: "false"
+  SENTINEL_SCHEMA_MANAGEMENT: "alembic"
+  # After creating managed admin keys with `python -m app.bootstrap`, switch the master key off:
+  SENTINEL_MASTER_KEY_ENABLED: "true"
+  # DATABASE_URL and REDIS_URL (with credentials) come from the sentinel-secrets Secret.
+  # Writable locations under the read-only root filesystem (see backend.yaml)
+  MODEL_DIR: "/app/models"
+  ATTACHMENT_DIR: "/data/attachments"
+  # Required in production: PEP / sanctions / known-fraud lists, from the sentinel-kyc-watchlist ConfigMap
+  #   kubectl create configmap sentinel-kyc-watchlist --from-file=watchlist.json
+  KYC_WATCHLIST_PATH: "/etc/sentinel/kyc/watchlist.json"

@@ -18,7 +18,7 @@ from enum import Enum
 from dataclasses import dataclass
 from crewai.tools import BaseTool
 from pydantic import Field
-from .models import Transaction, RiskLevel, Action
+from .models import Transaction
 
 logger = logging.getLogger("sentinel.red_team")
 
@@ -423,7 +423,6 @@ class RedTeamAgent:
     def _craft_test_transaction(self, vector: AttackVector, technique: Dict):
         """Craft a test transaction that attempts a specific bypass."""
         
-        from .models import Transaction
         
         base_txn = Transaction(
             transaction_id=f"REDTEST_{secrets.token_hex(4)}",

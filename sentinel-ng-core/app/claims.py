@@ -6,7 +6,7 @@ import logging
 from typing import Optional, List, Tuple
 from datetime import datetime, timezone
 from sqlmodel import SQLModel, Field
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlmodel import Session, select
 from .database import get_session
 from .security import verify_api_key
@@ -27,6 +27,9 @@ class FraudClaim(SQLModel, table=True):
     resolved_at: Optional[str] = None
     resolution_notes: Optional[str] = None
     assigned_analyst: Optional[str] = None
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    # Resolution deadline (rule dispute_resolution_days); overdue disputes are reported
+    due_at: Optional[str] = None
 
 
 router = APIRouter(
@@ -61,6 +64,27 @@ def check_friendly_fraud_propensity(account_id: str, session: Session) -> Tuple[
         
     return min(score, 100), flags
 
+OPEN_CLAIM_STATES = ("SUBMITTED", "UNDER_REVIEW")
+
+
+def _due_date(session: Session) -> str:
+    from datetime import timedelta, timezone
+
+    from .rules_engine import rules_provider
+
+    days = int(rules_provider.get(session).get("dispute_resolution_days", 14))
+    return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+
+
+def _with_deadline(claim: "FraudClaim") -> dict:
+    from datetime import timezone
+
+    data = claim.model_dump()
+    now = datetime.now(timezone.utc).isoformat()
+    data["overdue"] = bool(claim.due_at and claim.status in OPEN_CLAIM_STATES and claim.due_at < now)
+    return data
+
+
 @router.post("/")
 async def submit_claim(
     transaction_id: str,
@@ -83,6 +107,7 @@ async def submit_claim(
         description=description,
         amount_disputed=amount_disputed,
         status="UNDER_REVIEW" if propensity_score > 50 else "SUBMITTED",
+        due_at=_due_date(session),
         resolution_notes=f"Propensity Score: {propensity_score}%. Flags: {','.join(propensity_flags)}" if propensity_flags else None
     )
     session.add(claim)
@@ -107,15 +132,16 @@ async def submit_claim(
 
 
 @router.get("/")
-async def list_claims(status: Optional[str] = None, session: Session = Depends(get_session)):
-    """Lists all fraud claims, optionally filtered by status."""
+async def list_claims(status: Optional[str] = None, limit: int = 100, session: Session = Depends(get_session)):
+    """Lists fraud claims newest first, optionally filtered by status."""
+    statement = select(FraudClaim)
     if status:
-        statement = select(FraudClaim).where(FraudClaim.status == status.upper())
-    else:
-        statement = select(FraudClaim).order_by(FraudClaim.id.desc()).limit(50)
+        statement = statement.where(FraudClaim.status == status.upper())
+    statement = statement.order_by(FraudClaim.id.desc()).limit(max(1, min(limit, 500)))
 
     claims = session.exec(statement).all()
-    return {"claims": claims}
+    rows = [_with_deadline(c) for c in claims]
+    return {"claims": rows, "overdue": sum(1 for r in rows if r["overdue"])}
 
 
 @router.get("/{claim_id}")
@@ -132,7 +158,8 @@ async def resolve_claim(
     claim_id: int,
     new_status: str,
     resolution_notes: str,
-    assigned_analyst: str = "AUTO",
+    request: Request,
+    assigned_analyst: Optional[str] = None,
     session: Session = Depends(get_session)
 ):
     """
@@ -146,6 +173,9 @@ async def resolve_claim(
     if new_status.upper() not in valid_statuses:
         raise HTTPException(status_code=400, detail=f"Invalid status. Must be one of: {valid_statuses}")
 
+    from .security import current_actor
+
+    assigned_analyst = current_actor(request, assigned_analyst) or "analyst"
     claim.status = new_status.upper()
     claim.resolution_notes = resolution_notes
     claim.assigned_analyst = assigned_analyst

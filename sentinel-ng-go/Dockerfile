@@ -1,20 +1,28 @@
-FROM golang:1.24-alpine AS builder
+# ---- Build & test -----------------------------------------------------------
+FROM golang:1.26-alpine AS builder
+
+# CGO is required by the SQLite driver (local/standalone mode)
+RUN apk add --no-cache build-base
 
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o sentinel-go .
+RUN go vet ./... \
+ && go test -count=1 ./... \
+ && CGO_ENABLED=1 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sentinel-go .
 
+# ---- Runtime ----------------------------------------------------------------
 FROM alpine:3.21
-RUN addgroup -S app && adduser -S -G app app
-WORKDIR /app
-COPY --from=builder /app/sentinel-go .
-RUN chown -R app:app /app
-USER app
-# .env is optional - environment variables can be passed at runtime
-# If no .env exists, defaults from main.go will be used
+RUN apk add --no-cache ca-certificates tzdata \
+ && adduser -D -u 10001 sentinel
+WORKDIR /home/sentinel
+COPY --from=builder /out/sentinel-go /usr/local/bin/sentinel-go
+USER sentinel
 
 EXPOSE 8081
-CMD ["./sentinel-go"]
+HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:${PORT:-8081}/health >/dev/null || exit 1
+
+CMD ["sentinel-go"]

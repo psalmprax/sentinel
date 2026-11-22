@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,7 +19,8 @@ import (
 func newTestApp(t *testing.T) *fiber.App {
 	t.Helper()
 	DB, _ = gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
-	DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{})
+	DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{})
+	DB.Exec("DELETE FROM edge_outbox")
 	RDB = redis.NewClient(&redis.Options{
 		Addr:         "127.0.0.1:1",
 		DialTimeout:  50 * time.Millisecond,
@@ -107,24 +109,25 @@ func TestFrozenAccountBlockedAtEdge(t *testing.T) {
 	body := `{"transaction_id":"GO_TXN_FROZEN","sender_id":"FROZEN_GUY","receiver_id":"R","amount":10,"channel":"WEB"}`
 	resp, _ := authedReq(app, fiber.MethodPost, "/v1/score", body)
 
-	// A critical/BLOCK decision must be durably published; without NATS the
-	// edge refuses (fail-closed) rather than returning success.
-	if resp.StatusCode != fiber.StatusServiceUnavailable {
-		t.Fatalf("expected 503 fail-closed on unpublished CRITICAL event, got %d", resp.StatusCode)
+	// The freeze decision is returned even without NATS; its alert waits in the outbox.
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("expected 200 with a freeze decision, got %d", resp.StatusCode)
+	}
+	if OutboxBacklog(DB) != 1 {
+		t.Fatalf("expected the CRITICAL alert to be queued in the outbox, backlog=%d", OutboxBacklog(DB))
 	}
 
 	var assessment RiskAssessment
 	if err := DB.First(&assessment, "transaction_id = ?", "GO_TXN_FROZEN").Error; err != nil {
 		t.Fatalf("assessment not persisted: %v", err)
 	}
-	if assessment.RiskScore != 100 || assessment.RiskLevel != "CRITICAL" || assessment.RecommendedAction != "BLOCK" {
+	if assessment.RiskScore != 100 || assessment.RiskLevel != "CRITICAL" || assessment.RecommendedAction != ActionFreeze { // same vocabulary as the core (models.Action)
 		t.Fatalf("frozen account not blocked: %+v", assessment)
 	}
 }
 
-func TestHighRiskPublishFailsClosedWithoutNATS(t *testing.T) {
+func TestHighRiskAlertIsQueuedWithoutNATS(t *testing.T) {
 	app := newTestApp(t)
-	// Large round-amount cross-country style txn to force high score + publish path.
 	body := `{
 		"transaction_id":"GO_TXN_HIGH",
 		"sender_id":"HIGH_RISK_SENDER",
@@ -135,9 +138,26 @@ func TestHighRiskPublishFailsClosedWithoutNATS(t *testing.T) {
 		"description":"urgent funds transfer immediately"
 	}`
 	resp, _ := authedReq(app, fiber.MethodPost, "/v1/score", body)
-	// nc is nil in tests: durable publish must refuse rather than fake success.
-	if resp.StatusCode != fiber.StatusServiceUnavailable {
-		t.Fatalf("expected 503 fail-closed on publish without NATS, got %d", resp.StatusCode)
+	// nc is nil in tests: the decision is returned and the alert is kept for later delivery.
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	if OutboxBacklog(DB) != 1 {
+		t.Fatalf("expected 1 queued alert, backlog=%d", OutboxBacklog(DB))
+	}
+	if FlushOutbox(context.Background(), DB, 10) != 0 {
+		t.Fatal("nothing can be published while NATS is down")
+	}
+}
+
+func TestReplayWithDifferentDetailsConflicts(t *testing.T) {
+	app := newTestApp(t)
+	if r, _ := authedReq(app, fiber.MethodPost, "/v1/score", scoreBody("GO_TXN_REUSE", 1000)); r.StatusCode != fiber.StatusOK {
+		t.Fatalf("first call: %d", r.StatusCode)
+	}
+	r, _ := authedReq(app, fiber.MethodPost, "/v1/score", scoreBody("GO_TXN_REUSE", 9999))
+	if r.StatusCode != fiber.StatusConflict {
+		t.Fatalf("expected 409 for a reused ID with a different amount, got %d", r.StatusCode)
 	}
 }
 

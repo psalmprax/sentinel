@@ -10,6 +10,7 @@ Provides:
 - Transaction signing verification
 """
 import hashlib
+import secrets
 import hmac
 import os
 import time
@@ -146,9 +147,7 @@ class MobileSDKService:
     def create_session(self, account_id: str, device_id: str,
                         biometric_verified: bool = False) -> dict:
         """Create a new mobile session after authentication."""
-        session_id = hashlib.md5(
-            f"{account_id}:{device_id}:{time.time()}".encode()
-        ).hexdigest()
+        session_id = secrets.token_hex(16)  # unguessable (a hash of account, device and time is not)
 
         session = MobileSession(session_id, account_id, device_id)
         session.biometric_verified = biometric_verified

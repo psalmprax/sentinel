@@ -1,3 +1,4 @@
+# Read-only root filesystem: nginx writes only to the emptyDir volumes below.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,34 +20,46 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: gateway
-          image: sentinel-registry.local/gateway:2.0.1
-          imagePullPolicy: IfNotPresent
-          env:
-            - name: SENTINEL_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: sentinel-secrets
-                  key: sentinel-api-key
-          ports:
-            - containerPort: 8080
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-          readinessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 10
-            periodSeconds: 10
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8080
-            initialDelaySeconds: 20
-            periodSeconds: 20
+      - name: gateway
+        image: sentinel-registry.local/gateway:2.0.1
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: BACKEND_UPSTREAM
+          value: backend-service:8000
+        - name: EDGE_UPSTREAM
+          value: sentinel-go:8081
+        - name: FRONTEND_UPSTREAM
+          value: frontend-service:80
+        ports:
+        - containerPort: 8080
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 20
+          periodSeconds: 20
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: nginx-cache
+          mountPath: /var/cache/nginx
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: nginx-cache
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
@@ -58,6 +71,6 @@ spec:
   selector:
     app: sentinel-gateway
   ports:
-    - port: 80
-      targetPort: 8080
+  - port: 80
+    targetPort: 8080
   type: ClusterIP

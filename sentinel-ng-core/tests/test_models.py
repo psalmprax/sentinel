@@ -28,6 +28,10 @@ def test_transaction_persistence():
 
 def test_risk_assessment_relation():
     with Session(engine) as session:
+        from app.models import Transaction
+        session.add(Transaction(transaction_id="TXN_DB_1", sender_id="S", receiver_id="R", amount=1.0,
+                                channel="WEB", timestamp="2026-01-01T00:00:00Z"))
+        session.commit()
         assessment = RiskAssessment(
             transaction_id="TXN_DB_1",
             risk_score=15.0,

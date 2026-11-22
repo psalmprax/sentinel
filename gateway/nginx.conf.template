@@ -1,68 +1,100 @@
+# SentinelNG API gateway: one origin for the UI, the core API, WebSockets and the Go edge.
+#
+# Security model: authentication is enforced by the services themselves (X-Sentinel-Key, SSO
+# bearer tokens, scopes and tenancy). The gateway NEVER injects credentials: an earlier version
+# added the deployment master key to every /v1, /ws, /ingest and /metrics request, which gave any
+# anonymous caller full admin rights.
+#
+# Runs as the unprivileged nginx user on 8080 (see gateway/Dockerfile).
 worker_processes auto;
 pid /tmp/nginx.pid;
+error_log /dev/stderr warn;
 
-events { worker_connections 1024; }
+events { worker_connections 2048; }
 
 http {
     include /etc/nginx/mime.types;
     default_type application/octet-stream;
     sendfile on;
     keepalive_timeout 65;
+    server_tokens off;
+    client_max_body_size 11m;   # case evidence uploads are capped at 10 MB by the API
+    access_log /dev/stdout;
     client_body_temp_path /tmp/client_body_temp;
     proxy_temp_path /tmp/proxy_temp;
+    fastcgi_temp_path /tmp/fastcgi_temp;
+    uwsgi_temp_path /tmp/uwsgi_temp;
+    scgi_temp_path /tmp/scgi_temp;
 
-    upstream backend_api { server backend:8000; }
-    upstream go_ingestion { server sentinel-go:8081; }
-    upstream frontend_server { server frontend:8080; }
+    gzip on;
+    gzip_types application/json text/css application/javascript image/svg+xml;
+
+    # Only send "Connection: upgrade" when the client asked for a WebSocket
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      close;
+    }
+
+    # Coarse per-IP protection in front of the services' own per-credential limits
+    limit_req_zone $binary_remote_addr zone=api:10m rate=50r/s;
+
+    # Hosts differ between Compose and Kubernetes; the entrypoint fills these in (see entrypoint.sh).
+    upstream backend_api   { server ${BACKEND_UPSTREAM};  keepalive 32; }
+    upstream go_ingestion  { server ${EDGE_UPSTREAM};     keepalive 32; }
+    upstream frontend_site { server ${FRONTEND_UPSTREAM}; }
 
     server {
         listen 8080;
         server_name _;
 
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID      $request_id;
+
         location = /healthz {
-            return 200 "ok\n";
             add_header Content-Type text/plain;
+            return 200 "ok\n";
         }
 
-        location / {
-            proxy_pass http://frontend_server;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
-        }
-
+        # Core API (FastAPI)
         location /v1/ {
-            proxy_pass http://backend_api;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
-            proxy_set_header X-Sentinel-Key "${SENTINEL_API_KEY}";
+            limit_req zone=api burst=100 nodelay;
             proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_pass http://backend_api;
         }
 
+        # Real-time alerts
         location /ws/ {
-            proxy_pass http://backend_api;
-            proxy_set_header Host $host;
-            proxy_set_header X-Sentinel-Key "${SENTINEL_API_KEY}";
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
-            proxy_set_header Connection "upgrade";
+            proxy_set_header Connection $connection_upgrade;
+            proxy_read_timeout 1h;
+            proxy_pass http://backend_api;
         }
 
+        # API documentation
+        location ~ ^/(docs|redoc|openapi\.json)$ {
+            proxy_pass http://backend_api;
+        }
+
+        # Go edge: /ingest/score -> /v1/score
         location /ingest/ {
-            rewrite ^/ingest/(.*) /v1/$1 break;
+            limit_req zone=api burst=200 nodelay;
+            rewrite ^/ingest/(.*)$ /v1/$1 break;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
             proxy_pass http://go_ingestion;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Sentinel-Key "${SENTINEL_API_KEY}";
         }
 
-        location = /metrics {
-            proxy_pass http://backend_api/metrics;
-            proxy_set_header X-Sentinel-Key "${SENTINEL_API_KEY}";
+        # Prometheus scrapes services directly on the internal network
+        location /metrics { return 404; }
+
+        # Public site and analyst console
+        location / {
+            proxy_pass http://frontend_site;
         }
     }
 }

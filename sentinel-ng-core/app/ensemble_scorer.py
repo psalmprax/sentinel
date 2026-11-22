@@ -300,7 +300,7 @@ class EnsembleScorer:
 
         # Governance: register the artifact (DRAFT in production, auto-approved in dev).
         try:
-            from .model_registry import model_registry
+            from .model_governance import model_governance as model_registry
             model_registry.register(
                 name="ensemble",
                 artifact_path=ENSEMBLE_PATH,
@@ -447,8 +447,8 @@ class EnsembleScorer:
         """Load ensemble from disk."""
         try:
             if ENSEMBLE_PATH.exists():
-                with open(ENSEMBLE_PATH, "rb") as f:
-                    data = pickle.load(f)
+                from .model_governance import load_verified_artifact
+                data = load_verified_artifact(ENSEMBLE_PATH, "ensemble")
                 self.forest = data["forest"]
                 self.neural = data["neural"]
                 self.logistic = data["logistic"]

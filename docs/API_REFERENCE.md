@@ -20,6 +20,48 @@ For multi-bank mode, also include:
 X-Bank-Code: zenith
 ```
 
+### OAuth2 (bank integrations)
+
+```http
+POST /v1/oauth/clients            # admin; grant only scopes you hold
+POST /v1/oauth/token              # client_credentials, authorization_code, refresh_token
+POST /v1/oauth/revoke             # RFC 7009; always 200
+DELETE /v1/oauth/clients/{id}     # deactivates the client and its tokens at once
+```
+
+Send `Authorization: Bearer <access_token>`. Refresh tokens rotate on use and expire after `OAUTH_REFRESH_TOKEN_DAYS`. A wrong client secret is `401 invalid_client`.
+
+### Global (2.7)
+
+```http
+PUT  /v1/admin/fx/rates                     # admin: {"base": "USD", "rates": {"EUR": 0.92, "NGN": 1500}, "as_of": "..."}
+GET  /v1/admin/fx/rates
+GET  /v1/fx/convert?amount=100&currency=GBP&to=EUR
+POST /v1/admin/sanctions/lists/{UN|OFAC|EU|UK|CUSTOM}   # admin, multipart: file (+ alt_file for OFAC alt.csv)
+GET  /v1/admin/sanctions/lists              # loaded lists vs the market's required lists
+POST /v1/sanctions/screen                   # {"name": "...", "country": "DE"}
+POST /v1/sanctions/clearances               # {"name", "source", "ref", "reason"}: a cleared false positive
+GET  /v1/typologies                         # the scam / fraud typology catalogue
+GET  /v1/typologies/coverage                # per typology: live signals and missing data
+GET  /v1/admin/regulatory/export?format=goaml      # or fincen (BSA XML batch), fincen_worksheet, uk_sar
+```
+
+`POST /v1/score` accepts `sender_name`, `receiver_name`, `sender_country`, `receiver_country`,
+`payee_name_verdict` (`MATCH` | `CLOSE_MATCH` | `NO_MATCH` | `UNAVAILABLE`), `sender_balance`,
+`initiation` (`push` | `request_to_pay` | `qr` | `standing_order` | `card` | `direct_debit`) and
+`sender_phone` (E.164), plus `payee_check_code` (the VoP or CoP scheme code), `payee_account_type`
+(`personal` | `business`) and `payee_risk_score` (0-100, from a receiving-account risk service). The
+response adds `typologies`: the likely scam or fraud types, most
+likely first, each with its confidence and the signals that matched.
+
+### Confirmation of payee
+
+```http
+GET /v1/payments/name-inquiry/{account_number}?bank_code=058&expected_name=Adaeze%20Okafor
+```
+
+Returns the account name and, with `expected_name`, `match.verdict`: `MATCH`, `CLOSE_MATCH` (likely a typo) or `NO_MATCH` (a common sign of a push-payment scam or mule). `503` when the provider can't answer.
+
 ---
 
 ## Base URLs
@@ -112,21 +154,49 @@ X-Sentinel-Key: sk_your_key
 **Response:**
 ```json
 {
+  "id": 4182,
   "transaction_id": "TXN_123456",
-  "risk_score": 25.0,
+  "risk_score": 55.0,
   "risk_level": "MEDIUM",
-  "recommended_action": "MONITOR",
-  "flags": ["HIGH_AMOUNT"],
-  "analysis": "Elevated risk detected (25%). Triggered rules: HIGH_AMOUNT"
+  "recommended_action": "MANUAL_REVIEW",
+  "flags": "SUBSTANTIAL_AMOUNT,NEW_DEVICE",
+  "analysis": "Elevated risk detected (55%) ...",
+  "reason_codes": [
+    {"code": "NEW_DEVICE", "points": 35.0, "description": "First payment from this device", "related": []},
+    {"code": "SUBSTANTIAL_AMOUNT", "points": 20.0, "description": "Amount above the substantial threshold", "related": []}
+  ],
+  "investigation_id": 917,
+  "customer_warning": null,
+  "policy_blocks": [],
+  "hold": {
+    "hold_id": "hold_3f9c1a0b5e7d2c4a8b61",
+    "state": "PENDING_HELD",
+    "expires_at": "2026-11-21T10:45:00+00:00",
+    "expiry_action": "auto_release"
+  }
 }
 ```
+
+`recommended_action` is one of `APPROVE`, `MANUAL_REVIEW`, `MFA_REQUIRED`, `ACCOUNT_FREEZE`.
+
+**Retries are safe.** Sending the same transaction again (same ID, parties and amount), for example after a timeout, returns the original decision with the header `Idempotent-Replayed: true`. Reusing an ID for a different payment returns `409`.
+
+**Holds.** When the decision is `MANUAL_REVIEW`, `hold` is present: keep the funds until the hold is decided. The outcome is published on NATS subject `sentinel.hold.decided` (`state` is `RELEASED`, `DECLINED`, `AUTO_RELEASED_TIMEOUT` or `AUTO_DECLINED_TIMEOUT`); you can also poll `GET /v1/holds/{hold_id}`. Expiry follows `HOLD_EXPIRY_ACTION` after `HOLD_TTL_SECONDS` (default 15 minutes). Set `PAYMENT_HOLDS_ENABLED=false` to turn holds off.
+
+#### Decide a held payment
+```http
+POST /v1/holds/{hold_id}/decision
+{"action": "RELEASE" | "DECLINE", "analyst": "a.okafor", "notes": "Customer confirmed by call-back"}
+```
+Requires `write`. SSO users are always recorded as themselves; `analyst` names the person for key-authenticated case systems. Only one decision can win (`409` for the rest). Audited.
 
 #### Score Transaction (Tenant-Aware)
 ```http
 POST /v1/tenant/score
+X-Bank-Code: GTB
 ```
 
-Same as above, but with automatic tenant isolation.
+The same decision pipeline, response, holds and retries as `POST /v1/score`, isolated to the bank (its bank code is the tenant). The bank's own copy is also written to its per-bank tables, and high-risk results are shared with the federation when the bank participates.
 
 ---
 
@@ -155,6 +225,8 @@ POST /v1/tenant/alerts/share
 ```http
 GET /v1/tenant/query/{account_id}
 ```
+
+Federation messages are signed with `FEDERATION_SHARED_KEY` (HMAC-SHA256, with a timestamp and nonce). Each reply is bound to its query, unsigned or forged replies are dropped, and production returns `FEDERATION_NOT_CONFIGURED` without a key.
 
 ---
 

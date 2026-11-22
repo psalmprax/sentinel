@@ -1,139 +1,132 @@
-"""
-Lightweight idempotent schema migrations.
+"""Idempotent, additive schema migrations.
 
-Design notes:
-- Reuses the single shared engine from app.database (no duplicate pools).
-- Applied migrations are tracked in a schema_migration table so each runs
-  exactly once, instead of relying on best-effort ALTERs every boot.
-- Failures are logged loudly and re-raised for PostgreSQL (production must
-  never boot on an un-migrated schema); SQLite duplicate-column retries are
-  recognized explicitly rather than swallowed blindly.
-- After migrations, a drift audit compares SQLModel metadata against the live
-  database and warns when model columns are missing from the actual table,
-  so schema drift cannot hide forever.
+``SQLModel.metadata.create_all`` creates missing tables but never alters
+existing ones, so columns added after a deployment are applied here. Each
+migration only adds nullable columns, so re-running is always safe.
 """
 import logging
 
-from sqlalchemy import inspect, text
-from sqlmodel import SQLModel
+from sqlalchemy import inspect
+from sqlmodel import SQLModel, text
 
 from .database import engine
-from .config import APP_VERSION
 
 logger = logging.getLogger("sentinel.migrations")
 
-# Ordered, append-only list of migrations. Never edit or remove entries:
-# add new migrations to the end with a fresh unique name.
-MIGRATIONS = [
-    {
-        "name": "0001_add_branch_columns_to_transaction",
-        "statements": [
-            ("postgresql", 'ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS branch_id VARCHAR(20)'),
-            ("postgresql", 'ALTER TABLE "transaction" ADD COLUMN IF NOT EXISTS branch_city VARCHAR(100)'),
-            ("sqlite", 'ALTER TABLE "transaction" ADD COLUMN branch_id VARCHAR(20)'),
-            ("sqlite", 'ALTER TABLE "transaction" ADD COLUMN branch_city VARCHAR(100)'),
-        ],
-    },
+# (table, column, SQL type)
+ADDITIVE_COLUMNS = [
+    ("transaction", "branch_id", "VARCHAR(20)"),
+    ("transaction", "branch_city", "VARCHAR(100)"),
+    ("riskassessment", "created_at", "VARCHAR(40)"),
+    ("riskassessment", "reasons", "TEXT"),
+    ("riskassessment", "ml_score", "FLOAT"),
+    ("riskassessment", "shadow_score", "FLOAT"),
+    ("riskassessment", "shadow_level", "VARCHAR(16)"),
+    ("investigationreport", "assigned_to", "VARCHAR(128)"),
+    ("investigationreport", "created_at", "VARCHAR(40)"),
+    ("investigationreport", "sla_due_at", "VARCHAR(40)"),
+    ("investigationreport", "resolved_at", "VARCHAR(40)"),
+    ("investigationreport", "resolved_by", "VARCHAR(128)"),
+    ("investigationreport", "resolution_notes", "TEXT"),
+    ("audit_log", "prev_hash", "VARCHAR(64)"),
+    ("case_attachment", "content_type", "VARCHAR(100)"),
+    ("case_attachment", "size_bytes", "INTEGER"),
+    ("case_attachment", "sha256", "VARCHAR(64)"),
+    ("audit_log", "entry_hash", "VARCHAR(64)"),
+    ("transaction", "session_id", "VARCHAR(128)"),
+    ("transaction", "direction", "VARCHAR(8) DEFAULT 'outflow'"),
+    ("riskassessment", "customer_warning", "VARCHAR(40)"),
+    ("riskassessment", "warning_response", "VARCHAR(16)"),
+    ("transaction", "tenant_id", "VARCHAR(64)"),
+    ("riskassessment", "tenant_id", "VARCHAR(64)"),
+    ("investigationreport", "tenant_id", "VARCHAR(64)"),
+    ("accountprofile", "tenant_id", "VARCHAR(64)"),
+    ("listentry", "tenant_id", "VARCHAR(64)"),
+    ("fraudclaim", "tenant_id", "VARCHAR(64)"),
+    ("devicebinding", "tenant_id", "VARCHAR(64)"),
+    ("paymentpreference", "tenant_id", "VARCHAR(64)"),
+    ("sessionsignal", "tenant_id", "VARCHAR(64)"),
+    ("investigationreport", "paused_at", "VARCHAR(40)"),
+    ("investigationreport", "paused_reason", "VARCHAR(200)"),
+    ("investigationreport", "escalated_at", "VARCHAR(40)"),
+    ("fraudclaim", "due_at", "VARCHAR(40)"),
+    ("paymentpreference", "language", "VARCHAR(16)"),
+    # Channel signals (crypto/VASP, POS merchant data, onboarding video liveness)
+    ("transaction", "crypto_asset", "VARCHAR(16)"),
+    ("transaction", "vasp_name", "VARCHAR(128)"),
+    ("transaction", "vasp_jurisdiction", "VARCHAR(8)"),
+    ("transaction", "mcc", "VARCHAR(8)"),
+    ("transaction", "terminal_tenure_days", "INTEGER"),
+    ("transaction", "video_facial_jitter", "FLOAT"),
+    ("transaction", "video_texture_entropy", "FLOAT"),
+    ("transaction", "video_blink_rate_bpm", "FLOAT"),
+    ("transaction", "video_audio_sync_diff_ms", "FLOAT"),
+    ("voiceenrollment", "tenant_id", "VARCHAR(64)"),
+    ("oauth_access_token", "refresh_expires_at", "VARCHAR(40)"),
+    # 2.7: reporting-currency amounts, party names for sanctions screening, scam signals
+    ("transaction", "base_amount", "FLOAT"),
+    ("transaction", "base_currency", "VARCHAR(5)"),
+    ("transaction", "fx_rate", "FLOAT"),
+    ("transaction", "sender_name", "VARCHAR(200)"),
+    ("transaction", "receiver_name", "VARCHAR(200)"),
+    ("transaction", "sender_country", "VARCHAR(2)"),
+    ("transaction", "receiver_country", "VARCHAR(2)"),
+    ("transaction", "payee_name_verdict", "VARCHAR(16)"),
+    ("transaction", "sender_balance", "FLOAT"),
+    ("transaction", "initiation", "VARCHAR(20)"),
+    ("transaction", "sender_phone", "VARCHAR(20)"),
+    ("transaction", "payee_check_code", "VARCHAR(8)"),
+    ("transaction", "payee_account_type", "VARCHAR(10)"),
+    ("transaction", "payee_risk_score", "FLOAT"),
+    # Tenant scoping for the platform tables merged from stage
+    ("entity_link", "tenant_id", "VARCHAR(64)"),
+    ("behavior_profile", "tenant_id", "VARCHAR(64)"),
+    ("graph_edge", "tenant_id", "VARCHAR(64)"),
+    ("bulk_job", "tenant_id", "VARCHAR(64)"),
+    ("geotransaction", "tenant_id", "VARCHAR(64)"),
+    ("deviceterritoryprofile", "tenant_id", "VARCHAR(64)"),
+    ("payment_hold", "tenant_id", "VARCHAR(64)"),
+]
+
+# (index name, table, column) - created if missing; speeds up velocity and search.
+INDEXES = [
+    ("ix_transaction_sender_id", "transaction", "sender_id"),
+    ("ix_transaction_receiver_id", "transaction", "receiver_id"),
+    ("ix_riskassessment_transaction_id", "riskassessment", "transaction_id"),
+    ("ix_riskassessment_created_at", "riskassessment", "created_at"),
+    ("ix_listentry_value", "listentry", "value"),
+    ("ix_transaction_tenant_id", "transaction", "tenant_id"),
+    ("ix_riskassessment_tenant_id", "riskassessment", "tenant_id"),
 ]
 
 
-def _ensure_tracking_table(conn) -> None:
-    conn.execute(text(
-        "CREATE TABLE IF NOT EXISTS schema_migration ("
-        " name VARCHAR(255) PRIMARY KEY,"
-        " applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
-        " app_version VARCHAR(32))"
-    ))
-    conn.commit()
-
-
-def _applied_migrations(conn) -> set:
-    rows = conn.execute(text("SELECT name FROM schema_migration")).fetchall()
-    return {row[0] for row in rows}
-
-
-def _statement_for_dialect(migration: dict, dialect: str) -> list[str]:
-    dialect_prefix = "sqlite" if dialect == "sqlite" else "postgresql"
-    return [sql for target, sql in migration["statements"] if target == dialect_prefix]
-
-
-def _is_duplicate_column_error(exc: Exception) -> bool:
-    message = str(exc).lower()
-    return (
-        "duplicate column" in message
-        or "already exists" in message
-        or "duplicate column name" in message
-    )
-
-
-def _table_exists(conn, table_name: str) -> bool:
-    return inspect(conn).has_table(table_name)
-
-
-def _migration_target_tables(migration: dict) -> set[str]:
-    """Extract quoted-or-plain table names from ALTER TABLE statements."""
-    import re
-    tables = set()
-    for _target, sql in migration["statements"]:
-        match = re.search(r'ALTER TABLE\s+"?(\w+)"?', sql, re.IGNORECASE)
-        if match:
-            tables.add(match.group(1))
-    return tables
-
-
 def run_migrations() -> None:
-    """Bring the database schema up to date, exactly once per migration."""
-    if engine is None:
-        return
+    """Add any missing columns listed in ``ADDITIVE_COLUMNS``."""
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
 
-    try:
-        with engine.connect() as conn:
-            _ensure_tracking_table(conn)
-            already = _applied_migrations(conn)
-            dialect = conn.dialect.name
+    with engine.begin() as conn:
+        for table, column, sql_type in ADDITIVE_COLUMNS:
+            if table not in existing_tables:
+                continue
+            columns = {c["name"] for c in inspector.get_columns(table)}
+            if column in columns:
+                continue
+            try:
+                # "transaction" is a reserved word in several dialects, so quote it.
+                conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN {column} {sql_type}'))
+                logger.info("Migration: added %s.%s", table, column)
+            except Exception as exc:  # pragma: no cover - dialect specific
+                logger.warning("Migration for %s.%s skipped: %s", table, column, exc)
 
-            for migration in MIGRATIONS:
-                if migration["name"] in already:
-                    continue
-
-                # A missing target table is not an error: init_db/create_all
-                # builds it complete with all current columns.
-                targets = _migration_target_tables(migration)
-                if targets and not all(_table_exists(conn, t) for t in targets):
-                    logger.warning(
-                        "Migration '%s' skipped: target table(s) %s do not exist yet "
-                        "(they will be created complete by schema creation)",
-                        migration["name"], ", ".join(sorted(targets)),
-                    )
-                    continue
-
-                statements = _statement_for_dialect(migration, dialect)
-                failed = False
-                for statement in statements:
-                    try:
-                        conn.execute(text(statement))
-                        conn.commit()
-                        logger.info("Migration '%s': applied [%s]", migration["name"], statement[:60])
-                    except Exception as exc:
-                        # SQLite has no ADD COLUMN IF NOT EXISTS: a duplicate
-                        # column here simply means this piece already ran.
-                        if dialect == "sqlite" and _is_duplicate_column_error(exc):
-                            logger.debug("Migration '%s' column already present", migration["name"])
-                            continue
-                        failed = True
-                        logger.error("Migration '%s' FAILED: %s", migration["name"], exc)
-                        raise
-
-                if not failed:
-                    conn.execute(
-                        text("INSERT INTO schema_migration (name, app_version) VALUES (:name, :version)"),
-                        {"name": migration["name"], "version": APP_VERSION},
-                    )
-                    conn.commit()
-                    logger.info("Migration '%s' recorded", migration["name"])
-    except Exception:
-        logger.critical("Database migrations did not complete; refusing to continue on a stale schema")
-        raise
+    with engine.begin() as conn:
+        for name, table, column in INDEXES:
+            if table not in existing_tables:
+                continue
+            try:
+                conn.execute(text(f'CREATE INDEX IF NOT EXISTS {name} ON "{table}" ({column})'))
+            except Exception as exc:  # pragma: no cover - dialect specific
+                logger.warning("Index %s skipped: %s", name, exc)
 
     audit_schema_drift()
 
@@ -154,7 +147,7 @@ def audit_schema_drift() -> None:
         if missing:
             logger.warning(
                 "[DRIFT] Table '%s' is missing columns defined on the model: %s "
-                "(add a migration to app.migrations.MIGRATIONS)",
+                "(add an Alembic revision, or an ADDITIVE_COLUMNS entry for legacy databases)",
                 table_name,
                 ", ".join(sorted(missing)),
             )

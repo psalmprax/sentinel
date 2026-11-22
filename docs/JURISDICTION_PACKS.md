@@ -91,11 +91,17 @@ def build_pack() -> JurisdictionPack:
 
 ```python
 # app/jurisdictions/__init__.py
-def _load_pack(code):
-    if code == "ng": from . import nigeria;  return nigeria.build_pack()
-    if code == "ke": from . import kenya;    return kenya.build_pack()
-    raise ValueError(...)
+_REGISTRY = {
+    "ng": ("Nigeria", _nigeria),
+    ...
+    "ke": ("Kenya", _kenya),   # def _kenya(): from . import kenya; return kenya.build_pack()
+}
 ```
+
+A pack also carries its market's starting rule values in its own currency (`rule_defaults`), the
+sanctions lists its banks must screen (`sanctions_lists`), the large-transaction threshold, the
+domestic country codes and the data region. Many markets need no new code at all: the `intl`
+pack plus the generic provider adapters below cover them by configuration.
 
 ### Step 3: Configure and verify
 
@@ -116,11 +122,46 @@ Per `anti_hullicination.md`, a pack is **implemented** only with passing integra
 
 ---
 
+## 3a. Shipped packs (2.7)
+
+| Code | Market | Currency | Sanctions lists | Payee check | Regulatory return |
+|---|---|---|---|---|---|
+| `ng` | Nigeria | NGN | UN, Nigeria list (CUSTOM), OFAC | NIP name inquiry (NIBSS) | CBN-F-102 CSV; goAML for the NFIU |
+| `eu` | European Union (SEPA) | EUR | EU, UN | Verification of Payee (IBAN checked) | goAML ZIP |
+| `uk` | United Kingdom | GBP | UK Sanctions List, UN | Confirmation of Payee | UK SAR worksheet |
+| `us` | United States | USD | OFAC, UN | Account-ownership check | FinCEN SAR worksheet |
+| `intl` | Any other market | `SENTINEL_REPORTING_CURRENCY` | `SENTINEL_SANCTIONS_LISTS` (default UN) | Generic name check | goAML ZIP |
+
+Every pack can also export goAML (`GET /v1/admin/regulatory/export?format=goaml`).
+
+### Generic provider contract
+
+`app/jurisdictions/generic.py` speaks one small JSON contract per capability, so connecting a
+national provider (a VoP/CoP service, an eID or KYC vendor) is configuration plus, at most, a
+thin mapping on the provider's or the bank's gateway side:
+
+| Capability | Endpoint variable | Request | Response |
+|---|---|---|---|
+| Payee-name check | `{PREFIX}_NAME_CHECK_URL` | `{"account", "bank_code", "name"}` | `{"result": "MATCH"\|"CLOSE_MATCH"\|"NO_MATCH"\|"NOT_POSSIBLE", "account_name"}` |
+| Identity | `{PREFIX}_IDENTITY_URL` | `{"id_number", "biometrics"}` | `{"verified", "match_score", "attributes"}` |
+
+Prefixes: `EU_VOP`, `EU_ID`, `UK_COP`, `UK_ID`, `US_ACCOUNT_CHECK`, `US_ID`, `INTL_NAME_CHECK`, `INTL_ID`.
+Each takes `{PREFIX}_API_KEY` (bearer), `{PREFIX}_TIMEOUT_SECONDS` and `{PREFIX}_MTLS_*`, and goes
+through the resilient client (retries, circuit breaker). A provider that can't answer is
+`available: false` (503 on the API), never a guessed verdict.
+
+### Currency
+
+All rules work in the pack's reporting currency. Payments in other currencies are converted with
+the rates published to `PUT /v1/admin/fx/rates` (shared by every replica; `FX_RATES_PATH` seeds
+them) and the converted amount is stored as `base_amount`. A currency with no rate is never
+guessed: the payment goes to review (`FX_RATE_UNAVAILABLE`).
+
 ## 4. Market notes (as of Aug 2026)
 
 Demand context — regulators worldwide now mandate exactly the capabilities this platform ships:
 
-### United Kingdom 🇬🇧 (`gb`)
+### United Kingdom 🇬🇧 (`uk`, shipped in 2.7)
 - **Driver:** PSR mandatory APP-fraud reimbursement (since Oct 2024): sending PSPs reimburse within 5 business days; **receiving PSPs pay 50%** (£85k cap). Receiving-side inbound-payment scoring is now a direct P&L item.
 - **Pack mapping:** name inquiry → Confirmation of Payee (CoP); fraud intel → 72h suspicious-payment delay workflow + Cifas/JMLIT feeds; regulatory → NCA SARs (SAR Portal), FCA reporting.
 - **Watch out:** hyper-competitive incumbent space (Featurespace, Feedzai, Sardine). Enter only with a named pilot bank.
@@ -136,12 +177,12 @@ Demand context — regulators worldwide now mandate exactly the capabilities thi
 - **Pack mapping:** identity → IPRS + KRA PIN; name inquiry → PSP send-money name check; regulatory → CBK returns, FATF-aligned SAR format.
 - **Advantage:** least incumbent competition; USSD adapter experience transfers directly.
 
-### United States 🇺🇸 (`us`)
+### United States 🇺🇸 (`us`, shipped in 2.7)
 - **Driver:** FedNow/RTP irrevocable credit-push fraud; Nacha 2026 credit-push enhancements (fund-freeze obligations); FSWG dispute principles (May 2026).
-- **Pack mapping:** identity → SSA/ID verification vendors; fraud intel → Early Warning Services-style exchanges; regulatory → FinCEN BSA SAR (FinCEN E-Filing XML, *not* CSV — extend `RegulatoryReporter` accordingly).
+- **Pack mapping:** identity → SSA/ID verification vendors; fraud intel → Early Warning Services-style exchanges; regulatory → FinCEN SAR. 2.7 ships a SAR *worksheet* (CSV with the E-Filing fields and FinCEN categories); generating the BSA XML batch itself is still to do.
 - **Watch out:** Reg E vs UCC 4A coverage gaps mean product positioning should emphasize authorized-push (APP scam) detection.
 
-### European Union 🇪🇺 (`eu`)
+### European Union 🇪🇺 (`eu`, shipped in 2.7)
 - **Driver:** EU Instant Payments Regulation (Oct 2025 deadlines): Verification-of-Payee mandatory, <10s settlement, fraud-data sharing under PSD3/PSR drafting.
 - **Pack mapping:** name inquiry → SEPA VoP scheme (this is *the* mandated feature); regulatory → national FIU SAR formats vary by member state → likely one pack per country reusing a shared base.
 
@@ -154,9 +195,15 @@ BIS CPMI (2026) identifies cross-border mule tracking as the industry's structur
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `SENTINEL_JURISDICTION` | Active pack code | `ng` |
-| `SCORING_HIGH_VALUE_THRESHOLD` | Amount flagging tier 1 (major boost) | `1000000` (₦1M) |
-| `SCORING_SUBSTANTIAL_THRESHOLD` | Amount flagging tier 2 (minor boost) | `500000` (₦500k) |
+| `SENTINEL_JURISDICTION` | Active pack code: `ng`, `eu`, `uk`, `us`, `intl` | `ng` |
+| `SENTINEL_REPORTING_CURRENCY` | Overrides the pack's reporting currency (required for `intl`) | pack's |
+| `SENTINEL_HOME_COUNTRIES` | `intl`: domestic ISO-2 codes, comma-separated | — |
+| `SENTINEL_AMOUNT_SCALE` | `intl`: local currency units per USD, to size the starting thresholds | `1` |
+| `SENTINEL_SANCTIONS_LISTS` | `intl`: required lists (UN, OFAC, EU, UK, CUSTOM) | `UN` |
+| `FX_RATES_PATH` / `FX_MAX_AGE_HOURS` | Seed file for exchange rates / age after which rates are flagged stale | — / `48` |
+| `SCORING_HIGH_VALUE_THRESHOLD` | Overrides the pack's starting high-value threshold | pack's |
+| `SCORING_SUBSTANTIAL_THRESHOLD` | Overrides the pack's starting substantial-amount threshold | pack's |
+| `SIM_SWAP_API_URL` / `SIM_SWAP_API_TOKEN` | Operator SIM-swap check (CAMARA) | — |
 | `KYC_FAIL_CLOSED_RUNTIME` | Hard mode: raise (fail the transaction) when sanctions screening cannot run, instead of soft-flagging. Startup always validates the file parses regardless. | `false` |
 
 Plus all existing `NIBSS_*` / provider credentials, which remain scoped to the Nigeria pack.
@@ -171,8 +218,8 @@ These were deliberately **not** abstracted to avoid churn; each is small and lis
 
 1. **Legacy `/v1/nibss/*` routes** — kept as Nigeria-branded aliases for backward compatibility. Frozen; new features go through neutral routes only.
 2. **`identity_scorer.py`** — onboard-scoring calls `bvn_verifier` directly. A new market injects its own verifier here (constructor already accepts one; only the default singleton is NG-specific).
-3. **Currency defaults** — `models.Transaction.currency = "NGN"` and SDK defaults. Per-tenant currency override is the intended fix once multi-currency tenants exist.
-4. **Scorer default thresholds** — class-level NGN defaults, env-overridable (see §5). A pack could later carry its own defaults.
+3. ~~Currency defaults~~ — resolved in 2.7: the default is the pack's reporting currency and foreign amounts are converted.
+4. ~~Scorer default thresholds~~ — resolved in 2.7: packs carry their own starting values.
 5. **`geo_intelligence.py` city table** — Nigerian reference coords used for free-text location strings only; IP resolution already uses MaxMind (`GEOIP_DB_PATH`) and is global.
 6. **`ussd_adapter.py` examples/patterns** — `*737#`-style strings are documentation flavor; detection logic (IMSI delta, LAC velocity, session storm) is market-neutral.
 7. **`mpc_federation.py` demo nodes** — hardcoded Nigerian bank list is development-demo only (production raises `Federation node lookup is not implemented`). Real node registry is a prerequisite for any production federation, regardless of market.

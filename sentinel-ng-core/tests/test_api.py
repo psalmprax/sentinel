@@ -20,7 +20,7 @@ def test_health():
 def test_ready_reports_dependency_state():
     response = client.get("/v1/ready")
     assert response.status_code in (200, 503)
-    assert response.json()["status"] in ("ready", "not_ready")
+    assert response.json()["status"] in ("ready", "degraded", "not_ready")
     assert "checks" in response.json()
 
 def test_score_unauthorized():

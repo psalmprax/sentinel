@@ -2,76 +2,236 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
+	"database/sql"
 	"log"
-	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 var DB *gorm.DB
 var RDB *redis.Client
 
+// InitDB opens PostgreSQL (production) or SQLite (local) and migrates the edge schema.
 func InitDB() {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		if isProduction() {
 			log.Fatal("DATABASE_URL must be set in production")
 		}
-		dsn = "sqlite:///data/sentinel.db"
+		dsn = "sqlite://sentinel_edge.db"
 	}
 
+	cfg := &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)}
 	var err error
 	if strings.HasPrefix(dsn, "postgres") {
-		DB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{})
-		log.Println("Connected to PostgreSQL via GORM")
+		DB, err = gorm.Open(postgres.Open(dsn), cfg)
 	} else {
-		// Clean SQLite path
-		dbPath := strings.TrimPrefix(dsn, "sqlite://")
-		DB, err = gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
-		log.Println("Connected to SQLite via GORM")
+		// Accept sqlite:///abs/path, sqlite://rel/path and bare paths.
+		path := strings.TrimPrefix(dsn, "sqlite://")
+		DB, err = gorm.Open(sqlite.Open(path), cfg)
 	}
-
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
 
-	// Auto Migrate the schemas
-	err = DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{})
-	if err != nil {
+	if sqlDB, err := DB.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(envInt("DB_MAX_OPEN_CONNS", 25))
+		sqlDB.SetMaxIdleConns(envInt("DB_MAX_IDLE_CONNS", 10))
+		sqlDB.SetConnMaxLifetime(30 * time.Minute)
+	}
+
+	if err := DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{}); err != nil {
 		log.Fatalf("Failed to auto-migrate database: %v", err)
 	}
+	log.Printf("Database ready (%s)", DB.Dialector.Name())
 }
 
+// InitRedis accepts redis://[:password@]host:port/db URLs or a bare host:port.
+// Redis is optional: BotShield fails open (never blocks) when it is unreachable.
 func InitRedis() {
-	redisURL := os.Getenv("REDIS_URL")
-	if redisURL == "" {
+	raw := os.Getenv("REDIS_URL")
+	if raw == "" {
 		if isProduction() {
 			log.Fatal("REDIS_URL must be set in production")
 		}
-		redisURL = "redis://localhost:6379/0"
+		raw = "redis://localhost:6379/0"
 	}
-	parsed, err := url.Parse(redisURL)
-	if err != nil || parsed.Host == "" {
-		log.Fatalf("Invalid REDIS_URL: %v", err)
+	var opts *redis.Options
+	if strings.Contains(raw, "://") {
+		parsed, err := redis.ParseURL(raw)
+		if err != nil {
+			log.Printf("Warning: invalid REDIS_URL %q (%v); BotShield disabled", raw, err)
+			return
+		}
+		opts = parsed
+	} else {
+		opts = &redis.Options{Addr: raw}
 	}
-	password, _ := parsed.User.Password()
-	options := &redis.Options{
-		Addr:     parsed.Host,
-		Password: password,
-		DB:       0,
+	opts.DialTimeout = 500 * time.Millisecond
+	opts.ReadTimeout = 200 * time.Millisecond
+	opts.WriteTimeout = 200 * time.Millisecond
+	RDB = redis.NewClient(opts)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := RDB.Ping(ctx).Err(); err != nil {
+		if isProduction() {
+			log.Fatalf("Redis is unavailable in production at %s: %v", opts.Addr, err)
+		}
+		log.Printf("Warning: Redis unreachable at %s (%v); BotShield will fail open", opts.Addr, err)
+	} else {
+		log.Printf("Connected to Redis at %s for BotShield", opts.Addr)
 	}
-	if parsed.Scheme == "rediss" {
-		options.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+}
+
+// coreAccountFrozen checks the Python core's account table, so an analyst
+// freezing an account in the console blocks it at the edge too. Returns false
+// if the core table does not exist (e.g. the edge running standalone).
+func coreAccountFrozen(db *gorm.DB, accountID string) bool {
+	var status string
+	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
+	err := quiet.Raw(`SELECT CAST(status AS TEXT) FROM accountprofile WHERE account_id = ?`, accountID).
+		Row().Scan(&status)
+	return err == nil && strings.EqualFold(status, StatusFrozen)
+}
+
+// coreListMatch returns the list type ("block", "watch", "allow") of the first
+// active entry in the core's list table matching any of the given account,
+// device or IP values. Empty when nothing matches or the table is absent.
+func coreListMatch(db *gorm.DB, accounts, devices, ips []string) (string, string) {
+	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
+	type hit struct {
+		ListType string
+		Value    string
 	}
-	RDB = redis.NewClient(options)
-	if err := RDB.Ping(context.Background()).Err(); err != nil && isProduction() {
-		log.Fatalf("Redis is unavailable in production: %v", err)
+	var hits []hit
+	now := time.Now().UTC().Format(time.RFC3339)
+	err := quiet.Raw(`SELECT list_type, value FROM listentry
+		WHERE is_active = ? AND (expires_at IS NULL OR expires_at > ?)
+		AND ((entity_type = 'account' AND value IN ?) OR (entity_type = 'device' AND value IN ?) OR (entity_type = 'ip' AND value IN ?))`,
+		true, now, nonEmpty(accounts, strings.ToUpper), nonEmpty(devices, strings.ToUpper), nonEmpty(ips, strings.ToLower)).
+		Scan(&hits).Error
+	if err != nil {
+		return "", ""
 	}
-	log.Println("Redis client initialized for Sentinel BotShield")
+	// Block wins over watch.
+	best, value := "", ""
+	for _, h := range hits {
+		if h.ListType == "block" || (h.ListType == "watch" && best == "") {
+			best, value = h.ListType, h.Value
+		}
+	}
+	return best, value
+}
+
+func nonEmpty(values []string, norm func(string) string) []string {
+	out := []string{"\x00"} // never-matching sentinel keeps IN () valid
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, norm(v))
+		}
+	}
+	return out
+}
+
+// pingDB reports database liveness for the readiness probe.
+func pingDB(ctx context.Context) error {
+	sqlDB, err := DB.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.PingContext(ctx)
+}
+
+// corePolicyFacts gathers the inputs to the CBN instant-payment controls from the core's tables
+// (rules, payment settings, device bindings) and from payments recorded by both the core and this edge.
+// Any query that fails (for example a core table missing when the edge runs standalone) leaves the
+// corresponding control at its permissive default, and the controls are off if the rules can't be read.
+func corePolicyFacts(db *gorm.DB, accountID, device string, now time.Time) PolicyFacts {
+	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
+	facts := PolicyFacts{CoolDownCap: 20000, DailyLimit: 25_000_000}
+
+	type ruleRow struct {
+		RuleKey   string
+		RuleValue string
+	}
+	var rules []ruleRow
+	if err := quiet.Raw(`SELECT rule_key, rule_value FROM systemrule WHERE rule_key IN ?`,
+		[]string{"cbn_ip_controls_enabled", "new_device_limit_amount", "new_device_cooldown_hours",
+			"instant_limit_individual", "instant_limit_corporate"}).Scan(&rules).Error; err != nil || len(rules) == 0 {
+		return facts
+	}
+	values := map[string]string{}
+	for _, r := range rules {
+		values[r.RuleKey] = strings.TrimSpace(r.RuleValue)
+	}
+	facts.ControlsEnabled = !strings.EqualFold(values["cbn_ip_controls_enabled"], "false")
+	if v, err := strconv.ParseFloat(values["new_device_limit_amount"], 64); err == nil {
+		facts.CoolDownCap = v
+	}
+	coolHours := 24.0
+	if v, err := strconv.ParseFloat(values["new_device_cooldown_hours"], 64); err == nil && v > 0 {
+		coolHours = v
+	}
+
+	// Customer settings: opt-out and limits.
+	var instantEnabled sql.NullBool
+	var dailyLimit sql.NullFloat64
+	var accountType sql.NullString
+	if err := quiet.Raw(`SELECT instant_transfers_enabled, daily_limit, account_type FROM paymentpreference WHERE account_id = ?`,
+		accountID).Row().Scan(&instantEnabled, &dailyLimit, &accountType); err == nil {
+		facts.InstantDisabled = instantEnabled.Valid && !instantEnabled.Bool
+	}
+	limitKey := "instant_limit_individual"
+	if accountType.Valid && accountType.String == "corporate" {
+		limitKey = "instant_limit_corporate"
+	}
+	if v, err := strconv.ParseFloat(values[limitKey], 64); err == nil {
+		facts.DailyLimit = v
+	}
+	if dailyLimit.Valid && dailyLimit.Float64 > 0 {
+		facts.DailyLimit = dailyLimit.Float64
+	}
+
+	// Device binding. The core owns bindings; the edge only reads them.
+	coolStart := now.Add(-time.Duration(coolHours * float64(time.Hour)))
+	var boundDevice, boundAt sql.NullString
+	_ = quiet.Raw(`SELECT device_id, bound_at FROM devicebinding WHERE account_id = ? AND active = ? ORDER BY id DESC LIMIT 1`,
+		accountID, true).Row().Scan(&boundDevice, &boundAt)
+	var otherDevices int64
+	_ = quiet.Raw(`SELECT COUNT(*) FROM devicebinding WHERE account_id = ? AND device_id <> ?`, accountID, device).
+		Row().Scan(&otherDevices)
+	if device != "" {
+		switch {
+		case boundDevice.Valid && boundDevice.String != device && otherDevices+1 > 1:
+			// A device the core hasn't bound yet: treat it as just activated (nothing sent from it yet).
+			facts.InCoolDown, facts.SentInCoolDown = true, 0
+		case boundDevice.Valid && boundDevice.String == device && otherDevices > 0 && boundAt.Valid:
+			if t, err := time.Parse(time.RFC3339Nano, boundAt.String); err == nil && t.After(coolStart) {
+				facts.InCoolDown = true
+				facts.SentInCoolDown = outflowSince(quiet, accountID, t)
+			}
+		}
+	}
+	facts.SentLast24h = outflowSince(quiet, accountID, now.Add(-24*time.Hour))
+	return facts
+}
+
+// outflowSince sums the customer's outflows recorded by the core and by this edge since t.
+func outflowSince(db *gorm.DB, accountID string, since time.Time) float64 {
+	var core, edge sql.NullFloat64
+	_ = db.Raw(`SELECT COALESCE(SUM(t.amount), 0) FROM "transaction" t JOIN riskassessment a ON a.transaction_id = t.transaction_id
+		WHERE t.sender_id = ? AND a.created_at >= ? AND (t.direction IS NULL OR t.direction <> 'inflow')`,
+		accountID, since.UTC().Format(time.RFC3339Nano)).Row().Scan(&core)
+	_ = db.Raw(`SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE sender_id = ? AND timestamp >= ?`,
+		accountID, since).Row().Scan(&edge)
+	return core.Float64 + edge.Float64
 }

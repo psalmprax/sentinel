@@ -4,7 +4,7 @@ import json
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
-os.environ["DATABASE_URL"] = "sqlite:///test.db"
+os.environ.setdefault("DATABASE_URL", "sqlite:///test.db")
 os.environ["REDIS_URL"] = "redis://localhost:6379/0"
 os.environ["SENTINEL_API_KEY"] = "test-only-api-key"
 

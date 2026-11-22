@@ -18,6 +18,14 @@ spec:
     ports:
     - protocol: TCP
       port: 8000
+  # Prometheus scrapes /metrics from the monitoring namespace.
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+    ports:
+    - protocol: TCP
+      port: 8000
   egress:
   - to:
     - podSelector:
@@ -40,5 +48,22 @@ spec:
     ports:
     - protocol: TCP
       port: 4222
+  # DNS
   - to:
     - namespaceSelector: {}
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Outbound integrations: HTTPS (core banking, NIBSS, SMS gateways, LLM providers, consortium peers)
+  # and SMTP submission for customer email alerts.
+  # Narrow this to the providers' address ranges or an egress gateway where the cluster supports it.
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+    ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 587

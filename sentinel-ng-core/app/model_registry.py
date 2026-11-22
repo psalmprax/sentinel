@@ -1,217 +1,394 @@
-"""
-Model Governance Registry
-=========================
-Regulated fraud-decisioning requires answering: which exact model artifact
-made this decision, who trained it, on what data, and who approved it for
-production?
+"""Models trained on this bank's own outcomes, with a versioned registry and promotion gate.
 
-This registry records every trained model with full lineage, gates
-production promotion behind explicit approval, and keeps an immutable
-status trail. Development is exempt (bootstrap models auto-approve) —
-production is strict.
+The bundled model (``ml_pipeline``) is trained on synthetic data and only shows
+the plumbing works. This module trains on what the bank actually knows:
+
+Labels
+  fraud (1)  investigations an analyst reversed; disputes approved or refunded
+             (disputes catch the fraud the rules missed)
+  legit (0)  investigations an analyst dismissed; disputes denied; and, if
+             ``include_unreviewed`` is on, transactions older than
+             ``maturity_days`` that were never alerted or disputed
+
+Features are computed from the decision's own reason codes (points per signal),
+amount, hour and channel. Serving uses the same function on the live reasons, so
+there is no training/serving skew.
+
+Evaluation is out-of-time: the newest 25% of labelled transactions are held out.
+The candidate is compared with the rule score on the same hold-out (ROC AUC,
+PR AUC, and fraud caught at the same alert volume). It can only be promoted if
+it beats the rules on PR AUC with enough fraud in the hold-out to mean something.
 """
 import hashlib
 import json
 import logging
+import math
 import os
-from datetime import datetime, timezone
-from enum import Enum
-from typing import Dict, List, Optional
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
-from sqlmodel import Field, SQLModel, Session, select
+import io
+import time
 
-logger = logging.getLogger("sentinel.model_registry")
+from sqlalchemy import Column, LargeBinary
+from sqlmodel import Field, Session, SQLModel, select
+
+logger = logging.getLogger("sentinel.models")
+
+REGISTRY_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models")) / "registry"  # legacy file location
+CHAMPION_RECHECK_SECONDS = float(os.getenv("CHAMPION_RECHECK_SECONDS", "30"))
+MIN_LABELS = int(os.getenv("MODEL_MIN_LABELS", "200"))
+MIN_TEST_FRAUD = int(os.getenv("MODEL_MIN_TEST_FRAUD", "5"))
+CHANNELS = ["MOBILE", "WEB", "USSD", "POS", "ATM", "SWIFT"]
+EXCLUDED_CODES = {"ML_MODEL_SIGNAL"}
 
 
-class ModelStatus(str, Enum):
-    DRAFT = "DRAFT"
-    PENDING_APPROVAL = "PENDING_APPROVAL"
-    APPROVED = "APPROVED"
-    RETIRED = "RETIRED"
-    REJECTED = "REJECTED"
-
-
-class ModelRecord(SQLModel, table=True):
-    """Lineage + approval record for one trained model artifact."""
-    __tablename__ = "model_record"
-
+class ModelVersion(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
-    name: str = Field(index=True)                       # e.g. "ensemble", "fraud_xgb"
-    version: int                                        # monotonic per name
-    artifact_sha256: str                                # integrity of the .pkl/.joblib
-    artifact_path: str
-    algorithm: str = ""
-    dataset_source: str = ""                            # synthetic | paysim | kafka_stream | ...
-    dataset_samples: int = 0
-    metrics_json: str = "{}"
-    status: str = ModelStatus.DRAFT.value
-    created_by: str = "system"
-    approved_by: Optional[str] = None
-    approved_at: Optional[str] = None
-    parent_version: Optional[int] = None
-    notes: str = ""
+    version: str = Field(index=True, unique=True, max_length=40)
+    status: str = Field(default="candidate", max_length=16)  # candidate, champion, retired, rejected
+    algorithm: str = Field(max_length=40)
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_by: Optional[str] = None
+    promoted_at: Optional[str] = None
+    promoted_by: Optional[str] = None
+    n_train: int = 0
+    n_test: int = 0
+    n_fraud: int = 0
+    data_from: Optional[str] = None
+    data_to: Optional[str] = None
+    metrics: str = "{}"
+    features: str = "[]"
+    path: Optional[str] = None
+    sha256: Optional[str] = None
+    notes: Optional[str] = None
+    # The serialised model itself, so every replica loads the same bytes (a file on one pod's
+    # disk is invisible to the others). ``path`` remains for models trained before 2.6.
+    artifact: Optional[bytes] = Field(default=None, sa_column=Column(LargeBinary, nullable=True))
 
 
-def sha256_file(path) -> str:
-    digest = hashlib.sha256()
+# ─────────────────────────────── Features ───────────────────────────────
+
+def feature_names(codes: List[str]) -> List[str]:
+    return [f"reason:{c}" for c in codes] + ["log_amount", "hour_sin", "hour_cos"] + [f"channel:{c}" for c in CHANNELS] + ["channel:OTHER"]
+
+
+def featurize(amount: float, timestamp: Optional[str], channel: Optional[str],
+              reasons: List[Dict[str, Any]], codes: List[str]) -> List[float]:
+    points: Dict[str, float] = {}
+    for r in reasons:
+        if r["code"] not in EXCLUDED_CODES:
+            points[r["code"]] = points.get(r["code"], 0.0) + float(r["points"])
+    hour = 12
     try:
-        with open(path, "rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(chunk)
-    except OSError:
-        return "unavailable"
-    return digest.hexdigest()
+        hour = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00")).hour
+    except (TypeError, ValueError):
+        pass
+    ch = (channel or "").upper()
+    return ([points.get(c, 0.0) for c in codes]
+            + [math.log1p(max(0.0, float(amount or 0))), math.sin(2 * math.pi * hour / 24), math.cos(2 * math.pi * hour / 24)]
+            + [1.0 if ch == c else 0.0 for c in CHANNELS] + [0.0 if ch in CHANNELS else 1.0])
 
+
+# ─────────────────────────────── Dataset ───────────────────────────────
+
+def _outcome_labels(session: Session, txn_ids: Optional[set] = None):
+    """Confirmed outcomes ``{transaction_id: 1 fraud | 0 legitimate}`` and their sources.
+
+    Analyst reversals and approved disputes mean fraud; dismissals and denied disputes mean
+    legitimate. Confirmed fraud wins over an earlier dismissal.
+    """
+    from .claims import FraudClaim
+    from .models import InvestigationReport
+
+    labels: Dict[str, int] = {}
+    sources = {"analyst_fraud": 0, "analyst_legit": 0, "audit_sample_fraud": 0, "audit_sample_legit": 0,
+               "dispute_fraud": 0, "dispute_legit": 0, "unreviewed_legit": 0}
+
+    for txn_id, status, kind in session.exec(select(InvestigationReport.transaction_id, InvestigationReport.status,
+                                                    InvestigationReport.liability_assignment)).all():
+        prefix = "audit_sample" if kind == "AUDIT_SAMPLE" else "analyst"
+        if status == "REVERSED_BY_ANALYST":
+            labels[txn_id] = 1
+            sources[f"{prefix}_fraud"] += 1
+        elif status == "DISMISSED_BY_ANALYST":
+            labels.setdefault(txn_id, 0)
+            sources[f"{prefix}_legit"] += 1
+    for txn_id, status in session.exec(select(FraudClaim.transaction_id, FraudClaim.status)).all():
+        if status in ("APPROVED", "REFUNDED"):
+            labels[txn_id] = 1  # confirmed fraud wins over an earlier dismissal
+            sources["dispute_fraud"] += 1
+        elif status == "DENIED":
+            labels.setdefault(txn_id, 0)
+            sources["dispute_legit"] += 1
+    if txn_ids is not None:
+        labels = {k: v for k, v in labels.items() if k in txn_ids}
+    return labels, sources
+
+
+def label_outcomes(session: Session, txn_ids: Optional[set] = None) -> Dict[str, int]:
+    """Ground-truth labels for the given transactions (all when omitted)."""
+    return _outcome_labels(session, txn_ids)[0]
+
+
+def build_dataset(session: Session, days: int = 180, include_unreviewed: bool = True,
+                  maturity_days: int = 30) -> Dict[str, Any]:
+    """Labelled rows ``(created_at, amount, timestamp, channel, reasons, rule_score, label)``, oldest first."""
+    from .claims import FraudClaim
+    from .decisioning import stored_reasons
+    from .models import InvestigationReport, RiskAssessment, Transaction, amount_in_reporting
+
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    labels, sources = _outcome_labels(session)
+
+    rows = session.exec(
+        select(RiskAssessment, Transaction)
+        .join(Transaction, Transaction.transaction_id == RiskAssessment.transaction_id)
+        .where(RiskAssessment.created_at >= since)
+        .order_by(RiskAssessment.created_at)
+    ).all()
+    reviewed = set(session.exec(select(InvestigationReport.transaction_id)).all()) | \
+        set(session.exec(select(FraudClaim.transaction_id)).all())
+    mature_before = (datetime.now(timezone.utc) - timedelta(days=maturity_days)).isoformat()
+
+    data, seen = [], set()
+    for assessment, txn in rows:
+        if txn.transaction_id in seen:
+            continue
+        seen.add(txn.transaction_id)
+        label = labels.get(txn.transaction_id)
+        if label is None:
+            if not include_unreviewed or txn.transaction_id in reviewed or (assessment.created_at or "") > mature_before:
+                continue
+            label = 0
+            sources["unreviewed_legit"] += 1
+        reasons = stored_reasons(assessment)
+        rule_score = max(0.0, min(100.0, sum(r["points"] for r in reasons if r["code"] not in EXCLUDED_CODES)))
+        data.append({"created_at": assessment.created_at, "amount": amount_in_reporting(txn), "timestamp": txn.timestamp,
+                     "channel": txn.channel, "reasons": reasons, "rule_score": rule_score, "label": label})
+    return {"rows": data, "sources": sources}
+
+
+# ─────────────────────────────── Metrics ───────────────────────────────
+
+def _metrics(y: List[int], scores: List[float], k: int) -> Dict[str, Any]:
+    from sklearn.metrics import average_precision_score, roc_auc_score
+
+    out: Dict[str, Any] = {"positives": int(sum(y)), "n": len(y)}
+    if 0 < sum(y) < len(y):
+        out["roc_auc"] = round(float(roc_auc_score(y, scores)), 4)
+        out["pr_auc"] = round(float(average_precision_score(y, scores)), 4)
+    order = sorted(range(len(y)), key=lambda i: -scores[i])[:k]
+    caught = sum(y[i] for i in order)
+    out.update({"alerts": k, "fraud_caught": int(caught),
+                "precision_at_alerts": round(caught / k, 4) if k else None,
+                "recall_at_alerts": round(caught / sum(y), 4) if sum(y) else None})
+    return out
+
+
+# ─────────────────────────────── Registry ───────────────────────────────
 
 class ModelRegistry:
-    """Registration, approval workflow, and the production promotion gate."""
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._champion: Optional[Tuple[str, Any, List[str]]] = None  # (version, model, codes)
+        self._checked = False
+        self._checked_at = 0.0  # replicas re-check which version is champion every CHAMPION_RECHECK_SECONDS
 
-    def __init__(self):
-        self._is_production = os.getenv("ENV", "development").lower() == "production"
+    def invalidate(self) -> None:
+        with self._lock:
+            self._champion, self._checked = None, False
 
-    @staticmethod
-    def _require_production_approval() -> bool:
-        return os.getenv("ENV", "development").lower() == "production"
+    def train(self, session: Session, actor: Optional[str], days: int = 180, include_unreviewed: bool = True,
+              maturity_days: int = 30, min_labels: Optional[int] = None) -> ModelVersion:
+        from .decisioning import REASON_TEXT
 
-    def register(
-        self,
-        name: str,
-        artifact_path,
-        algorithm: str = "",
-        dataset_source: str = "",
-        dataset_samples: int = 0,
-        metrics: Optional[Dict] = None,
-        notes: str = "",
-        created_by: str = "system",
-        parent_version: Optional[int] = None,
-    ) -> Dict:
-        """Register a freshly-trained artifact. Auto-approves only outside production."""
-        from .database import engine
-        version_hash = sha256_file(artifact_path)
-        with Session(engine) as session:
-            latest = session.exec(
-                select(ModelRecord).where(ModelRecord.name == name)
-                .order_by(ModelRecord.version.desc())
-            ).first()
-            version = (latest.version + 1) if latest else 1
-            status = (
-                ModelStatus.DRAFT.value if self._require_production_approval()
-                else ModelStatus.APPROVED.value
-            )
-            record = ModelRecord(
-                name=name,
-                version=version,
-                artifact_sha256=version_hash,
-                artifact_path=str(artifact_path),
-                algorithm=algorithm,
-                dataset_source=dataset_source or "unknown",
-                dataset_samples=dataset_samples,
-                metrics_json=json.dumps(metrics or {}),
-                status=status,
-                created_by=created_by,
-                notes=notes,
-                parent_version=parent_version,
-                approved_by=None if self._require_production_approval() else "dev_auto_approval",
-                approved_at=None if self._require_production_approval() else datetime.now(timezone.utc).isoformat(),
-            )
-            session.add(record)
-            session.commit()
-            session.refresh(record)
-            result = self._to_dict(record)
-        logger.info("[REGISTRY] Registered %s v%d (%s)", name, version, status)
-        return result
+        min_labels = MIN_LABELS if min_labels is None else min_labels
+        ds = build_dataset(session, days, include_unreviewed, maturity_days)
+        rows = ds["rows"]
+        n_fraud = sum(r["label"] for r in rows)
+        if len(rows) < min_labels or n_fraud < 2 * MIN_TEST_FRAUD:
+            raise ValueError(
+                f"Not enough labelled outcomes to train: {len(rows)} labelled transactions with {n_fraud} confirmed "
+                f"fraud. Need at least {min_labels} labelled and {2 * MIN_TEST_FRAUD} fraud. Resolve more "
+                "investigations and disputes, or include mature unreviewed transactions.")
 
-    def transition(self, record_id: int, new_status: ModelStatus, actor: str,
-                   require_approval_flow: bool = True) -> Dict:
-        """
-        Apply a governance state transition. Only PENDING_APPROVAL/APPROVED
-        artifacts may be promoted to APPROVED; RETIRED is terminal.
-        """
-        from .database import engine
-        allowed = {
-            ModelStatus.PENDING_APPROVAL: {ModelStatus.APPROVED, ModelStatus.REJECTED},
-            ModelStatus.DRAFT: {ModelStatus.PENDING_APPROVAL, ModelStatus.REJECTED},
-            ModelStatus.APPROVED: {ModelStatus.RETIRED},
-        }
-        with Session(engine) as session:
-            record = session.get(ModelRecord, record_id)
-            if record is None:
-                raise ValueError(f"model record {record_id} not found")
-            current = ModelStatus(record.status)
-            if current == ModelStatus.RETIRED:
-                raise ValueError("retired models are immutable")
-            if require_approval_flow and new_status not in allowed.get(current, set()):
-                raise ValueError(f"cannot move {name_str(current)} -> {name_str(new_status)}")
-            record.status = new_status.value
-            if new_status == ModelStatus.APPROVED:
-                if self._require_production_approval() and not actor:
-                    raise ValueError("production approval requires an identified approver")
-                record.approved_by = actor or "dev_auto_approval"
-                record.approved_at = datetime.now(timezone.utc).isoformat()
-            session.add(record)
-            session.commit()
-            session.refresh(record)
-            return self._to_dict(record)
+        codes = sorted((set(REASON_TEXT) | {r["code"] for row in rows for r in row["reasons"]}) - EXCLUDED_CODES)
+        X = [featurize(r["amount"], r["timestamp"], r["channel"], r["reasons"], codes) for r in rows]
+        y = [r["label"] for r in rows]
+        split = int(len(rows) * 0.75)
+        # Keep enough fraud in the hold-out: move the split earlier if needed.
+        while split > len(rows) // 2 and sum(y[split:]) < MIN_TEST_FRAUD:
+            split -= 1
+        X_tr, y_tr, X_te, y_te = X[:split], y[:split], X[split:], y[split:]
+        if sum(y_tr) == 0 or sum(y_tr) == len(y_tr):
+            raise ValueError("The training window contains only one class; widen the date range.")
 
-    def active_approved(self, name: str) -> Optional[Dict]:
-        """The currently-approved record for a model name (highest version)."""
-        from .database import engine
-        with Session(engine) as session:
-            record = session.exec(
-                select(ModelRecord)
-                .where(ModelRecord.name == name)
-                .where(ModelRecord.status == ModelStatus.APPROVED.value)
-                .order_by(ModelRecord.version.desc())
-            ).first()
-            return self._to_dict(record) if record else None
+        model, algorithm = self._fit(X_tr, y_tr)
+        proba = [float(p) for p in model.predict_proba(X_te)[:, 1]]
+        rule_scores = [r["rule_score"] for r in rows[split:]]
 
-    def verify_artifact_integrity(self, record_id: int) -> bool:
-        """Recompute the artifact hash from disk against the registered digest."""
-        from .database import engine
-        with Session(engine) as session:
-            record = session.get(ModelRecord, record_id)
-            if record is None:
-                return False
-            return sha256_file(record.artifact_path) == record.artifact_sha256
+        from .rules_engine import rules_provider
+        review = rules_provider.get(session)["review_threshold_score"]
+        k = max(1, sum(1 for s in rule_scores if s >= review))
+        model_m = _metrics(y_te, proba, k)
+        base_m = _metrics(y_te, rule_scores, k)
 
-    def list_records(self, name: Optional[str] = None) -> List[Dict]:
-        from .database import engine
-        with Session(engine) as session:
-            statement = select(ModelRecord)
-            if name:
-                statement = statement.where(ModelRecord.name == name)
-            records = session.exec(statement.order_by(ModelRecord.id.desc())).all()
-            return [self._to_dict(r) for r in records]
+        enough = model_m["positives"] >= MIN_TEST_FRAUD
+        better = enough and model_m.get("pr_auc", 0) > base_m.get("pr_auc", 0)
+        status = "candidate" if better else "rejected"
+        note = ("Beats the rule score on the hold-out; ready to promote." if better else
+                f"Only {model_m['positives']} fraud cases in the hold-out; not enough to judge." if not enough else
+                "Does not beat the rule score on PR AUC; keep the rules.")
+
+        importances = []
+        if hasattr(model, "feature_importances_"):
+            names = feature_names(codes)
+            importances = sorted(({"feature": n, "importance": round(float(v), 4)}
+                                  for n, v in zip(names, model.feature_importances_) if v > 0),
+                                 key=lambda d: -d["importance"])[:10]
+
+        # Drift reference: the training distribution of every feature, stored with the model so any
+        # replica can compare it with what the model is seeing now (drift_monitor.champion_status).
+        from .drift_monitor import DriftMonitor
+
+        names = feature_names(codes)
+        edges = DriftMonitor.reference_edges(X_tr, names)
+        drift_reference = {"codes": codes, "edges": edges, "shares": DriftMonitor.reference_shares(X_tr, names, edges),
+                           "n_samples": len(X_tr), "captured_at": datetime.now(timezone.utc).isoformat()}
+
+        version = "m-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S%f")[:-3]
+        import joblib
+
+        buffer = io.BytesIO()
+        joblib.dump({"model": model, "codes": codes}, buffer)
+        blob = buffer.getvalue()
+        digest = hashlib.sha256(blob).hexdigest()
+
+        mv = ModelVersion(
+            version=version, status=status, algorithm=algorithm, created_by=actor,
+            n_train=len(y_tr), n_test=len(y_te), n_fraud=n_fraud,
+            data_from=rows[0]["created_at"], data_to=rows[-1]["created_at"],
+            metrics=json.dumps({"model": model_m, "rules": base_m, "label_sources": ds["sources"],
+                                "top_features": importances, "holdout": "newest 25% (out-of-time)",
+                                "drift_reference": drift_reference}),
+            features=json.dumps(feature_names(codes)), path=None, sha256=digest, notes=note, artifact=blob,
+        )
+        session.add(mv)
+        session.commit()
+        session.refresh(mv)
+        return mv
 
     @staticmethod
-    def _to_dict(record: ModelRecord) -> Dict:
+    def _fit(X, y):
+        pos = max(1, sum(y))
+        neg = max(1, len(y) - pos)
         try:
-            metrics = json.loads(record.metrics_json)
-        except (ValueError, TypeError):
-            metrics = {}
-        return {
-            "id": record.id,
-            "name": record.name,
-            "version": record.version,
-            "artifact_path": record.artifact_path,
-            "artifact_sha256": record.artifact_sha256[:16],
-            "algorithm": record.algorithm,
-            "dataset_source": record.dataset_source,
-            "dataset_samples": record.dataset_samples,
-            "metrics": metrics,
-            "status": record.status,
-            "created_by": record.created_by,
-            "approved_by": record.approved_by,
-            "approved_at": record.approved_at,
-            "parent_version": record.parent_version,
-            "notes": record.notes,
-            "created_at": record.created_at,
-        }
+            from xgboost import XGBClassifier
+
+            model = XGBClassifier(n_estimators=200, max_depth=4, learning_rate=0.08, subsample=0.9,
+                                  colsample_bytree=0.9, scale_pos_weight=neg / pos, eval_metric="aucpr",
+                                  n_jobs=2, random_state=7)
+            model.fit(X, y)
+            return model, "xgboost"
+        except ImportError:
+            from sklearn.ensemble import HistGradientBoostingClassifier
+
+            model = HistGradientBoostingClassifier(max_depth=4, learning_rate=0.08, class_weight="balanced",
+                                                   random_state=7)
+            model.fit(X, y)
+            return model, "sklearn-hgb"
+
+    def promote(self, session: Session, version: str, actor: Optional[str], force: bool = False) -> ModelVersion:
+        mv = session.exec(select(ModelVersion).where(ModelVersion.version == version)).first()
+        if not mv:
+            raise LookupError(f"Model {version} not found")
+        if mv.status == "rejected" and not force:
+            raise PermissionError(f"Model {version} did not pass evaluation: {mv.notes}")
+        if os.getenv("ENV", "development").lower() == "production":
+            # Four eyes: the person who trained a model cannot put it into production.
+            if not actor:
+                raise PermissionError("Promotion in production needs an identified approver")
+            if mv.created_by and actor == mv.created_by:
+                raise PermissionError("A model must be promoted by someone other than the person who trained it")
+        for other in session.exec(select(ModelVersion).where(ModelVersion.status == "champion")).all():
+            if other.version != version:
+                other.status = "retired"
+                session.add(other)
+        mv.status, mv.promoted_at, mv.promoted_by = "champion", datetime.now(timezone.utc).isoformat(), actor
+        session.add(mv)
+        session.commit()
+        session.refresh(mv)
+        self.invalidate()
+        return mv
+
+    def retire(self, session: Session, version: str) -> ModelVersion:
+        mv = session.exec(select(ModelVersion).where(ModelVersion.version == version)).first()
+        if not mv:
+            raise LookupError(f"Model {version} not found")
+        mv.status = "retired"
+        session.add(mv)
+        session.commit()
+        session.refresh(mv)
+        self.invalidate()
+        return mv
+
+    def champion(self, session: Session) -> Optional[ModelVersion]:
+        return session.exec(select(ModelVersion).where(ModelVersion.status == "champion")).first()
+
+    def _load_champion(self, session: Session):
+        """The champion model, re-checked every CHAMPION_RECHECK_SECONDS so a promotion or
+        rollback made on another replica takes effect everywhere without a restart."""
+        if self._checked and time.monotonic() - self._checked_at < CHAMPION_RECHECK_SECONDS:
+            return self._champion
+        with self._lock:
+            if self._checked and time.monotonic() - self._checked_at < CHAMPION_RECHECK_SECONDS:
+                return self._champion
+            mv = self.champion(session)
+            current = self._champion[0] if self._champion else None
+            if self._checked and (mv.version if mv else None) == current:
+                self._checked_at = time.monotonic()
+                return self._champion
+            loaded = None
+            if mv:
+                blob = mv.artifact
+                if blob is None and mv.path and Path(mv.path).exists():
+                    blob = Path(mv.path).read_bytes()
+                if blob is None:
+                    logger.error("Champion %s has no stored artifact; scoring without it", mv.version)
+                elif hashlib.sha256(blob).hexdigest() != mv.sha256:
+                    logger.error("Model %s failed its integrity check; not loading it", mv.version)
+                else:
+                    import joblib
+
+                    bundle = joblib.load(io.BytesIO(blob))  # the verified bytes, not a re-read file
+                    loaded = (mv.version, bundle["model"], bundle["codes"])
+            self._champion, self._checked, self._checked_at = loaded, True, time.monotonic()
+            return loaded
+
+    def predict(self, session: Session, amount: float, timestamp: Optional[str], channel: Optional[str],
+                reasons: List[Dict[str, Any]]) -> Optional[Tuple[str, float]]:
+        """``(version, probability)`` from the champion, or None when there is no champion."""
+        champ = self._load_champion(session)
+        if not champ:
+            return None
+        version, model, codes = champ
+        x = featurize(amount, timestamp, channel, reasons, codes)
+        return version, float(model.predict_proba([x])[0][1])
 
 
-def name_str(status: ModelStatus) -> str:
-    return status.value
+def as_dict(mv: ModelVersion) -> Dict[str, Any]:
+    return {
+        "version": mv.version, "status": mv.status, "algorithm": mv.algorithm,
+        "created_at": mv.created_at, "created_by": mv.created_by,
+        "promoted_at": mv.promoted_at, "promoted_by": mv.promoted_by,
+        "n_train": mv.n_train, "n_test": mv.n_test, "n_fraud": mv.n_fraud,
+        "data_from": mv.data_from, "data_to": mv.data_to,
+        "metrics": {k: v for k, v in json.loads(mv.metrics or "{}").items() if k != "drift_reference"},
+        "has_drift_reference": "drift_reference" in (mv.metrics or ""), "notes": mv.notes,
+    }
 
 
 model_registry = ModelRegistry()

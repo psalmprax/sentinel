@@ -18,11 +18,14 @@ dist/
 .vscode/
 .idea/
 
-# SQLite WAL sidecars
+# Local databases, SQLite sidecars & build output
+*.db
 *.db-journal
 *.db-wal
 *.db-shm
-
-# Compiled binaries
 sentinel-ng-go/sentinel-ng-go
+sentinel-ng-go/sentinel-go
 *.exe
+.pytest_cache/
+.ruff_cache/
+coverage/

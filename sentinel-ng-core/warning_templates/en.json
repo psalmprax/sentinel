@@ -1,0 +1,78 @@
+[
+  {
+    "code": "REMOTE_ACCESS",
+    "when": [
+      "REMOTE_ACCESS_TOOL",
+      "SCREEN_BEING_SHARED"
+    ],
+    "severity": "stop",
+    "title": "Someone may be able to see or control your phone",
+    "message": "A screen-sharing or remote-control app is running. Your bank will never ask you to install one or to share your screen. Close it and end any call before you continue.",
+    "confirm_label": "I understand, continue",
+    "cancel_label": "Cancel payment",
+    "language": "en"
+  },
+  {
+    "code": "SAFE_ACCOUNT_CALL",
+    "when": [
+      "SCAM_COACHING_PATTERN"
+    ],
+    "severity": "stop",
+    "title": "Is someone telling you to make this payment?",
+    "message": "Fraudsters pretend to be bank staff, police, EFCC or a relative and ask you to move money urgently or to a 'safe account'. If you are on a call, hang up and phone your bank on the number on the back of your card.",
+    "confirm_label": "Nobody asked me to, continue",
+    "cancel_label": "Cancel payment",
+    "language": "en"
+  },
+  {
+    "code": "REPORTED_RECEIVER",
+    "when": [
+      "CONSORTIUM_REPORTED",
+      "WATCHLIST_MATCH"
+    ],
+    "severity": "stop",
+    "title": "This account has been linked to fraud",
+    "message": "Other customers or banks have reported problems with this receiving account. Money sent to a fraudster is very hard to recover. Only continue if you know the person and have checked the account number with them directly.",
+    "confirm_label": "I know this person, continue",
+    "cancel_label": "Cancel payment",
+    "language": "en"
+  },
+  {
+    "code": "COLLECTION_ACCOUNT",
+    "when": [
+      "MULE_FAN_IN_PATTERN"
+    ],
+    "severity": "caution",
+    "title": "Many people have just paid this account",
+    "message": "This account has received money from many different people in the last day, which is how scam collection accounts behave. Check you know who you are paying before you continue.",
+    "confirm_label": "I know who I'm paying",
+    "cancel_label": "Cancel payment",
+    "language": "en"
+  },
+  {
+    "code": "URGENT_REQUEST",
+    "when": [
+      "SOCIAL_ENGINEERING_MARKER"
+    ],
+    "severity": "caution",
+    "title": "Urgent payment requests are a common scam",
+    "message": "Messages that pressure you to pay quickly — a prize, a blocked account, a family emergency — are how many scams start. Take a moment to check with the person another way.",
+    "confirm_label": "Continue",
+    "cancel_label": "Cancel payment",
+    "language": "en"
+  },
+  {
+    "code": "UNUSUAL_PAYMENT",
+    "when": [
+      "AMOUNT_SPIKE_VS_PROFILE",
+      "FIRST_TIME_BENEFICIARY"
+    ],
+    "all": true,
+    "severity": "caution",
+    "title": "This payment is unusual for you",
+    "message": "It is larger than your usual payments and goes to someone you have not paid before. Make sure you know and trust the receiver.",
+    "confirm_label": "Continue",
+    "cancel_label": "Cancel payment",
+    "language": "en"
+  }
+]

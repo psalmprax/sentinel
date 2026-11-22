@@ -39,7 +39,7 @@ class EntityLink(SQLModel, table=True):
     first_seen: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     last_seen: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     source: str = "transaction"                # transaction | registration | manual
-
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 class EntityResolutionService:
     """Identifier linking + union-find clustering over the entity graph."""
@@ -103,19 +103,25 @@ class EntityResolutionService:
         return {"links_added": added, "links_refreshed": max(updated, 0)}
 
     def link_from_transaction(self, txn: Transaction) -> None:
-        """Best-effort auto-linking on the scoring path — never blocks scoring."""
+        """Best-effort auto-linking on the scoring path — never blocks scoring.
+
+        The device and IP in a payment belong to the session that made it: the payer for an
+        outflow, the bank's own customer (the receiver) for an inflow. Linking the counterparty
+        too would tie every payee to all of its payers' devices, so every merchant would look
+        like shared infrastructure.
+        """
         try:
+            inflow = (getattr(txn, "direction", None) or "outflow") == "inflow"
+            account_id = txn.receiver_id if inflow else txn.sender_id
+            if not account_id:
+                return
             links = []
-            for party in ("sender_id", "receiver_id"):
-                account_id = getattr(txn, party, None)
-                if not account_id:
-                    continue
-                if txn.device_fingerprint:
-                    links.append({"account_id": account_id, "identifier_type": "DEVICE", "value": txn.device_fingerprint})
-                if txn.hardware_imei:
-                    links.append({"account_id": account_id, "identifier_type": "DEVICE", "value": txn.hardware_imei})
-                if txn.ip_address:
-                    links.append({"account_id": account_id, "identifier_type": "IP", "value": txn.ip_address})
+            if txn.device_fingerprint:
+                links.append({"account_id": account_id, "identifier_type": "DEVICE", "value": txn.device_fingerprint})
+            if txn.hardware_imei:
+                links.append({"account_id": account_id, "identifier_type": "DEVICE", "value": txn.hardware_imei})
+            if txn.ip_address:
+                links.append({"account_id": account_id, "identifier_type": "IP", "value": txn.ip_address})
             if links:
                 self.link_identifiers(links, source="transaction")
         except Exception as exc:
@@ -179,7 +185,7 @@ class EntityResolutionService:
 
             shared = []
             for (itype, ivalue), accounts in identifier_to_accounts.items():
-                overlap = cluster_member_overlap = set(accounts) & set(cluster_members)
+                cluster_member_overlap = set(accounts) & set(cluster_members)
                 if len(cluster_member_overlap) >= 2 and (itype, ivalue) in seed_ids:
                     shared.append({
                         "identifier_type": itype,

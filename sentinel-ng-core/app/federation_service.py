@@ -2,6 +2,7 @@
 Inter-Bank Federation Service
 Handles communication between banks in the SentinelNG federation.
 """
+import asyncio
 import json
 import logging
 from typing import List, Optional
@@ -80,9 +81,15 @@ class FederationService:
                 "timestamp": alert.created_at
             }
             
-            # Broadcast to all or specific banks
+            # Broadcast to all or specific banks, signed so receivers can tell a peer from a forger.
+            from .federation_crypto import FederationNotConfigured, sign
+
             subject = self.ALERT_BROADCAST if target_banks == "ALL" else f"federation.alerts.{target_banks}"
-            await self.broker.publish_event(subject, alert_payload)
+            try:
+                await self.broker.publish_event(subject, sign(alert_payload))
+            except FederationNotConfigured as exc:
+                logger.error("[FEDERATION] Alert %s kept locally only: %s", alert.id, exc)
+                return alert
             
             logger.info(f"[FEDERATION] Shared alert {alert.id} to {target_banks}: {alert_type} for {account_id}")
         
@@ -145,33 +152,40 @@ class FederationService:
                 "error": "Federation message broker is not connected",
             }
 
-        query_payload = {
-            "query_type": "ACCOUNT_LOOKUP",
-            "account_id": account_id,
-            "requesting_bank": requesting_bank_code,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
+        from .federation_crypto import FederationNotConfigured, sign, verify
+
+        try:
+            query_payload = sign({
+                "query_type": "ACCOUNT_LOOKUP",
+                "account_id": account_id,
+                "requesting_bank": requesting_bank_code,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+        except FederationNotConfigured as exc:
+            return {**base_result, "status": "FEDERATION_NOT_CONFIGURED", "error": str(exc)}
 
         timeout_seconds = float(__import__("os").getenv("FEDERATION_QUERY_TIMEOUT_SECONDS", "3"))
-        mule_cluster_hits = 0
-        known_alerts = []
-        responded = 0
 
-        for _node, node_bank_code in nodes:
+        async def ask(node_bank_code: str):
             try:
                 reply = await self.broker.request(
-                    f"{self.QUERY_SUBJECT}.{node_bank_code}",
-                    query_payload,
-                    timeout_seconds=timeout_seconds,
-                )
+                    f"{self.QUERY_SUBJECT}.{node_bank_code}", query_payload, timeout_seconds=timeout_seconds)
             except TimeoutError:
                 logger.warning("[FEDERATION] Node %s did not answer account lookup", node_bank_code)
-                continue
-            if not isinstance(reply, dict):
-                continue
-            responded += 1
-            mule_cluster_hits += int(reply.get("mule_cluster_hits", 0) or 0)
-            known_alerts.extend(reply.get("known_alerts", []) or [])
+                return None
+            except Exception as exc:  # one broken peer must not fail the whole lookup
+                logger.warning("[FEDERATION] Lookup to %s failed: %s", node_bank_code, exc)
+                return None
+            if not verify(reply, in_reply_to=query_payload["nonce"]):
+                logger.warning("[FEDERATION] Dropped an unauthenticated or stale reply for %s", node_bank_code)
+                return None
+            return reply
+
+        # All peers at once: the lookup takes one timeout, not one per bank.
+        replies = [r for r in await asyncio.gather(*(ask(code) for _node, code in nodes)) if r is not None]
+        responded = len(replies)
+        mule_cluster_hits = sum(int(r.get("mule_cluster_hits", 0) or 0) for r in replies)
+        known_alerts = [a for r in replies for a in (r.get("known_alerts") or [])]
 
         if responded == 0:
             return {

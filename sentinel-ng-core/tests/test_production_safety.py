@@ -18,7 +18,7 @@ def production_env(monkeypatch, tmp_path):
     }))
     values = {
         "ENV": "production",
-        "SENTINEL_API_KEY": "test-api-key",
+        "SENTINEL_API_KEY": "prod-test-master-key-0123456789abcdef",
         "JWT_SECRET": "x" * 32,
         "DATABASE_URL": "postgresql://user:pass@db:5432/sentinel?sslmode=verify-full",
         "NATS_URL": "tls://nats:4222",
@@ -26,6 +26,7 @@ def production_env(monkeypatch, tmp_path):
         "CORS_ALLOWED_ORIGINS": "https://bank.example",
         "SENTINEL_LLM_PROVIDER": "none",
         "KYC_WATCHLIST_PATH": str(watchlist),
+        "SENTINEL_EXPERIMENTAL": "false",
     }
     for key, value in values.items():
         monkeypatch.setenv(key, value)
@@ -87,3 +88,38 @@ async def test_external_adapters_fail_closed_without_provider(monkeypatch, tmp_p
     result = await verifier.verify("12345678901")
     assert result.is_verified is False
     assert result.error == "NIBSS_BVN_PROVIDER_NOT_CONFIGURED"
+
+
+def test_weak_master_key_rejected(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("SENTINEL_API_KEY", "short")
+    with pytest.raises(ConfigurationError, match="at least 32"):
+        validate_production_config()
+
+
+def test_plain_http_origin_rejected(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://bank.example,http://intranet.bank")
+    with pytest.raises(ConfigurationError, match="https://"):
+        validate_production_config()
+
+
+def test_previous_key_needs_a_cutoff(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("SENTINEL_API_KEY_PREVIOUS", "old-key-0123456789abcdef0123456789")
+    monkeypatch.delenv("SENTINEL_API_KEY_PREVIOUS_UNTIL", raising=False)
+    with pytest.raises(ConfigurationError, match="PREVIOUS_UNTIL"):
+        validate_production_config()
+
+
+def test_notifications_accept_any_real_channel(monkeypatch, tmp_path):
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("NOTIFICATIONS_ENABLED", "true")
+    for var in ("SMS_PROVIDER", "SMTP_HOST", "NOTIFICATION_PROVIDER_URL"):
+        monkeypatch.delenv(var, raising=False)
+    with pytest.raises(ConfigurationError, match="NOTIFICATIONS_ENABLED"):
+        validate_production_config()
+    monkeypatch.setenv("SMS_PROVIDER", "termii")
+    monkeypatch.setenv("TERMII_API_KEY", "k")
+    monkeypatch.setenv("TERMII_SENDER_ID", "BANK")
+    validate_production_config()

@@ -21,7 +21,8 @@ from sqlmodel import Field, SQLModel
 
 logger = logging.getLogger("sentinel.behavioral")
 
-MIN_SAMPLES_FOR_BASELINE = int(os.getenv("BEHAVIOR_MIN_SAMPLES", "5"))
+# A baseline needs this many separate sessions (one long session is one person on one day).
+MIN_SAMPLES_FOR_BASELINE = int(os.getenv("BEHAVIOR_MIN_SESSIONS", os.getenv("BEHAVIOR_MIN_SAMPLES", "5")))
 ANOMALY_Z_THRESHOLD = float(os.getenv("BEHAVIOR_ANOMALY_Z", "3.0"))
 
 # metric key -> (telemetry field with raw samples)
@@ -42,7 +43,7 @@ class BehaviorProfile(SQLModel, table=True):
     # JSON-encoded {metric: [mean, M2]} Welford accumulators
     stats_json: str = "{}"
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 def _robust_stats(samples: List[float]) -> Optional[Dict[str, float]]:
     """Median/MAD-based center and spread — robust to single-session outliers."""
@@ -109,14 +110,17 @@ class BehavioralBiometricsService:
         with Session(engine) as db:
             profile = db.get(BehaviorProfile, account_id)
             buffer: Dict[str, List[float]] = {}
+            sessions = 0
             if profile is not None:
                 try:
                     stored = json.loads(profile.stats_json)
                     buffer = stored.get("recent", {})
+                    sessions = int(stored.get("sessions", 0))
                     if not isinstance(buffer, dict):
                         buffer = {}
                 except (ValueError, TypeError):
                     buffer = {}
+            sessions += 1
 
             for key, samples in metrics.items():
                 recent = list(buffer.get(key, []))[-200:]  # bounded recency window
@@ -133,7 +137,7 @@ class BehavioralBiometricsService:
 
             if profile is None:
                 profile = BehaviorProfile(account_id=account_id)
-            profile.stats_json = json.dumps({"stats": stats, "recent": buffer})
+            profile.stats_json = json.dumps({"stats": stats, "recent": buffer, "sessions": sessions})
             profile.sample_count = sum(len(v) for v in buffer.values())
             profile.updated_at = datetime.now(timezone.utc).isoformat()
             db.add(profile)
@@ -145,16 +149,18 @@ class BehavioralBiometricsService:
             "session_id": session_id,
             "account_id": account_id,
             "metrics_seen": sorted(metrics.keys()),
-            "baseline_active": self._baseline_active(stats),
+            "baseline_active": self._baseline_active(stats, sessions),
+            "sessions_observed": sessions,
             "total_samples": total_samples,
         }
 
     @staticmethod
-    def _baseline_active(stats: Dict) -> bool:
+    def _baseline_active(stats: Dict, sessions: int) -> bool:
+        """Enough separate sessions, each metric with enough samples. Counting keystrokes instead
+        of sessions would let one session of a few keystrokes become the baseline."""
         if not stats:
             return False
-        sessions_observed = min(s["n"] for s in stats.values())
-        return sessions_observed >= MIN_SAMPLES_FOR_BASELINE and len(stats) >= 1
+        return sessions >= MIN_SAMPLES_FOR_BASELINE and min(s["n"] for s in stats.values()) >= MIN_SAMPLES_FOR_BASELINE
 
     def analyze(self, account_id: str, telemetry: Dict) -> Dict:
         """
@@ -169,16 +175,18 @@ class BehavioralBiometricsService:
         import json
 
         stats: Dict = {}
+        sessions = 0
         with Session(engine) as db:
             profile = db.get(BehaviorProfile, account_id)
             if profile is not None:
                 try:
                     stored = json.loads(profile.stats_json)
                     stats = stored.get("stats", {})
+                    sessions = int(stored.get("sessions", 0))
                 except (ValueError, TypeError):
                     stats = {}
 
-        if not self._baseline_active(stats):
+        if not self._baseline_active(stats, sessions):
             return {
                 "account_id": account_id,
                 "available": False,

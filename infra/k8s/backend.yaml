@@ -1,3 +1,7 @@
+# readOnlyRootFilesystem: the app writes only to /tmp, /app/models (legacy model files; outcome-trained
+# models live in the database) and, for the backend, the shared attachment volume.
+# Case evidence must be readable from every replica: the claim is ReadWriteMany (e.g. EFS, Filestore,
+# Azure Files, CephFS); set storageClassName for your cluster.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,6 +18,13 @@ spec:
       labels:
         app: sentinel-backend
     spec:
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app: sentinel-backend
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -57,14 +68,15 @@ spec:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities:
-            drop: ["ALL"]
+            drop:
+            - ALL
         resources:
           limits:
-            cpu: "1000m"
-            memory: "1Gi"
+            cpu: 1000m
+            memory: 1Gi
           requests:
-            cpu: "250m"
-            memory: "512Mi"
+            cpu: 250m
+            memory: 512Mi
         livenessProbe:
           httpGet:
             path: /health
@@ -79,6 +91,27 @@ spec:
           initialDelaySeconds: 15
           periodSeconds: 10
           timeoutSeconds: 5
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: models
+          mountPath: /app/models
+        - name: kyc-watchlist
+          mountPath: /etc/sentinel/kyc
+          readOnly: true
+        - name: attachments
+          mountPath: /data/attachments
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: models
+        emptyDir: {}
+      - name: kyc-watchlist
+        configMap:
+          name: sentinel-kyc-watchlist
+      - name: attachments
+        persistentVolumeClaim:
+          claimName: sentinel-attachments
 ---
 apiVersion: v1
 kind: Service
@@ -88,7 +121,18 @@ spec:
   selector:
     app: sentinel-backend
   ports:
-    - protocol: TCP
-      port: 8000
-      targetPort: 8000
+  - protocol: TCP
+    port: 8000
+    targetPort: 8000
   type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sentinel-attachments
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 20Gi

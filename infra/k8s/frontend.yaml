@@ -1,3 +1,4 @@
+# Read-only root filesystem: nginx writes only to the emptyDir volumes below.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,12 +24,13 @@ spec:
         image: sentinel-registry.local/frontend:2.0.1
         imagePullPolicy: IfNotPresent
         ports:
-        - containerPort: 80
+        - containerPort: 8080
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities:
-            drop: ["ALL"]
+            drop:
+            - ALL
         resources:
           requests:
             cpu: 50m
@@ -39,11 +41,21 @@ spec:
         readinessProbe:
           httpGet:
             path: /
-            port: 80
+            port: 8080
         livenessProbe:
           httpGet:
             path: /
-            port: 80
+            port: 8080
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: nginx-cache
+          mountPath: /var/cache/nginx
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: nginx-cache
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
@@ -53,6 +65,6 @@ spec:
   selector:
     app: sentinel-frontend
   ports:
-    - port: 80
-      targetPort: 80
+  - port: 80
+    targetPort: 8080
   type: ClusterIP

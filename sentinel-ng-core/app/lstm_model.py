@@ -309,8 +309,8 @@ class SequenceFraudDetector:
     def _load(self):
         try:
             if LSTM_PATH.exists():
-                with open(LSTM_PATH, "rb") as f:
-                    data = pickle.load(f)
+                from .model_governance import load_verified_artifact
+                data = load_verified_artifact(LSTM_PATH, "lstm")
                 self.lstm = data["lstm"]
                 self.output_weights = data["output_weights"]
                 self.output_bias = data["output_bias"]

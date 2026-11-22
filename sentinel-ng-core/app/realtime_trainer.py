@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .ml_pipeline import FraudModelTrainer, FEATURE_NAMES, MODEL_DIR
+from .ml_pipeline import FEATURE_NAMES, MODEL_DIR
 from .ensemble_scorer import EnsembleScorer
 from .feature_engineering import feature_extractor
 

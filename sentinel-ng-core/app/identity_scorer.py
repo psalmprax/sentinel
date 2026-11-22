@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+from datetime import datetime
 from typing import List, Tuple, Optional
 
 import httpx
@@ -46,7 +47,12 @@ class IdentityScorer:
 
         # 1. NIBSS BVN Watchlist Check
         bvn_res = await self.bvn_verifier.verify(bvn, phone=phone)
-        if bvn_res.is_verified:
+        if not getattr(bvn_res, "available", True):
+            # NIBSS could not answer: say so, and hold the onboarding for review rather than
+            # calling the customer's BVN "failed" (or waving it through as clean).
+            score += 20
+            flags.append(f"BVN_VERIFICATION_UNAVAILABLE:{bvn_res.error or 'UNKNOWN'}")
+        elif bvn_res.is_verified:
             details = bvn_res.bvn_details
             if details and details.watch_listed:
                 score += 80
@@ -88,13 +94,13 @@ class IdentityScorer:
         if bvn_res.is_verified and bvn_res.bvn_details:
             reg_date_str = bvn_res.bvn_details.registration_date
             try:
-                reg_date = datetime.strptime(reg_date_str, "%Y-%m-%d")
+                reg_date = datetime.strptime(str(reg_date_str)[:10], "%Y-%m-%d")
                 age_days = (datetime.now() - reg_date).days
-                if age_days < 30: # Account recently created - higher risk for immediate fraud
+                if age_days < 30:  # BVN registered recently: higher risk of immediate fraud
                     score += 15
                     flags.append("RECENT_BVN_REGISTRATION")
-            except:
-                pass
+            except (TypeError, ValueError):
+                flags.append("BVN_REGISTRATION_DATE_UNREADABLE")
 
         # Cap score at 100
         score = min(score, 100)
