@@ -130,6 +130,9 @@ Per `anti_hullicination.md`, a pack is **implemented** only with passing integra
 | `eu` | European Union (SEPA) | EUR | EU, UN | Verification of Payee (IBAN checked) | goAML ZIP |
 | `uk` | United Kingdom | GBP | UK Sanctions List, UN | Confirmation of Payee | UK SAR worksheet |
 | `us` | United States | USD | OFAC, UN | Account-ownership check | FinCEN SAR worksheet |
+| `in` | India | INR | UN, UAPA list (CUSTOM) | Generic name check | STR worksheet (FIU-IND FINnet) |
+| `br` | Brazil | BRL | UN, CUSTOM | DICT name check | STR worksheet (COAF SISCOAF); Pix night limit on |
+| `ke` | Kenya | KES | UN, CUSTOM | Generic name check | goAML (FRC) |
 | `intl` | Any other market | `SENTINEL_REPORTING_CURRENCY` | `SENTINEL_SANCTIONS_LISTS` (default UN) | Generic name check | goAML ZIP |
 
 Every pack can also export goAML (`GET /v1/admin/regulatory/export?format=goaml`).

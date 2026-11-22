@@ -97,6 +97,10 @@ class Signals(BaseModel):
     hidden_ms: Optional[int] = PField(None, ge=0, le=86_400_000)
     timezone: Optional[str] = PField(None, max_length=64)
     language: Optional[str] = PField(None, max_length=32)
+    # Coaching cues: a victim on the phone pauses to listen and types details as they are read out
+    payee_added_this_session: Optional[bool] = None
+    longest_pause_ms: Optional[int] = PField(None, ge=0, le=86_400_000)   # longest gap between inputs
+    beneficiary_typing: Optional[TypingRhythm] = None                    # rhythm on the account-number field
 
     @field_validator("remote_access_apps", "pasted_fields")
     @classmethod
@@ -162,6 +166,7 @@ SESSION_REASON_TEXT = {
 
 COACHING_CONTEXT = {"FIRST_TIME_BENEFICIARY", "AMOUNT_SPIKE_VS_PROFILE", "SOCIAL_ENGINEERING_MARKER",
                     "SCAM_NARRATIVE", "PAYEE_NAME_MISMATCH", "ACCOUNT_DRAIN", "REFUND_REQUEST_PATTERN",
+                    "IMPERSONATING_PAYEE_NAME", "AT_LIMIT_PAYMENT", "REFUND_WITHOUT_RECEIPT",
                     "MULE_FAN_IN_PATTERN", "CONSORTIUM_REPORTED"}
 
 
@@ -219,7 +224,25 @@ def session_reasons(signals: Optional[Dict[str, Any]], context_codes: set, make_
                                       f"({signals['hidden_ms'] // 1000} s away) during the payment"))
         pressure = pressure or bool(pasted)
 
+    # Coaching cues (each has innocent explanations: they weigh little alone and mostly add context)
+    typing = signals.get("beneficiary_typing") or {}
+    dictated = (typing.get("keystrokes") or 0) >= 6 and (typing.get("mean_interval_ms") or 0) >= 900
+    if dictated:
+        out.append(make_reason("DICTATED_PAYEE_DETAILS", 8, detail=(
+            f"Account number typed one character at a time (about {typing['mean_interval_ms'] / 1000:.1f} s per "
+            "key), as if read out by someone else")))
+    hesitated = (signals.get("longest_pause_ms") or 0) >= 15_000
+    if hesitated:
+        out.append(make_reason("HESITATION_ON_PAYMENT", 5, detail=(
+            f"Paused {signals['longest_pause_ms'] // 1000} s on the payment screen")))
+    if signals.get("payee_added_this_session"):
+        out.append(make_reason("PAYEE_ADDED_IN_SESSION", 5, detail="The payee was added in this same session"))
+    if signals.get("on_call") and (dictated or hesitated):
+        pressure = True  # on a call, and behaving like someone being talked through it
+
     context = context_codes & COACHING_CONTEXT
+    if signals.get("payee_added_this_session"):
+        context = context | {"PAYEE_ADDED_IN_SESSION"}
     if pressure and context:
         out.append(make_reason("SCAM_COACHING_PATTERN", 15,
                                detail="Pressure signals during the session plus "

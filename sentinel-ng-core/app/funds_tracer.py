@@ -12,12 +12,11 @@ customer accounts automatically on a heuristic path requires an explicit
 operator opt-in per trace.
 """
 import logging
-import time
-from collections import deque
 from datetime import datetime, timedelta, timezone
+import os
 from typing import Dict, List, Optional, Set
 
-from sqlmodel import Session, select
+from sqlmodel import Field, Session, SQLModel, select
 
 from .graph_store import GraphEdge
 from .database import engine
@@ -27,6 +26,35 @@ logger = logging.getLogger("sentinel.funds_tracer")
 
 MAX_HOPS_HARD_LIMIT = 5
 MAX_ACCOUNTS_PER_TRACE = 200
+MAX_BRANCHES_PER_TRACE = 2000
+
+
+class RecoveryHold(SQLModel, table=True):
+    """A time-limited block on traced fraud money still sitting in an account (MED 2.0 style): the
+    amount, not the whole account. Payments out of the account go to review while it is active."""
+    __tablename__ = "recovery_hold"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: str = Field(index=True, max_length=128)
+    amount: float                                    # in the reporting currency
+    origin_transaction_id: str = Field(index=True, max_length=128)
+    case_reference: Optional[str] = Field(default=None, max_length=128)
+    hop: int = 1
+    status: str = Field(default="ACTIVE", index=True, max_length=16)   # ACTIVE | RELEASED | RETURNED | EXPIRED
+    expires_at: str = Field(index=True)
+    created_by: Optional[str] = Field(default=None, max_length=128)
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    closed_by: Optional[str] = Field(default=None, max_length=128)
+    closed_at: Optional[str] = None
+    note: Optional[str] = Field(default=None, max_length=1000)
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+
+
+def active_holds(session: Session, account_id: str) -> List[RecoveryHold]:
+    now = datetime.now(timezone.utc).isoformat()
+    return list(session.exec(select(RecoveryHold).where(
+        RecoveryHold.account_id == account_id, RecoveryHold.status == "ACTIVE",
+        RecoveryHold.expires_at > now)).all())
 
 
 class FundsTracer:
@@ -70,10 +98,33 @@ class FundsTracer:
         self,
         transaction_id: str,
         max_hops: int = 3,
-        value_decay_threshold: float = 0.5,
+        value_decay_threshold: float = 0.1,
         lookback_hours: int = 72,
     ) -> Dict:
+        """Follow the money forward from a fraudulent payment, the way Brazil's MED 2.0 traces up to
+        five layers of accounts.
+
+        * **Time-ordered**: a payment only carries traced money if it left the account *after* that
+          money arrived, and within ``lookback_hours`` of it (the follow window, per hop).
+        * **Amount-tracked, splits included**: each account's outgoing payments consume the traced
+          money first-in-first-out, so a mule splitting 1,000,000 into five transfers of 200,000 is
+          followed down every branch. A payment carrying under ``value_decay_threshold`` of the
+          traced money is treated as the holder's own spending, unless the account is scattering the
+          money (three or more payments moving at least half of it).
+        * Reports, per account, how much traced money arrived, left, and is still there to block.
+        """
+        import heapq
+
         max_hops = min(max(max_hops, 1), MAX_HOPS_HARD_LIMIT)
+        min_share = min(max(value_decay_threshold, 0.0), 1.0)
+        window = timedelta(hours=max(lookback_hours, 1))
+
+        def _parse(ts_str: Optional[str]) -> Optional[datetime]:
+            try:
+                parsed = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+            except (ValueError, AttributeError, TypeError):
+                return None
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
         with Session(self.engine) as session:
             origin = session.exec(
@@ -88,74 +139,102 @@ class FundsTracer:
                 }
 
             origin_amount = float(origin.amount)
-            cutoff = datetime.now(timezone.utc) - timedelta(hours=max(lookback_hours, 0))
-            # The timestamp column may hold naive ISO strings; normalize the
-            # comparison by treating naive values as UTC.
-            def _parse(ts_str: str) -> Optional[datetime]:
-                try:
-                    parsed = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                except (ValueError, AttributeError):
-                    return None
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone.utc)
-                return parsed
-
+            origin_time = _parse(origin.timestamp) or _parse(origin.created_at) or datetime.now(timezone.utc)
             paths: List[Dict] = []
-            visited: Set[str] = {origin.sender, origin.receiver}
-            queue = deque()
-            queue.append({
-                "account": origin.receiver,
-                "amount": origin_amount,
-                "hop": 1,
-                "path": [origin.sender, origin.receiver],
-                "txn_ids": [origin.transaction_id],
-            })
-
-            touched: Set[str] = {origin.sender, origin.receiver}
-
-            while queue:
-                node = queue.popleft()
-                if node["hop"] > max_hops or len(touched) >= MAX_ACCOUNTS_PER_TRACE:
-                    continue
-
-                outgoing = self._load_edges(session, node["account"], "out", cutoff)
-                for edge in outgoing:
-                    if edge.receiver in visited:
-                        continue
-                    visited.add(edge.receiver)
-                    forwarded_ratio = float(edge.amount) / node["amount"] if node["amount"] else 0.0
-                    if forwarded_ratio < value_decay_threshold:
-                        continue  # unrelated spending, not layering
-                    touched.add(edge.receiver)
-                    hop_path = {
-                        "hops": node["hop"],
-                        "path": node["path"] + [edge.receiver],
-                        "txn_ids": node["txn_ids"] + [edge.transaction_id],
+            accounts: Dict[str, Dict] = {}
+            counter = 0
+            # (arrival time, tiebreak, account, traced amount, hop, path, txn ids)
+            queue = [(origin_time, counter, origin.receiver, origin_amount, 1,
+                      [origin.sender, origin.receiver], [origin.transaction_id])]
+            while queue and len(accounts) < MAX_ACCOUNTS_PER_TRACE:
+                arrived, _, account, traced, hop, path, txn_ids = heapq.heappop(queue)
+                entry = accounts.setdefault(account, {"account": account, "hop": hop, "traced_in": 0.0,
+                                                      "forwarded": 0.0, "retained": 0.0,
+                                                      "first_arrival": arrived.isoformat()})
+                entry["traced_in"] += traced
+                entry["hop"] = min(entry["hop"], hop)
+                outflows = []
+                if hop <= max_hops:
+                    for edge in self._load_edges(session, account, "out", None):
+                        when = _parse(edge.timestamp) or _parse(edge.created_at)
+                        if when is None or when < arrived or when > arrived + window:
+                            continue
+                        if edge.transaction_id in txn_ids or edge.receiver in path:
+                            continue  # the payment that brought the money, or money going back up the chain
+                        outflows.append((when, edge))
+                outflows.sort(key=lambda item: (item[0], item[1].transaction_id))
+                remaining, takes = traced, []
+                for when, edge in outflows:
+                    if remaining <= 0:
+                        break
+                    take = min(float(edge.amount), remaining)
+                    remaining -= take
+                    takes.append((when, edge, take))
+                scattering = len(takes) >= 3 and sum(t for _, _, t in takes) >= 0.5 * traced
+                forwarded = 0.0
+                for when, edge, take in takes:
+                    if take < min_share * traced and not scattering:
+                        continue  # the holder's own spending, not the traced money
+                    forwarded += take
+                    paths.append({
+                        "hops": hop,
+                        "path": path + [edge.receiver],
+                        "txn_ids": txn_ids + [edge.transaction_id],
                         "origin_amount": round(origin_amount, 2),
-                        "final_amount": round(float(edge.amount), 2),
-                        "value_retained_pct": round(forwarded_ratio * 100, 1),
+                        "final_amount": round(take, 2),
+                        "value_retained_pct": round(100 * take / origin_amount, 1) if origin_amount else 0.0,
                         "last_hop_timestamp": edge.timestamp,
-                    }
-                    paths.append(hop_path)
-                    queue.append({
-                        "account": edge.receiver,
-                        "amount": float(edge.amount),
-                        "hop": node["hop"] + 1,
-                        "path": node["path"] + [edge.receiver],
-                        "txn_ids": node["txn_ids"] + [edge.transaction_id],
                     })
+                    counter += 1
+                    if counter > MAX_BRANCHES_PER_TRACE:
+                        continue  # bound the work on very bushy graphs; the paths so far are reported
+                    heapq.heappush(queue, (when, counter, edge.receiver, take, hop + 1, path + [edge.receiver],
+                                           txn_ids + [edge.transaction_id]))
+                entry["forwarded"] += forwarded
+                entry["retained"] += traced - forwarded
 
+        for entry in accounts.values():
+            for key in ("traced_in", "forwarded", "retained"):
+                entry[key] = round(entry[key], 2)
+        holding = sorted((a for a in accounts.values() if a["retained"] > 0.005), key=lambda a: -a["retained"])
         return {
             "status": "TRACED",
+            "method": "time-ordered, first-in-first-out (splits followed)",
             "origin_transaction_id": transaction_id,
             "origin_amount": round(origin_amount, 2),
             "max_hops": max_hops,
-            "value_decay_threshold": value_decay_threshold,
+            "value_decay_threshold": min_share,
             "lookback_hours": lookback_hours,
             "layering_paths": sorted(paths, key=lambda p: p["hops"]),
-            "accounts_touched": len(touched),
+            "accounts": sorted(accounts.values(), key=lambda a: (a["hop"], -a["traced_in"])),
+            "still_held": holding,
+            "recoverable_total": round(sum(a["retained"] for a in holding), 2),
+            "accounts_touched": len(accounts) + 1,
             "traced_at": datetime.now(timezone.utc).isoformat(),
         }
+
+    def hold_traced_amounts(self, trace_result: Dict, case_reference: str = "", actor: Optional[str] = None,
+                            days: Optional[float] = None, exclude: Set[str] = frozenset()) -> List[Dict]:
+        """Block the traced money still in each account, for ``days`` (RECOVERY_HOLD_DAYS, default
+        11, the MED 2.0 limit). Safer than freezing: a merchant or bystander paid with traced money
+        keeps using the rest of their account."""
+        days = float(days if days is not None else os.getenv("RECOVERY_HOLD_DAYS", "11"))
+        expires = (datetime.now(timezone.utc) + timedelta(days=max(days, 0.01))).isoformat()
+        placed: List[Dict] = []
+        with Session(self.engine) as session:
+            for entry in trace_result.get("still_held", [])[:50]:
+                if entry["account"] in exclude or entry["retained"] <= 0:
+                    continue
+                hold = RecoveryHold(account_id=entry["account"], amount=entry["retained"],
+                                    origin_transaction_id=trace_result["origin_transaction_id"],
+                                    case_reference=case_reference or None, hop=entry["hop"], expires_at=expires,
+                                    created_by=actor)
+                session.add(hold)
+                session.flush()
+                placed.append({"id": hold.id, "account_id": hold.account_id, "amount": hold.amount,
+                               "hop": hold.hop, "expires_at": expires})
+            session.commit()
+        return placed
 
     def freeze_downstream_accounts(self, trace_result: Dict, exclude: Set[str]) -> Dict[str, str]:
         """

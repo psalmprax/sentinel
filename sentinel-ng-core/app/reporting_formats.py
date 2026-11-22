@@ -403,6 +403,34 @@ def uk_sar_csv(session: Session, start_date: Optional[str] = None, end_date: Opt
     return out.getvalue()
 
 
+def str_worksheet_csv(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None) -> str:
+    """Generic suspicious-transaction worksheet for FIUs with their own portals (FIU-IND FINnet, COAF SISCOAF)."""
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["case_reference", "transaction_id", "date", "amount", "currency", "amount_reporting",
+                     "sender_account", "sender_name", "receiver_account", "receiver_name", "receiver_country",
+                     "channel", "typology", "indicators", "narrative"])
+    for report, txn, assessment in confirmed_cases(session, start_date, end_date):
+        typ = _typology(assessment)
+        indicators = ";".join(r["code"] for r in (stored_reasons(assessment) if assessment else [])
+                              if r.get("points", 0) > 0)
+        writer.writerow([report.id or "", txn.transaction_id, (txn.timestamp or "")[:10], f"{txn.amount:.2f}",
+                         txn.currency, f"{amount_in_reporting(txn):.2f}", txn.sender_id, txn.sender_name or "",
+                         txn.receiver_id, txn.receiver_name or "", txn.receiver_country or "", txn.channel,
+                         typ["name"] if typ else "", indicators, (report.narrative or "").replace("\n", " ")[:4000]])
+    return out.getvalue()
+
+
+class STRWorksheetReporter:
+    media_type, extension = "text/csv", "csv"
+
+    def __init__(self, fiu: str = "FIU"):
+        self.fiu = fiu
+
+    def export_regulatory_csv(self, session, start_date=None, end_date=None) -> str:
+        return str_worksheet_csv(session, start_date, end_date)
+
+
 class GoAMLReporter:
     media_type, extension = "application/zip", "zip"
 
@@ -433,4 +461,4 @@ class UKSARReporter:
 
 
 FORMATS = {"goaml": GoAMLReporter, "fincen": FinCENSARXMLReporter, "fincen_worksheet": FinCENSARReporter,
-           "uk_sar": UKSARReporter}
+           "uk_sar": UKSARReporter, "str_worksheet": STRWorksheetReporter}

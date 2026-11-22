@@ -78,7 +78,7 @@ from . import compliance, consortium, model_registry, payment_controls, session_
 from . import model_governance  # noqa: E402,F401
 from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
 from . import shadow_replay  # noqa: E402,F401
-from . import fx, sanctions  # noqa: E402,F401  (shared exchange rates, sanctions lists)
+from . import funds_tracer, fx, sanctions  # noqa: E402,F401  (recovery holds, shared rates, sanctions lists)
 from .oauth2 import oauth2_service  # noqa: E402
 from .graph_store import graph_store as _graph_store  # noqa: E402
 from .payment_hold import payment_hold_service as _payment_hold_service  # noqa: E402

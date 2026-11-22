@@ -60,8 +60,9 @@ CATALOGUE: List[Typology] = [
     _t("SAFE_ACCOUNT", "Safe-account / bank impersonation", APP,
        "A caller posing as the bank's fraud team, police or regulator says the account is compromised and has the "
        "customer move money to a 'safe account'.",
-       ["SCAM_COACHING_PATTERN", "SCAM_NARRATIVE:SAFE_ACCOUNT", "ACCOUNT_DRAIN", "ACTIVE_CALL_DURING_PAYMENT",
-        "PAYEE_NAME_MISMATCH", "FIRST_TIME_BENEFICIARY", "REMOTE_ACCESS_TOOL"],
+       ["SCAM_COACHING_PATTERN", "SCAM_NARRATIVE:SAFE_ACCOUNT", "ACCOUNT_DRAIN", "IMPERSONATING_PAYEE_NAME",
+        "ACTIVE_CALL_DURING_PAYMENT", "DICTATED_PAYEE_DETAILS", "AT_LIMIT_PAYMENT", "PAYEE_NAME_MISMATCH",
+        "FIRST_TIME_BENEFICIARY", "REMOTE_ACCESS_TOOL"],
        data=["session SDK", "sender_balance"],
        warning="Your bank will never ask you to move money to keep it safe. Hang up and call the number on your card."),
     _t("POLICE_GOV_IMPERSONATION", "Police, tax or government impersonation", APP,
@@ -142,12 +143,12 @@ CATALOGUE: List[Typology] = [
     _t("ACCIDENTAL_PAYMENT", "'Sent to you by mistake' reversal scam", APP,
        "Money arrives (often stolen, or a fake alert is sent) and the victim is pressed to 'send it back' to a "
        "different account; the victim becomes a mule or loses their own money.",
-       ["REFUND_REQUEST_PATTERN", "SCAM_NARRATIVE:REFUND", "FIRST_TIME_BENEFICIARY"],
+       ["REFUND_REQUEST_PATTERN", "REFUND_WITHOUT_RECEIPT", "SCAM_NARRATIVE:REFUND", "FIRST_TIME_BENEFICIARY"],
        regions=("GLOBAL", "NG", "KE", "GH", "IN"), rails=("NIP", "M-PESA", "UPI"),
        warning="If money arrived by mistake, ask your bank to reverse it. Never send it on to another account."),
     _t("FAKE_ALERT", "Fake credit alert / fake payment confirmation", APP,
        "A buyer shows a forged SMS or screenshot of a payment that never happened and takes the goods or 'refund'.",
-       ["REFUND_REQUEST_PATTERN", "SCAM_NARRATIVE:REFUND"],
+       ["REFUND_WITHOUT_RECEIPT", "REFUND_REQUEST_PATTERN", "SCAM_NARRATIVE:REFUND"],
        regions=("NG", "GH", "KE", "IN", "GLOBAL"),
        warning="Check your balance in your banking app, never an SMS or screenshot, before handing over goods."),
     _t("RECOVERY", "Recovery scam (re-victimisation)", APP,
@@ -170,7 +171,7 @@ CATALOGUE: List[Typology] = [
        warning="Legitimate lenders take fees out of the loan; they never ask you to pay before you receive it."),
     _t("REQUEST_TO_PAY_SCAM", "Collect-request / QR 'receive money' scam", APP,
        "The victim is told to approve a payment request or scan a QR code 'to receive money', and pays instead.",
-       ["REQUEST_TO_PAY_NEW_REQUESTER", "SCAM_NARRATIVE:PRIZE", "SCAM_NARRATIVE:REFUND"],
+       ["REQUEST_TO_PAY_NEW_REQUESTER", "IMPERSONATING_PAYEE_NAME", "SCAM_NARRATIVE:PRIZE", "SCAM_NARRATIVE:REFUND"],
        regions=("IN", "BR", "GLOBAL"), rails=("UPI", "PIX", "RTP"), data=["initiation"],
        warning="Approving a request or scanning a code always sends money. You never need to do it to receive money."),
     _t("QR_SWAP", "QR code swap ('quishing')", APP,
@@ -179,9 +180,24 @@ CATALOGUE: List[Typology] = [
        regions=("GLOBAL",), rails=("PIX", "UPI", "NQR", "PAYNOW"), data=["initiation", "payee_name_verdict"],
        warning="Check the name shown before you confirm a QR payment.",
        prior=0.6),  # a name mismatch alone is far more often another scam; QR context confirms it
+    _t("DIGITAL_ARREST", "'Digital arrest' (police, CBI, customs or RBI impersonation on a video call)", APP,
+       "The victim is told they are under investigation (a parcel with drugs, Aadhaar misuse, money laundering) "
+       "and kept on a video call for hours or days, paying 'verification' or 'safe custody' amounts to mule accounts.",
+       ["SCAM_NARRATIVE:AUTHORITY", "IMPERSONATING_PAYEE_NAME", "ACTIVE_CALL_DURING_PAYMENT", "SCAM_COACHING_PATTERN",
+        "ESCALATING_PAYMENTS_NEW_PAYEE", "ACCOUNT_DRAIN", "FIRST_TIME_BENEFICIARY"],
+       regions=("IN", "GLOBAL"), rails=("UPI", "IMPS", "NEFT"),
+       warning="No police force, court or the RBI arrests anyone on a video call or asks for money to 'verify' it. "
+               "Hang up and call 1930."),
+    _t("FAKE_AGENT_PAYBILL", "Lookalike paybill, till or fake agent", APP,
+       "A paybill or till number one digit off a real one, or a fake agent stall, takes payments meant for a "
+       "utility, school or merchant.",
+       ["PAYEE_ACCOUNT_LOOKALIKE", "IMPERSONATING_PAYEE_NAME", "PAYEE_NAME_MISMATCH", "FIRST_TIME_BENEFICIARY"],
+       regions=("KE", "UG", "TZ", "GH", "GLOBAL"), rails=("M-PESA", "MOBILE MONEY"),
+       warning="Check the paybill or till number against the official one before you pay."),
     _t("PIX_SCAM", "Pix scams (fake relative, scheduled Pix, fake bank agent)", APP,
        "Brazil's instant Pix is targeted with WhatsApp impersonation of relatives and fake bank staff.",
-       ["SCAM_NARRATIVE:FAMILY", "SCAM_COACHING_PATTERN", "FIRST_TIME_BENEFICIARY", "ACCOUNT_DRAIN"],
+       ["SCAM_NARRATIVE:FAMILY", "SCAM_COACHING_PATTERN", "SCAM_NARRATIVE:SAFE_ACCOUNT", "IMPERSONATING_PAYEE_NAME",
+        "NIGHT_LIMIT_EXCEEDED", "FIRST_TIME_BENEFICIARY", "ACCOUNT_DRAIN"],
        regions=("BR",), rails=("PIX",),
        warning="Desconfie de pedidos de Pix urgentes por WhatsApp. Ligue para a pessoa antes de pagar."),
     _t("ELDER_EXPLOITATION", "Elder financial exploitation", APP,
@@ -204,7 +220,8 @@ CATALOGUE: List[Typology] = [
        warning="Never share a one-time code. Your bank will never ask for it."),
     _t("REMOTE_ACCESS_ATO", "Remote-access takeover", ATO,
        "The victim is persuaded to install a screen-sharing app; the criminal operates the banking app themselves.",
-       ["REMOTE_ACCESS_TOOL", "SCREEN_BEING_SHARED", "ACCOUNT_DRAIN", "FIRST_TIME_BENEFICIARY"],
+       ["REMOTE_ACCESS_TOOL", "SCREEN_BEING_SHARED", "IMPERSONATING_PAYEE_NAME", "ACCOUNT_DRAIN",
+        "FIRST_TIME_BENEFICIARY"],
        data=["session SDK"]),
     _t("MALWARE", "Banking malware (overlay, accessibility abuse, on-device fraud)", ATO,
        "A trojan overlays the bank's app or uses accessibility services to make payments on the victim's own device.",
@@ -286,7 +303,8 @@ LEXICON: Dict[str, Dict[str, List[str]]] = {
     "SAFE_ACCOUNT": {
         "en": ["safe account", "secure account", "protect your money", "account compromised", "fraud department",
                "holding account"],
-        "fr": ["compte securise", "compte de securite"], "pt": ["conta segura", "conta de seguranca"],
+        "fr": ["compte securise", "compte de securite"],
+        "pt": ["conta segura", "conta de seguranca", "central de seguranca", "estorno de seguranca"],
         "es": ["cuenta segura", "cuenta de seguridad"], "de": ["sicheres konto", "sicherheitskonto"],
         "it": ["conto sicuro"], "nl": ["veilige rekening"], "tr": ["guvenli hesap"],
     },
@@ -296,7 +314,8 @@ LEXICON: Dict[str, Dict[str, List[str]]] = {
                "interpol", "police clearance fee", "court case fee", "digital arrest"],
         "fr": ["mandat d arret", "eviter l arrestation"], "pt": ["mandado de prisao", "evitar prisao"],
         "es": ["orden de arresto", "evitar arresto"], "de": ["haftbefehl", "festnahme vermeiden"],
-        "hi": ["digital arrest", "arrest warrant"],
+        "hi": ["digital arrest", "arrest warrant", "parcel seized", "drugs parcel", "aadhaar misuse",
+               "money laundering case", "rbi verification", "safe custody", "supreme court order"],
     },
     "INVESTMENT": {
         # Promises of returns, not the asset: buying bitcoin or investing is normal.
@@ -333,7 +352,7 @@ LEXICON: Dict[str, Dict[str, List[str]]] = {
     },
     "FAMILY": {
         "en": ["hi mum", "hi mom", "hi dad", "new number", "lost my phone", "broke my phone"],
-        "pt": ["troquei de numero", "numero novo", "oi mae", "oi pai"], "es": ["cambie de numero", "hola mama"],
+        "pt": ["troquei de numero", "numero novo", "oi mae", "oi pai", "celular novo", "perdi meu celular"], "es": ["cambie de numero", "hola mama"],
         "de": ["neue nummer", "hallo mama", "hallo papa"], "fr": ["nouveau numero", "maman"],
         "nl": ["nieuw nummer", "hoi mam"],
     },
@@ -342,8 +361,9 @@ LEXICON: Dict[str, Dict[str, List[str]]] = {
                "send back", "return the money"],
         "pcm": ["abeg reverse", "mistake transfer"], "fr": ["remboursement", "erreur de virement"],
         "pt": ["estorno", "reembolso", "pix errado", "devolver"], "es": ["reembolso", "devolucion", "por error"],
-        "de": ["ruckerstattung", "fehluberweisung", "zuruck"], "sw": ["nimekosea", "rudisha"],
-        "hi": ["galti se", "wapas"], "tr": ["yanlislikla gonderdim", "geri gonder"],
+        "de": ["ruckerstattung", "fehluberweisung", "zuruck"],
+        "hi": ["galti se", "wapas", "galti se bhej diya"], "tr": ["yanlislikla gonderdim", "geri gonder"],
+        "sw": ["nimekosea", "rudisha", "nimetuma kimakosa", "rudisha pesa", "tuma kwa makosa"],
     },
     "PURCHASE": {
         "en": ["puppy deposit", "car deposit", "delivery fee", "shipping fee", "courier fee"],
@@ -502,3 +522,27 @@ def coverage(implemented: Set[str], available_data: Dict[str, bool]) -> Dict:
     summary = {s: sum(1 for r in rows if r["status"] == s) for s in ("COVERED", "PARTIAL", "NOT_COVERED")}
     return {"typologies": len(rows), "summary": summary, "items": rows}
 
+
+# Words a payee name uses to pass itself off as an institution (folded, word-bounded). A real bank
+# or authority is paid at its published business account, not a personal one or by collect request.
+IMPERSONATION_TERMS = [
+    "bank", "banco", "banque", "fraud team", "fraud department", "security team", "customer care", "customer service",
+    "support", "helpdesk", "help desk", "kyc", "refund", "reversal", "verification", "safe account", "escrow",
+    "police", "policia", "polizei", "court", "customs", "tax office", "irs", "hmrc", "efcc", "firs", "rbi", "npci",
+    "sebi", "cbi", "trai", "safaricom", "mpesa", "m pesa", "central bank", "banco central", "receita federal",
+    "interpol", "fbi", "home office", "government", "ministry",
+]
+
+
+@lru_cache(maxsize=1)
+def _impersonation_re() -> re.Pattern:
+    terms = sorted({_fold(t) for t in IMPERSONATION_TERMS}, key=len, reverse=True)
+    return re.compile(r"(?<!\w)(" + "|".join(re.escape(t) for t in terms) + r")(?!\w)")
+
+
+def impersonation_terms(name: Optional[str]) -> Optional[str]:
+    """The institution word a payee name uses, if any."""
+    if not name:
+        return None
+    match = _impersonation_re().search(_fold(name))
+    return match.group(1) if match else None

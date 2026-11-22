@@ -138,6 +138,37 @@ def _inflow_since(session: Session, account_id: str, since: str) -> float:
     return float(total or 0.0)
 
 
+def _night_limit_block(txn, rules: Dict[str, Any], direction: str, sent_since) -> Optional[Dict[str, Any]]:
+    """A cap on what can leave overnight (Brazil's Pix rule: R$1,000 between 20:00 and 06:00 local time
+    for individuals by default). Off when ``night_limit_amount`` is 0. Coerced victims are often
+    pressed into paying late at night, when they can't reach the bank or family."""
+    limit = float(rules.get("night_limit_amount", 0) or 0)
+    if not limit or direction == "inflow":
+        return None
+    from zoneinfo import ZoneInfo
+
+    from .jurisdictions import get_jurisdiction
+
+    try:
+        tz = ZoneInfo(get_jurisdiction().timezone or "UTC")
+    except Exception:
+        tz = ZoneInfo("UTC")
+    local = _now().astimezone(tz)
+    start, end = int(rules.get("night_start_hour", 20)), int(rules.get("night_end_hour", 6))
+    in_night = local.hour >= start or local.hour < end if start > end else start <= local.hour < end
+    if not in_night:
+        return None
+    night_began = local.replace(hour=start, minute=0, second=0, microsecond=0)
+    if local.hour < start:
+        night_began -= timedelta(days=1)
+    sent = sent_since(night_began.astimezone(timezone.utc).isoformat())
+    if sent + txn.amount <= limit:
+        return None
+    return {"code": "NIGHT_LIMIT_EXCEEDED", "message":
+            f"Between {start:02d}:00 and {end:02d}:00 transfers are limited to {money(limit)} "
+            f"({money(sent)} already sent tonight). The limit protects you if someone is pressing you to pay."}
+
+
 def evaluate(session: Session, txn, rules: Dict[str, Any], profile: Optional[Dict[str, Any]] = None
              ) -> List[Dict[str, Any]]:
     """Policy blocks for this transaction: ``[{code, message}]`` (empty when the payment may proceed).
@@ -155,11 +186,14 @@ def evaluate(session: Session, txn, rules: Dict[str, Any], profile: Optional[Dic
                 return window[1] + edge
         return _outflow_since(session, customer, since) + edge
 
-    if not rules.get("cbn_ip_controls_enabled", True):
-        return []
     blocks: List[Dict[str, Any]] = []
     direction = getattr(txn, "direction", None) or "outflow"
     customer = txn.receiver_id if direction == "inflow" else txn.sender_id
+    night = _night_limit_block(txn, rules, direction, sent_since)
+    if night:
+        blocks.append(night)
+    if not rules.get("cbn_ip_controls_enabled", True):
+        return blocks
     channel = (txn.channel or "").upper()
     pref = session.get(PaymentPreference, customer)
     cap = float(rules["new_device_limit_amount"])

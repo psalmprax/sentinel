@@ -85,6 +85,14 @@ REASON_TEXT = {
     "FAN_OUT_BURST": "Money split across many new payees in a day",
     "NEW_ACCOUNT_COLLECTING": "A new account collecting money from many new payers",
     "INBOUND_FAN_IN": "Money arriving from many new payers in a day",
+    "RECOVERY_HOLD_ACTIVE": "Traced fraud money is held in this account",
+    "REFUND_WITHOUT_RECEIPT": "A 'refund' with no matching payment received",
+    "IMPERSONATING_PAYEE_NAME": "The payee's name claims to be a bank, support desk or authority",
+    "PAYEE_ACCOUNT_LOOKALIKE": "Account number one character off a regular payee's",
+    "AT_LIMIT_PAYMENT": "Payment at the customer's maximum limit",
+    "DICTATED_PAYEE_DETAILS": "Account details typed as if read out by someone else",
+    "HESITATION_ON_PAYMENT": "Long pause on the payment screen",
+    "PAYEE_ADDED_IN_SESSION": "Payee added in the same session as the payment",
 }
 
 # Codes raised outside this module (scorers, onboarding, card and voice checks), for coverage reports.
@@ -111,6 +119,7 @@ POLICY_TEXT = {
     "NEW_ACCOUNT_LIMIT": "Held: over the new-account limit (instant-payment controls)",
     "INSTANT_TRANSFERS_DISABLED": "Held: customer has switched instant transfers off",
     "INSTANT_LIMIT_EXCEEDED": "Held: over the customer's 24-hour instant limit",
+    "NIGHT_LIMIT_EXCEEDED": "Held: over the overnight limit",
 }
 
 
@@ -353,7 +362,7 @@ def replay(amount: float, reasons: List[Dict[str, Any]], rules: Dict[str, Any]) 
 
 
 # Signals that mean the payment could not be assessed properly: never below manual review.
-REVIEW_FLOOR_CODES = {"FX_RATE_UNAVAILABLE", "SANCTIONS_SCREENING_UNAVAILABLE"}
+REVIEW_FLOOR_CODES = {"FX_RATE_UNAVAILABLE", "SANCTIONS_SCREENING_UNAVAILABLE", "RECOVERY_HOLD_ACTIVE"}
 # Compliance stops: held for an analyst whatever the score. Step-up authentication can't clear them,
 # because the customer proving who they are says nothing about who they are paying.
 COMPLIANCE_HOLD_CODES = {"SANCTIONS_POTENTIAL_MATCH"}
@@ -436,6 +445,16 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
     out: List[Dict[str, Any]] = []
     new_payee = txn.receiver_id not in profile.get("known_receivers", set())
 
+    # Traced fraud money is blocked in this account (funds trace): money leaving it needs review
+    if not inflow:
+        from .funds_tracer import active_holds
+
+        holds = active_holds(session, txn.sender_id)
+        if holds:
+            out.append(_reason("RECOVERY_HOLD_ACTIVE", 0, detail=(
+                f"{money(sum(h.amount for h in holds))} of traced fraud money is held in this account "
+                f"(trace of {holds[0].origin_transaction_id}) until {holds[0].expires_at[:10]}")))
+
     # Scam wording in the reference, in any of the lexicon's languages (urgency is SOCIAL_ENGINEERING_MARKER)
     narrative_points = 0.0
     for family, words in narration_signals(txn.description):
@@ -471,6 +490,35 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
         points = 35 if payee_risk >= 80 else 20 if payee_risk >= 60 else 10
         out.append(_reason("PAYEE_RISK_HIGH", points, detail=f"The receiving account scores {payee_risk:.0f}/100 "
                            "on the network's receiving-account risk model"))
+
+    # "Refund" with nothing to refund: the 'sent to you by mistake' message was fake (M-Pesa, NIP, UPI)
+    narrative_families = {r.get("family") for r in out}
+    if "REFUND" in narrative_families:
+        week = _cutoff(7 * 24)
+        received = session.exec(
+            select(func.count()).select_from(Transaction)
+            .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+            .where(Transaction.receiver_id == txn.sender_id, RiskAssessment.created_at >= week,
+                   or_(Transaction.sender_id == txn.receiver_id,
+                       func.abs(reporting_amount() - txn.amount) <= 0.02 * txn.amount))).one()
+        if not received:
+            out.append(_reason("REFUND_WITHOUT_RECEIPT", 25, detail="A 'refund' or 'reversal', but no matching "
+                               "payment arrived this week: the 'sent by mistake' message may be fake"))
+
+    # A payee name that claims to be a bank, support desk or authority
+    payee_name = getattr(txn, "receiver_name", None)
+    if payee_name:
+        from .typologies import impersonation_terms
+
+        claimed = impersonation_terms(payee_name)
+        if claimed:
+            risky = getattr(txn, "payee_account_type", None) == "personal" or \
+                getattr(txn, "initiation", None) == "request_to_pay"
+            if risky or new_payee:
+                out.append(_reason("IMPERSONATING_PAYEE_NAME", 25 if risky else 10, detail=(
+                    f"The payee calls itself '{claimed}'" + (" but it is a personal account" if
+                    getattr(txn, "payee_account_type", None) == "personal" else "")
+                    + ": banks, support desks and authorities don't collect money this way")))
 
     # Invoice / mandate redirection: a payee the customer pays by name, now at a different account
     name = getattr(txn, "receiver_name", None)
@@ -567,6 +615,25 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
     if getattr(txn, "payee_account_type", None) == "personal" and (investment_wording or crypto):
         out.append(_reason("INVESTMENT_TO_PERSONAL_ACCOUNT", 20, detail="An investment payment to a personal "
                            "account: regulated firms take investments into business accounts"))
+
+    # An account number one character off a regular payee's (lookalike paybill / till, typo-squatted IBAN)
+    if new_payee and len(txn.receiver_id) >= 6:
+        from rapidfuzz.distance import DamerauLevenshtein
+
+        regulars = session.exec(
+            select(Transaction.receiver_id)
+            .where(Transaction.sender_id == txn.sender_id, Transaction.receiver_id != txn.receiver_id)
+            .group_by(Transaction.receiver_id).having(func.count() >= 2).limit(200)).all()
+        twin = next((r for r in regulars if len(r) == len(txn.receiver_id)
+                     and DamerauLevenshtein.distance(r, txn.receiver_id) == 1), None)
+        if twin:
+            out.append(_reason("PAYEE_ACCOUNT_LOOKALIKE", 25, detail=f"This account number is one character "
+                               f"different from {twin}, which the customer pays regularly"))
+
+    # Pushed to the limit: coached victims are told to send the most they can in one go
+    limit = float(rules.get("instant_limit_individual", 0) or 0)
+    if limit and new_payee and 0.95 * limit <= txn.amount <= limit:
+        out.append(_reason("AT_LIMIT_PAYMENT", 10, detail="The payment is at the customer's maximum instant limit"))
 
     # Early escalation: the second, much bigger payment to a payee first paid this week, with an
     # investment context (the third payment is caught by ESCALATING_PAYMENTS_NEW_PAYEE)
