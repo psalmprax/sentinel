@@ -1,6 +1,6 @@
 import os
 import asyncio
-import aiohttp
+import httpx
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 from enum import Enum
@@ -159,21 +159,14 @@ class WebhookService:
         )
         
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(
-                    webhook.url,
-                    data=payload_str,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=webhook.timeout_seconds)
-                ) as response:
-                    response_text = await response.text()
-                    
-                    delivery.status_code = response.status
-                    delivery.response_body = response_text[:1000]
-                    delivery.success = 200 <= response.status < 300
-                    delivery.delivered_at = datetime.now(timezone.utc).isoformat()
-        
-        except asyncio.TimeoutError:
+            async with httpx.AsyncClient(timeout=webhook.timeout_seconds) as client:
+                response = await client.post(webhook.url, content=payload_str, headers=headers)
+            delivery.status_code = response.status_code
+            delivery.response_body = response.text[:1000]
+            delivery.success = 200 <= response.status_code < 300
+            delivery.delivered_at = datetime.now(timezone.utc).isoformat()
+
+        except (asyncio.TimeoutError, httpx.TimeoutException):
             delivery.response_body = "Timeout"
             delivery.success = False
         except Exception as e:

@@ -44,6 +44,11 @@ Closing the gaps from the 2.7.0 review: security scanning, regulator schemas, a 
   - Wallet input reached the provider URL unvalidated.
   - North Korea was missing from the high-risk list, which is now configurable.
   - Malformed provider data raised.
+- **Two dependencies only arrived through the optional agents.** Making CrewAI optional exposed this, and CI caught it:
+  - webhooks imported `aiohttp`, and now use `httpx`;
+  - tracing needed the OpenTelemetry SDK, which is now pinned.
+
+  CI now imports every module with only the default install (`scripts/check_imports.py`).
 - **Console.**
   - Amounts were always labelled naira.
   - Future times (expiries) showed as "just now".

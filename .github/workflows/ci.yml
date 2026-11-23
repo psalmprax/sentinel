@@ -18,6 +18,9 @@ jobs:
         run: pip install -r sentinel-ng-core/requirements.txt
       - name: Compile check
         run: python3 -m compileall -q sentinel-ng-core/app sentinel-ng-core/tests
+      - name: Every module imports with the default install
+        working-directory: sentinel-ng-core
+        run: python3 scripts/check_imports.py
       - name: Test suite
         working-directory: sentinel-ng-core
         env:
