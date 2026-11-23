@@ -235,8 +235,11 @@ class EnsembleScorer:
         self.is_trained = False
         self.metrics: dict = {}
 
-    def train(self, X: List[List[float]], y: List[int]):
-        """Train all ensemble members on the training split; report metrics on a held-out split."""
+    def train(self, X: List[List[float]], y: List[int], persist: bool = True):
+        """Train all ensemble members on the training split; report metrics on a held-out split.
+
+        persist=False trains a challenger in memory only: nothing is written, registered or used as the
+        drift reference (the real-time trainer decides whether it is promoted)."""
         logger.info(f"[ENSEMBLE] Training ensemble on {len(X)} samples...")
 
         # Deterministic shuffled holdout split so reported metrics reflect
@@ -296,6 +299,8 @@ class EnsembleScorer:
         # Evaluate strictly on the held-out split
         self.metrics = self._evaluate(X_eval, y_eval)
         self.metrics["evaluation_set"] = evaluation_set
+        if not persist:
+            return self.metrics
         self._save()
 
         # Governance: register the artifact (DRAFT in production, auto-approved in dev).

@@ -63,7 +63,8 @@ class EntityResolutionService:
         return value
 
     def _link(self, session: Session, account_id: str, identifier_type: str,
-              normalized_value: str, source: str) -> None:
+              normalized_value: str, source: str) -> bool:
+        """Create or refresh one link; True when it is new."""
         existing = session.exec(
             select(EntityLink)
             .where(EntityLink.account_id == account_id)
@@ -73,34 +74,37 @@ class EntityResolutionService:
         if existing:
             existing.last_seen = datetime.now(timezone.utc).isoformat()
             session.add(existing)
-        else:
-            session.add(EntityLink(
-                account_id=account_id,
-                identifier_type=identifier_type,
-                identifier_value=normalized_value,
-                source=source,
-            ))
+            return False
+        session.add(EntityLink(
+            account_id=account_id,
+            identifier_type=identifier_type,
+            identifier_value=normalized_value,
+            source=source,
+        ))
+        session.flush()        # a repeated identifier in the same batch must find this row
+        return True
 
     def link_identifiers(self, links: List[Dict], source: str = "manual") -> Dict[str, int]:
         """
         Bulk-link identifiers. Each item: {account_id, identifier_type,
         value}. Types: DEVICE, IP, EMAIL, PHONE. Returns counts.
         """
-        added = updated = 0
+        # Counted as they are made: the old version loaded the whole table twice to count rows, which made
+        # every scored payment slower as the table grew.
+        added = refreshed = 0
         with Session(self.engine) as session:
-            before = len(session.exec(select(EntityLink)).all())
             for item in links:
                 account_id = (item.get("account_id") or "").strip()
                 itype = (item.get("identifier_type") or "").strip().upper()
                 normalized = self._normalize(itype, item.get("value"))
                 if not account_id or not normalized:
                     continue
-                self._link(session, account_id, itype, normalized, source)
+                if self._link(session, account_id, itype, normalized, source):
+                    added += 1
+                else:
+                    refreshed += 1
             session.commit()
-            after = len(session.exec(select(EntityLink)).all())
-            added = max(after - before, 0)
-            updated = len(links) - added
-        return {"links_added": added, "links_refreshed": max(updated, 0)}
+        return {"links_added": added, "links_refreshed": refreshed}
 
     def link_from_transaction(self, txn: Transaction) -> None:
         """Best-effort auto-linking on the scoring path — never blocks scoring.

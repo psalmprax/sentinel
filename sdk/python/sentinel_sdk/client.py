@@ -43,8 +43,24 @@ class Transaction(BaseModel):
     location: Optional[str] = None
     terminal_id: Optional[str] = None
     mandate_id: Optional[str] = None
-    currency: str = "NGN"
+    # Leave unset to use the bank's reporting currency (the API's default); an ISO 4217 code otherwise.
+    currency: Optional[str] = None
     description: Optional[str] = None
+    direction: Optional[str] = None            # "outflow" (default) or "inflow"
+    session_id: Optional[str] = None           # links the payment to session signals (coaching, remote access)
+    # Names and countries: payee checks, sanctions screening, cross-border and mule typologies
+    sender_name: Optional[str] = None
+    receiver_name: Optional[str] = None
+    sender_country: Optional[str] = None       # ISO 3166-1 alpha-2
+    receiver_country: Optional[str] = None
+    # Confirmation of Payee / Verification of Payee result from your scheme, if you ran one
+    payee_name_verdict: Optional[str] = None   # MATCH | CLOSE_MATCH | NO_MATCH | UNAVAILABLE
+    payee_check_code: Optional[str] = None
+    payee_account_type: Optional[str] = None   # personal | business
+    payee_risk_score: Optional[float] = None   # 0-100 from a payee-risk provider
+    sender_balance: Optional[float] = None     # available balance before this payment
+    initiation: Optional[str] = None           # e.g. customer, scheduled, third_party
+    sender_phone: Optional[str] = None         # E.164, for the operator SIM-swap check
     ussd_imsi: Optional[str] = None
     ussd_lac: Optional[str] = None
     voice_sample_hash: Optional[str] = None
@@ -58,6 +74,12 @@ class Transaction(BaseModel):
     video_texture_entropy: Optional[float] = None
     video_blink_rate_bpm: Optional[float] = None
     video_audio_sync_diff_ms: Optional[float] = None
+
+
+def _payload(txn: "Transaction") -> Dict[str, Any]:
+    """Only the fields you set: unset ones take the API's defaults (e.g. your reporting currency)."""
+    dump = txn.model_dump if hasattr(txn, "model_dump") else txn.dict
+    return dump(exclude_none=True)
 
 
 class SentinelClient:
@@ -130,11 +152,11 @@ class SentinelClient:
 
     async def score_transaction_async(self, txn: Transaction) -> Dict[str, Any]:
         """Asynchronously score a transaction for fraud risk."""
-        return await self._request_async("POST", f"{self.base_url}/v1/score", json=txn.dict())
+        return await self._request_async("POST", f"{self.base_url}/v1/score", json=_payload(txn))
 
     def score_transaction(self, txn: Transaction) -> Dict[str, Any]:
         """Synchronously score a transaction for fraud risk."""
-        return self._request_sync("POST", f"{self.base_url}/v1/score", json=txn.dict())
+        return self._request_sync("POST", f"{self.base_url}/v1/score", json=_payload(txn))
 
     async def onboard_identity(self, reg_data: Dict[str, str]) -> Dict[str, Any]:
         """Score a new account registration for synthetic identity risk."""

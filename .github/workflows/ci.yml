@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, stage]
   pull_request:
 
 jobs:
@@ -25,6 +25,18 @@ jobs:
           SENTINEL_LLM_PROVIDER: test
           SENTINEL_API_KEY: test-only-api-key
         run: python3 -m pytest tests/ -q
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Known vulnerabilities in the default install
+        run: pip install pip-audit && pip-audit -r sentinel-ng-core/requirements.txt --progress-spinner off
+      - name: Static security checks
+        run: pip install bandit && bandit -r sentinel-ng-core/app -q --severity-level high --confidence-level high
 
   python-postgres:
     # Production runs on PostgreSQL + Redis + NATS JetStream; SQLite hides foreign keys, advisory
@@ -57,7 +69,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install dependencies
-        run: pip install -r sentinel-ng-core/requirements.txt
+        run: pip install -r sentinel-ng-core/requirements-agents.txt  # also covers the optional agents extra
       - name: Install nats-server (JetStream durability test)
         run: |
           curl -sSL https://github.com/nats-io/nats-server/releases/download/v2.10.22/nats-server-v2.10.22-linux-amd64.tar.gz | tar xz
@@ -91,6 +103,8 @@ jobs:
           go mod verify
       - name: Vet
         run: go vet ./...
+      - name: Known vulnerabilities (govulncheck, reachable code only)
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Tests (race detector)
         run: go test -race ./...
       - name: Known vulnerabilities in reachable code
@@ -109,7 +123,57 @@ jobs:
           cache: npm
           cache-dependency-path: sentinel-ng/package-lock.json
       - run: npm ci
+      - run: npm audit --audit-level=high
       - run: npm run build
+
+  sdks:
+    # Every client SDK must at least build against the current API fields.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Python SDK
+        run: pip install pydantic httpx pytest && python -m pytest sdk/python/tests -q
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: JavaScript SDK (loads, exports, type declarations)
+        working-directory: sdk/javascript
+        run: |
+          npm install --no-audit --no-fund
+          npm audit --omit=dev --audit-level=high
+          node -e "const m=require('./index.js'); for (const k of ['SentinelClient','SentinelConnectionError']) if (typeof m[k] !== 'function') throw new Error(k)"
+          npx -y -p typescript@5 tsc --noEmit --strict index.d.ts
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: sdk/go/go.mod
+          cache: false
+      - name: Go SDK
+        working-directory: sdk/go
+        run: go vet ./... && go build ./...
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Java SDK
+        working-directory: sdk/java
+        run: mvn -B -q compile
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+      - name: .NET SDK
+        run: dotnet build sdk/dotnet/Sentinel.Sdk.csproj -warnaserror:nullable
+      - name: Rust SDK
+        working-directory: sdk/rust
+        run: cargo check --locked || cargo check
+      - name: PHP SDK
+        run: php -l sdk/php/src/SentinelClient.php
+      - name: C++ SDK
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nlohmann-json3-dev libcurl4-openssl-dev
+          g++ -std=c++17 -fsyntax-only sdk/cpp/sentinel.cpp
 
   manifests-and-images:
     runs-on: ubuntu-latest

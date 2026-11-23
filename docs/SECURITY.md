@@ -185,6 +185,32 @@ Combined anomalies (e.g., Bulk export at 2 AM from a restricted branch) will tri
 
 ---
 
+## Security testing: what is done and what is not
+
+**Automated, on every push to `master`, `main` and `stage` (CI):**
+- `pip-audit` on the default install;
+- `bandit` (high severity, high confidence) on `sentinel-ng-core/app`;
+- `govulncheck` on the Go service (reachable code only);
+- `npm audit --audit-level=high` on the console and the JavaScript SDK;
+- a container image scan (Trivy).
+
+The optional CrewAI agents have their own `requirements-agents.txt` and are tested in CI. They are kept out of the default install because their dependency tree carried unfixed vulnerabilities.
+
+**Hardening in 2.7.1:**
+- **XML parsing.** Sanctions lists are parsed with `defusedxml`; DTDs and entities are refused.
+- **Storage.** Production refuses `/tmp`-style storage for evidence and models, and creates those directories with mode 0700.
+- **Liveness.** Challenges are shared across replicas, bound to an account, single-use and attempt-limited.
+- **Crypto screening.** Wallet addresses are validated before reaching the chain-analysis URL.
+- **No tipping off.** The AI investigation narrative is no longer sent to the customer.
+- **Data sent to the LLM.** The investigator tools give an external LLM only minimal, non-personal transaction fields, marked as data rather than instructions.
+
+**Not done: an independent penetration test.** Automated scanning and code review do not replace one. Before handling live payments, commission one from an accredited firm (CREST or equivalent, as your regulator requires), covering:
+- the API;
+- the console, including the single sign-on flow;
+- the Go edge;
+- the deployment manifests;
+- tenant isolation.
+
 ## Security Recommendations for Production
 
 1. **Rotate API keys** every 90 days

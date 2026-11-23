@@ -681,6 +681,22 @@ def _payers(session: Session, account: str, since: str, limit: int = 50) -> List
         .order_by(RiskAssessment.id.desc()).limit(limit)).all())
 
 
+def _payers_many(session: Session, accounts, since: str, limit: int) -> Dict[str, set]:
+    """_payers for several accounts in one query: each account's latest `limit` payers (same semantics)."""
+    accounts = list(dict.fromkeys(accounts))
+    if not accounts:
+        return {}
+    rank = func.row_number().over(partition_by=Transaction.receiver_id,
+                                  order_by=RiskAssessment.id.desc()).label("rank")
+    ranked = (select(Transaction.receiver_id.label("account"), Transaction.sender_id.label("payer"), rank)
+              .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+              .where(Transaction.receiver_id.in_(accounts), RiskAssessment.created_at >= since)).subquery()
+    found: Dict[str, set] = {a: set() for a in accounts}
+    for account, payer in session.exec(select(ranked.c.account, ranked.c.payer).where(ranked.c.rank <= limit)).all():
+        found[account].add(payer)
+    return found
+
+
 def _motif_signals(session: Session, txn: Transaction, amount_floor: float) -> List[Dict[str, Any]]:
     """Laundering shapes around this payment, from stored payments (bounded queries, 7-day window)."""
     out: List[Dict[str, Any]] = []
@@ -690,10 +706,8 @@ def _motif_signals(session: Session, txn: Transaction, amount_floor: float) -> L
     # Round trip: the money comes back to whoever sent it (receiver -> sender, or receiver -> X -> sender)
     cycle = receiver in payers_of_sender
     if not cycle:
-        for middle in list(payers_of_sender)[:20]:
-            if receiver in {p for p, _ in _payers(session, middle, since, 20)}:
-                cycle = True
-                break
+        middles = list(payers_of_sender)[:20]
+        cycle = any(receiver in payers for payers in _payers_many(session, middles, since, 20).values())
     if cycle and txn.amount >= amount_floor:
         out.append(_reason("ROUND_TRIP_CYCLE", 25, detail="Money is going back round to an account it came from "
                            "(a cycle of payments within 7 days: layering)"))
@@ -702,8 +716,8 @@ def _motif_signals(session: Session, txn: Transaction, amount_floor: float) -> L
     payers_of_receiver = {p for p, _ in _payers(session, receiver, gather_since)} | {sender}
     if len(payers_of_receiver) >= 3:
         sources: Dict[str, int] = {}
-        for p in list(payers_of_receiver)[:25]:
-            for g, _ in _payers(session, p, gather_since, 20):
+        for payers in _payers_many(session, list(payers_of_receiver)[:25], gather_since, 20).values():
+            for g in payers:
                 if g != receiver:
                     sources[g] = sources.get(g, 0) + 1
         top = max(sources.values(), default=0)

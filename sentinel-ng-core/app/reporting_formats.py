@@ -97,13 +97,52 @@ _TRANSMODE = {"WEB": "E", "MOBILE": "E", "USSD": "E", "BANK_TRANSFER": "E", "NIP
               "POS": "P", "CARD": "C", "CASH": "K"}
 
 
+def _json_env(name: str) -> Dict[str, str]:
+    import json
+
+    try:
+        value = json.loads(os.getenv(name, "{}") or "{}")
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _indicator_map() -> Dict[str, str]:
+    return _json_env("GOAML_INDICATOR_MAP")
+
+
+def _home_country() -> str:
+    if os.getenv("GOAML_COUNTRY"):
+        return os.getenv("GOAML_COUNTRY")
+    try:
+        from .jurisdictions import get_jurisdiction
+        return (list(getattr(get_jurisdiction(), "countries", None) or []) or ["-"])[0]
+    except Exception:  # noqa: BLE001 - a report must still render without a pack
+        return "-"
+
+
 def goaml_report(report: InvestigationReport, txn: Transaction, assessment: Optional[RiskAssessment]) -> bytes:
+    """One goAML STR in the element order of the goAML schema.
+
+    Lookup codes (transmode, funds, country "unknown" marker, indicators) are each FIU's own tables: the
+    defaults are placeholders, set GOAML_TRANSMODE_MAP / GOAML_FUNDS_CODES / GOAML_INDICATOR_MAP (JSON) and
+    GOAML_DEFAULT_INDICATOR from your FIU's lookup list. Both accounts are written as plain t_from / t_to:
+    the full my_client blocks need KYC fields (account type and status, signatory details) that live in core
+    banking, so the analyst completes them in goAML Web after uploading, or the bank's own integration does.
+    """
     from .fx import reporting_currency
+
+    channel = (txn.channel or "").upper()
+    fiu_modes = _json_env("GOAML_TRANSMODE_MAP")   # the FIU's own codes win over the built-in placeholders
+    funds = {"ACCOUNT": "A", "CASH": "K", **_json_env("GOAML_FUNDS_CODES")}
+    unknown_country = os.getenv("GOAML_UNKNOWN_COUNTRY", "-")
 
     root = ET.Element("report")
     _sub(root, "rentity_id", os.getenv("GOAML_RENTITY_ID", "0"))
+    if os.getenv("GOAML_RENTITY_BRANCH"):
+        _sub(root, "rentity_branch", os.getenv("GOAML_RENTITY_BRANCH"))
     _sub(root, "submission_code", "E")                       # electronic
-    _sub(root, "report_code", "STR")
+    _sub(root, "report_code", os.getenv("GOAML_REPORT_CODE", "STR"))
     _sub(root, "entity_reference", f"SENTINEL-{report.id or txn.transaction_id}")
     _sub(root, "submission_date", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))
     _sub(root, "currency_code_local", reporting_currency())
@@ -112,36 +151,40 @@ def goaml_report(report: InvestigationReport, txn: Transaction, assessment: Opti
     _sub(person, "first_name", first or "Compliance")
     _sub(person, "last_name", last or "Officer")
     typ = _typology(assessment)
-    _sub(root, "reason", (report.narrative or "")[:4000] + (f"\n\nTypology: {typ['name']}" if typ else ""))
-    _sub(root, "action", report.resolution_notes or "Payment reviewed; customer and receiving institution contacted.")
+    _sub(root, "reason", ((report.narrative or "See case file.")[:3900]
+                          + (f"\n\nTypology: {typ['name']}" if typ else "")))
+    _sub(root, "action", (report.resolution_notes
+                          or "Payment reviewed; customer and receiving institution contacted.")[:4000])
     t = _sub(root, "transaction")
     _sub(t, "transactionnumber", txn.transaction_id)
-    _sub(t, "transaction_location", txn.location or "")
-    _sub(t, "transaction_description", (txn.description or "")[:4000])
+    _sub(t, "transaction_location", (txn.location or "Electronic")[:255])
+    _sub(t, "transaction_description", (txn.description or f"{channel or 'Electronic'} transfer")[:4000])
     _sub(t, "date_transaction", (txn.timestamp or "")[:19])
-    _sub(t, "transmode_code", _TRANSMODE.get((txn.channel or "").upper(), "E"))
+    _sub(t, "transmode_code", fiu_modes.get(channel) or fiu_modes.get("DEFAULT") or _TRANSMODE.get(channel, "E"))
     _sub(t, "amount_local", f"{amount_in_reporting(txn):.2f}")
-    # A bi-party transaction has exactly one side that is the reporting bank's client
-    inbound = (txn.direction or "outflow") == "inflow"
-    origin = _sub(t, "t_from" if inbound else "t_from_my_client")
-    _sub(origin, "from_funds_code", "K" if (txn.channel or "").upper() == "CASH" else "A")
+    inbound = (txn.direction or "outflow") == "inflow"     # which side holds the account at this bank
+    funds_code = funds["CASH"] if channel == "CASH" else funds["ACCOUNT"]
+    origin = _sub(t, "t_from")
+    _sub(origin, "from_funds_code", funds_code)
     if (txn.currency or "") != reporting_currency():
         foreign = _sub(origin, "from_foreign_currency")
         _sub(foreign, "foreign_currency_code", txn.currency)
         _sub(foreign, "foreign_amount", f"{txn.amount:.2f}")
         _sub(foreign, "foreign_exchange_rate", f"{(txn.fx_rate or 1.0):.6f}")
     _goaml_account(_sub(origin, "from_account"), txn.sender_id, txn.sender_name, ours=not inbound)
-    _sub(origin, "from_country", txn.sender_country or "")
-    dest = _sub(t, "t_to_my_client" if inbound else "t_to")
-    _sub(dest, "to_funds_code", "A")
+    _sub(origin, "from_country", txn.sender_country or (_home_country() if not inbound else unknown_country))
+    dest = _sub(t, "t_to")
+    _sub(dest, "to_funds_code", funds["ACCOUNT"])
     _goaml_account(_sub(dest, "to_account"), txn.receiver_id, txn.receiver_name, ours=inbound)
-    _sub(dest, "to_country", txn.receiver_country or "")
-    # Indicators are each FIU's own code list: map ours to yours with GOAML_INDICATOR_MAP (JSON)
+    _sub(dest, "to_country", txn.receiver_country or (_home_country() if inbound else unknown_country))
+    # report_indicators is mandatory in goAML; the codes are the FIU's own list
     mapping = _indicator_map()
     codes = [r["code"] for r in (stored_reasons(assessment) if assessment else []) if r.get("points", 0) > 0]
     if typ:
         codes.insert(0, typ["code"])
     mapped = list(dict.fromkeys(mapping[c] for c in codes if c in mapping))
+    if not mapped and os.getenv("GOAML_DEFAULT_INDICATOR"):
+        mapped = [os.getenv("GOAML_DEFAULT_INDICATOR")]
     if mapped:
         indicators = _sub(root, "report_indicators")
         for code in mapped[:10]:
@@ -150,25 +193,24 @@ def goaml_report(report: InvestigationReport, txn: Transaction, assessment: Opti
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="utf-8")
 
 
-def _indicator_map() -> Dict[str, str]:
-    import json
-
-    try:
-        return json.loads(os.getenv("GOAML_INDICATOR_MAP", "{}") or "{}")
-    except ValueError:
-        return {}
-
-
 def _goaml_account(node: ET.Element, account: str, name: Optional[str], ours: bool) -> None:
+    """t_account in schema order: institution_name, (institution_code | swift), non_bank_institution, ..."""
     from .fx import reporting_currency
 
     if ours:
         _sub(node, "institution_name", os.getenv("GOAML_INSTITUTION_NAME", "Reporting institution"))
-        if os.getenv("GOAML_SWIFT"):
+        if os.getenv("GOAML_INSTITUTION_CODE"):
+            _sub(node, "institution_code", os.getenv("GOAML_INSTITUTION_CODE"))
+        elif os.getenv("GOAML_SWIFT"):
             _sub(node, "swift", os.getenv("GOAML_SWIFT"))
+    else:
+        _sub(node, "institution_name", os.getenv("GOAML_UNKNOWN_INSTITUTION", "Unknown"))
     _sub(node, "non_bank_institution", "false")
+    if ours and os.getenv("GOAML_BRANCH"):
+        _sub(node, "branch", os.getenv("GOAML_BRANCH"))
     _sub(node, "account", account)
-    _sub(node, "currency_code", reporting_currency())
+    if ours:
+        _sub(node, "currency_code", reporting_currency())
     if name:
         _sub(node, "account_name", name)
 
@@ -249,6 +291,30 @@ def _fincen_classes(typ: Optional[Dict], channel: str) -> List[Tuple[int, int, O
     if not classes:
         classes.append((3, 3999, (typ or {}).get("name") or "Authorized push payment scam"))
     return list(dict.fromkeys(classes))
+
+
+# EFL_SARXBatchSchema.xsd declares every element as an xs:sequence: the plain fields of a type come first,
+# in alphabetical order, then the nested blocks in this fixed order. Building in form order and sorting once
+# at the end keeps the generator readable and the output valid (tests/test_regulator_schemas.py checks it).
+_FINCEN_BLOCK_ORDER = {tag: i for i, tag in enumerate((
+    "Activity",
+    "ActivityAssociation", "ActivitySupportDocument", "Party", "SuspiciousActivity", "ActivityIPAddress",
+    "CyberEventIndicators", "Assets", "AssetsAttribute", "ActivityNarrativeInformation",
+    "PartyName", "Address", "PhoneNumber", "PartyIdentification", "OrganizationClassificationTypeSubtype",
+    "PartyOccupationBusiness", "ElectronicAddress", "PartyAssociation", "PartyAccountAssociation", "Account",
+    "SuspiciousActivityClassification",
+))}
+
+
+def _fincen_schema_order(node: ET.Element) -> None:
+    def key(child: ET.Element):
+        local = child.tag.rsplit("}", 1)[-1]
+        if len(child) == 0 and local not in _FINCEN_BLOCK_ORDER:
+            return (0, local, 0)
+        return (1, "", _FINCEN_BLOCK_ORDER.get(local, len(_FINCEN_BLOCK_ORDER)))
+    node[:] = sorted(node, key=key)   # stable: repeated blocks keep their order
+    for child in node:
+        _fincen_schema_order(child)
 
 
 def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None) -> bytes:
@@ -349,12 +415,15 @@ def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date:
         el(form, "IdentificationPresentUnknownIndicator", "Y")
         el(subject, "PayeeReceiverIndicator", "Y")
         assoc_acct = el(subject, "PartyAccountAssociation", seqnum=True)
-        el(assoc_acct, "PartyAccountAssociationTypeCode", "7")
+        el(assoc_acct, "PartyAccountAssociationTypeCode", "7")          # activity affected account
         held = el(assoc_acct, "Party", seqnum=True)
         el(held, "ActivityPartyTypeCode", "41")
-        el(held, "NonUSFinancialInstitutionIndicator", "Y" if (txn.receiver_country or "US") != "US" else "N")
+        if (txn.receiver_country or "US").upper() != "US":
+            el(held, "NonUSFinancialInstitutionIndicator", "Y")        # "Y" or absent: the schema has no "N"
         acct = el(held, "Account", seqnum=True)
         el(acct, "AccountNumberText", account)
+        held_at = el(acct, "PartyAccountAssociation", seqnum=True)
+        el(held_at, "PartyAccountAssociationTypeCode", "5")             # institution in which account is held
         subjects += 1
         sa = el(activity, "SuspiciousActivity", seqnum=True)
         day = (txn.timestamp or "")[:10].replace("-", "")
@@ -382,6 +451,7 @@ def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date:
     root.set("PartyCount", str(subjects))
     root.set("ActivityAttachmentCount", "0")
     root.set("AttachmentCount", "0")
+    _fincen_schema_order(root)
     ET.indent(root)
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="utf-8")
 

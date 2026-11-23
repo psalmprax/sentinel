@@ -212,14 +212,18 @@ class TestFilings:
         assert root.get("TotalAmount") == str(sum(int(a.find(f"{FC2}SuspiciousActivity")
                                                       .findtext(f"{FC2}TotalSuspiciousAmountText")) for a in activities))
 
-    def test_goaml_inbound_side_is_my_client(self):
+    def test_goaml_inbound_side_is_ours(self, monkeypatch):
+        """Inbound: our institution and currency sit on the receiving account (the mule we hold);
+        the paying side is the unknown counterparty bank."""
+        monkeypatch.setenv("GOAML_INSTITUTION_NAME", "Example Bank")
         txn_id = _confirmed(direction="inflow", sender_name="Victim", receiver_name="Our Customer")
         r = client.get("/v1/admin/regulatory/export", params={"format": "goaml"}, headers=MASTER)
         root = ET.fromstring(zipfile.ZipFile(io.BytesIO(r.content)).read(f"STR_{txn_id}.xml"))
         t = root.find("transaction")
-        assert t.find("t_from") is not None and t.find("t_to_my_client") is not None
-        assert t.find("t_from_my_client") is None and t.find("t_to") is None
-        assert t.find("t_to_my_client/to_account/institution_name") is not None
+        assert t.findtext("t_to/to_account/institution_name") == "Example Bank"
+        assert t.find("t_to/to_account/currency_code") is not None
+        assert t.findtext("t_from/from_account/institution_name") == "Unknown"
+        assert t.findtext("t_from/from_country") and t.findtext("t_to/to_country")   # never empty
 
 
 # ───────────────────────────── public datasets ─────────────────────────────

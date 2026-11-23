@@ -397,7 +397,7 @@ async def list_recovery_holds(account_id: Optional[str] = None, status: Optional
     query = select(RecoveryHold).order_by(RecoveryHold.id.desc()).limit(500)
     if account_id:
         query = query.where(RecoveryHold.account_id == account_id)
-    if status:
+    if status and status.upper() != "ALL":
         query = query.where(RecoveryHold.status == status.upper())
     return [h.model_dump() for h in session.exec(query).all()]
 

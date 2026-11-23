@@ -133,3 +133,6 @@ module.exports.SentinelError = SentinelError;
 module.exports.SentinelAuthError = SentinelAuthError;
 module.exports.SentinelAPIError = SentinelAPIError;
 module.exports.SentinelConnectionError = SentinelConnectionError;
+module.exports.SentinelClient = SentinelClient;   // import { SentinelClient } from '@sentinel/sdk'
+module.exports.default = SentinelClient;
+module.exports.SentinelConnectionError = SentinelConnectionError;

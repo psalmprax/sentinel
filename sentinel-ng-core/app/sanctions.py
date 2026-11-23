@@ -29,6 +29,7 @@ records a clearance, so the same name is not stopped again for the same list ent
 from __future__ import annotations
 
 import csv
+import functools
 import hashlib
 import io
 import json
@@ -42,6 +43,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+from rapidfuzz import fuzz as _fuzz
+from rapidfuzz import process as _process
 from sqlmodel import Field, Session, SQLModel, select
 
 logger = logging.getLogger("sentinel.sanctions")
@@ -195,9 +198,18 @@ def _strip_ns(root: ET.Element) -> ET.Element:
 
 
 def _parse_xml(content: str) -> ET.Element:
-    if "<!DOCTYPE" in content[:2048].upper() or "<!ENTITY" in content[:4096].upper():
-        raise ValueError("XML with DOCTYPE/ENTITY declarations is refused")  # no entity expansion attacks
-    return _strip_ns(ET.fromstring(content))
+    """Parse a publisher's file with defusedxml: no DTDs, entity expansion or external references,
+    whatever the file contains (a tampered or spoofed list file is an attack surface)."""
+    from defusedxml import DTDForbidden, EntitiesForbidden, ExternalReferenceForbidden
+    from defusedxml.ElementTree import fromstring
+
+    try:
+        root = fromstring(content, forbid_dtd=True)
+    except (DTDForbidden, EntitiesForbidden, ExternalReferenceForbidden):
+        raise ValueError("XML with DOCTYPE/ENTITY declarations is refused")
+    except ET.ParseError as exc:
+        raise ValueError(f"Not well-formed XML: {exc}")
+    return _strip_ns(root)
 
 
 def parse_un(xml_text: str) -> List[ParsedEntry]:
@@ -373,6 +385,7 @@ class _Indexed:
     normalised: str
     countries: List[str]
     programs: Optional[str]
+    core: Tuple[str, ...] = ()          # tokens without particles, precomputed for the pruning step
 
 
 _PARTICLES = {"al", "el", "bin", "ibn", "ben", "abu", "abd", "de", "da", "del", "der", "di", "du", "la", "le", "van",
@@ -384,18 +397,21 @@ _SKELETON = [("ph", "f"), ("ck", "k"), ("kh", "h"), ("gh", "g"), ("th", "t"), ("
              ("c", "k")]
 
 
+_REPEATS = re.compile(r"(.)\1+")
+
+
+@functools.lru_cache(maxsize=65536)
 def _skeleton(token: str) -> str:
     """Spelling-variant key: transliterations of one name (Iwan/Ivan, Mohammed/Muhamad, Yusuf/Jusuf)
-    collapse to the same letters."""
+    collapse to the same letters. Cached: lists and payee names reuse a small vocabulary of tokens."""
     for a, b in _SKELETON:
         token = token.replace(a, b)
-    return re.sub(r"(.)\1+", r"\1", token)
+    return _REPEATS.sub(r"\1", token)
 
 
+@functools.lru_cache(maxsize=262144)
 def _token_score(a: str, b: str) -> float:
-    from rapidfuzz import fuzz
-
-    return max(float(fuzz.ratio(a, b)), float(fuzz.ratio(_skeleton(a), _skeleton(b))) - 2)
+    return max(float(_fuzz.ratio(a, b)), float(_fuzz.ratio(_skeleton(a), _skeleton(b))) - 2)
 
 
 def _aligned(short: List[str], long: List[str]) -> float:
@@ -422,8 +438,7 @@ def _aligned(short: List[str], long: List[str]) -> float:
 
 
 def _similarity(query: str, candidate: str) -> float:
-    from rapidfuzz import fuzz
-
+    fuzz = _fuzz
     score = float(fuzz.token_sort_ratio(query, candidate))
     q, c = query.split(), candidate.split()
     q_core, c_core = [t for t in q if t not in _PARTICLES], [t for t in c if t not in _PARTICLES]
@@ -472,7 +487,8 @@ class SanctionsScreener:
                     continue
                 idx = len(entries)
                 entries.append(_Indexed(row.id, row.source, row.ref, row.entity_type, row.primary_name, name,
-                                        normalised, json.loads(row.countries or "[]"), row.programs))
+                                        normalised, json.loads(row.countries or "[]"), row.programs,
+                                        tuple(t for t in normalised.split() if t not in _PARTICLES)))
                 for key in _keys(normalised) or {"w:" + normalised}:
                     index.setdefault(key, set()).add(idx)
         with self._lock:
@@ -500,9 +516,28 @@ class SanctionsScreener:
                 candidates |= self._index.get(key, set())
         best: Dict[Tuple[str, str], SanctionsHit] = {}
         country_code = (country or "").strip().upper()
-        for idx in candidates:
+        # Exact pruning (same results, far less work on common names): _similarity can only exceed
+        # token_sort_ratio through the token alignment, and that needs at least two candidate tokens with a
+        # close partner (score >= 75, or a matching initial) in the query. A candidate without two such
+        # tokens scores at most token_sort_ratio + 3 (the country bonus), so it is skipped below threshold.
+        query_tokens = [[t for t in q.split() if t not in _PARTICLES] for q in queries]
+        partner: Dict[str, bool] = {}
+
+        def has_partner(token: str) -> bool:
+            if token not in partner:
+                partner[token] = any((token[0] == qt[0]) if (len(token) == 1 or len(qt) == 1)
+                                     else _token_score(qt, token) >= 75
+                                     for tokens in query_tokens for qt in tokens)
+            return partner[token]
+
+        order = [idx for idx in candidates if (self._entries[idx].source, self._entries[idx].ref) not in cleared]
+        if not order:
+            return []
+        ceilings = _process.cdist(list(queries), [self._entries[i].normalised for i in order],
+                                  scorer=_fuzz.token_sort_ratio, workers=1).max(axis=0) + 3
+        for idx, ceiling in zip(order, ceilings.tolist()):
             e = self._entries[idx]
-            if (e.source, e.ref) in cleared:
+            if ceiling < threshold and sum(1 for t in e.core if has_partner(t)) < 2:
                 continue
             score = max(_similarity(q, e.normalised) for q in queries)
             if country_code and e.countries:

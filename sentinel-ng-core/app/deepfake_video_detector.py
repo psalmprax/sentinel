@@ -14,11 +14,6 @@ from typing import Dict, Any, List
 
 logger = logging.getLogger("sentinel.deepfake_video")
 
-_IS_PRODUCTION = os.getenv("ENV", "development").lower() == "production"
-_VIDEO_PROVIDER_CONFIGURED = bool(
-    os.getenv("VIDEO_PROVIDER_URL", "").strip()
-    and os.getenv("VIDEO_PROVIDER_API_KEY", "").strip()
-)
 
 class DeepfakeVideoDetector:
     """
@@ -27,20 +22,44 @@ class DeepfakeVideoDetector:
     integrated video-analysis engine and fails closed without one.
     """
 
+    @staticmethod
+    def _unavailable(session_id: str, method: str, flag: str) -> Dict[str, Any]:
+        return {"session_id": session_id, "available": False, "risk_score": 0.0, "flags": [flag],
+                "decision": "MANUAL_REVIEW", "method": method}
+
+    def _analyze_with_provider(self, session_id: str, video_metadata: Dict[str, Any], url: str, key: str) -> Dict[str, Any]:
+        """POST {url}/analyze -> {"risk_score": 0-100, "is_deepfake": bool, "flags": [...]}; failures fail closed."""
+        import httpx
+
+        try:
+            response = httpx.post(f"{url}/analyze", json={"session_id": session_id, **video_metadata},
+                                  headers={"Authorization": f"Bearer {key}"},
+                                  timeout=float(os.getenv("VIDEO_PROVIDER_TIMEOUT_SECONDS", "5")))
+            response.raise_for_status()
+            data = response.json()
+            risk = max(0.0, min(float(data.get("risk_score", 0) or 0), 100.0))
+            flags = [str(f)[:64] for f in (data.get("flags") or [])][:20]
+        except Exception as exc:  # noqa: BLE001 - every failure is an explicit unavailable result
+            logger.error("[VIDEO] Provider analysis failed: %s", type(exc).__name__)
+            return self._unavailable(session_id, "PROVIDER_ERROR", "DEEPFAKE_PROVIDER_UNAVAILABLE")
+        if data.get("is_deepfake"):
+            risk = max(risk, 80.0)
+            flags.append("DEEPFAKE_DETECTED")
+        decision = "DENY" if risk > 65 else "FLAG_FOR_AUDIT" if risk > 30 else "PASS"
+        return {"session_id": session_id, "available": True, "risk_score": risk, "flags": list(dict.fromkeys(flags)),
+                "decision": decision, "method": "PROVIDER"}
+
     def analyze_video_stream(self, session_id: str, video_metadata: Dict[str, Any]) -> Dict[str, Any]:
         """
         Calculates risk based on spatial and temporal audio-visual markers.
         """
-        if _IS_PRODUCTION and not _VIDEO_PROVIDER_CONFIGURED:
+        url = os.getenv("VIDEO_PROVIDER_URL", "").strip().rstrip("/")
+        key = os.getenv("VIDEO_PROVIDER_API_KEY", "").strip()
+        if url and key:
+            return self._analyze_with_provider(session_id, video_metadata, url, key)
+        if os.getenv("ENV", "development").lower() == "production":
             logger.warning("[VIDEO] Heuristic deepfake analysis refused in production; configure VIDEO_PROVIDER_URL/VIDEO_PROVIDER_API_KEY")
-            return {
-                "session_id": session_id,
-                "available": False,
-                "risk_score": 0.0,
-                "flags": ["DEEPFAKE_ANALYSIS_UNAVAILABLE"],
-                "decision": "MANUAL_REVIEW",
-                "method": "NOT_CONFIGURED",
-            }
+            return self._unavailable(session_id, "NOT_CONFIGURED", "DEEPFAKE_ANALYSIS_UNAVAILABLE")
 
         risk_score = 0.0
         flags = []

@@ -1,4 +1,5 @@
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <cstdlib>
 #include <curl/curl.h>
@@ -19,33 +20,41 @@ private:
 public:
     SentinelClient(std::string key, std::string url) : api_key(key), base_url(url) {}
 
-    json score_transaction(json txn) {
-        CURL* curl;
-        CURLcode res;
-        std::string readBuffer;
-
-        curl = curl_easy_init();
-        if(curl) {
-            std::string full_url = base_url + "/v1/score";
-            struct curl_slist* headers = NULL;
-            headers = curl_slist_append(headers, "Content-Type: application/json");
-            std::string auth_header = "X-Sentinel-Key: " + api_key;
-            headers = curl_slist_append(headers, auth_header.c_str());
-
-            std::string json_str = txn.dump();
-
-            curl_easy_setopt(curl, CURLOPT_URL, full_url.c_str());
-            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json_str.c_str());
-            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
-            curl_easy_setopt(curl, CURLOPT_WRITEDATA, &readBuffer);
-
-            res = curl_easy_perform(curl);
-            curl_easy_cleanup(curl);
-
-            return json::parse(readBuffer);
+    // POST /v1/score. Send only the fields you have: unset ones take the API's defaults (e.g. currency).
+    // Throws std::runtime_error on a network failure or a non-2xx response.
+    json score_transaction(const json& txn) {
+        CURL* curl = curl_easy_init();
+        if (!curl) {
+            throw std::runtime_error("Sentinel: could not initialise libcurl");
         }
-        return json::object();
+        std::string readBuffer;
+        std::string full_url = base_url + "/v1/score";
+        struct curl_slist* headers = nullptr;
+        headers = curl_slist_append(headers, "Content-Type: application/json");
+        std::string auth_header = "X-Sentinel-Key: " + api_key;
+        headers = curl_slist_append(headers, auth_header.c_str());
+        std::string json_str = txn.dump();
+
+        curl_easy_setopt(curl, CURLOPT_URL, full_url.c_str());
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json_str.c_str());
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &readBuffer);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+
+        CURLcode res = curl_easy_perform(curl);
+        long status = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+
+        if (res != CURLE_OK) {
+            throw std::runtime_error(std::string("Sentinel: request failed: ") + curl_easy_strerror(res));
+        }
+        if (status < 200 || status >= 300) {
+            throw std::runtime_error("Sentinel API error " + std::to_string(status) + ": " + readBuffer);
+        }
+        return json::parse(readBuffer);
     }
 };
 
@@ -68,8 +77,16 @@ int main() {
     };
 
     std::cout << "--- Scoring Transaction via C++ SDK ---" << std::endl;
-    json assessment = client.score_transaction(txn);
-    std::cout << assessment.dump(4) << std::endl;
+    try {
+        json assessment = client.score_transaction(txn);
+        std::cout << assessment.dump(4) << std::endl;
+        for (const auto& t : assessment.value("typologies", json::array())) {
+            std::cout << "Typology: " << t.value("name", "") << std::endl;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << std::endl;
+        return 1;
+    }
 
     return 0;
 }

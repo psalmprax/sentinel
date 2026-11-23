@@ -796,20 +796,24 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     await notifier.broadcast_to_account(DASHBOARD_CHANNEL, {"type": "TRANSACTION_SCORED", **event})
 
     # Best-effort enrichment: identifier links (entity clusters) and the persistent graph edge.
-    # Never blocks or fails scoring.
-    try:
-        observed = Transaction(**txn_data)  # detached copy
-        _entity_resolution.link_from_transaction(observed)
-        scorer.record_observations(observed)
-        edge = dict(sender=sender_id, receiver=receiver_id, amount=base_amount,
-                    timestamp=txn_data.get("timestamp") or "", transaction_id=txn_id,
-                    channel=txn_data.get("channel") or "")
-        _graph_store.persist_edge(**edge)  # the funds tracer reads persisted edges
-        if experimental_enabled():
-            # The in-memory pattern graph is experimental (bounded by GRAPH_MAX_EDGES / _AGE_HOURS).
-            _get_fraud_graph().add_transaction(**edge)
-    except Exception as exc:
-        logger.warning("Enrichment hooks skipped for %s: %s", txn_id, exc)
+    # Never fails scoring, and runs in a worker thread: it is database work, and on the event loop it
+    # would stall every other request this worker is handling.
+    def _enrich() -> None:
+        try:
+            observed = Transaction(**txn_data)  # detached copy
+            _entity_resolution.link_from_transaction(observed)
+            scorer.record_observations(observed)
+            edge = dict(sender=sender_id, receiver=receiver_id, amount=base_amount,
+                        timestamp=txn_data.get("timestamp") or "", transaction_id=txn_id,
+                        channel=txn_data.get("channel") or "")
+            _graph_store.persist_edge(**edge)  # the funds tracer reads persisted edges
+            if experimental_enabled():
+                # The in-memory pattern graph is experimental (bounded by GRAPH_MAX_EDGES / _AGE_HOURS).
+                _get_fraud_graph().add_transaction(**edge)
+        except Exception as exc:
+            logger.warning("Enrichment hooks skipped for %s: %s", txn_id, exc)
+
+    await run_in_threadpool(_enrich)
 
     # Regulatory kill-switch: critical cases go to the active jurisdiction's fraud-intelligence
     # service (NIBSS for Nigeria, behind NIBSS_ENABLED). A reporting outage must not fail the
@@ -947,17 +951,24 @@ async def onboard_identity(reg: RegistrationRequest):
 @app.post("/v1/identity/liveness/challenge", response_model=LivenessChallenge, dependencies=[Depends(get_api_key)],
           tags=["Identity"])
 async def create_liveness_challenge(account_id: str):
-    """Generate a cryptographic liveness challenge for the mobile app."""
-    return liveness_service.create_challenge(account_id)
+    """Generate a liveness challenge for the mobile app, bound to this account."""
+    try:
+        return liveness_service.create_challenge(account_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.post("/v1/identity/liveness/verify", dependencies=[Depends(get_api_key)], tags=["Identity"])
 async def verify_liveness(challenge_id: str, payload: str, signature: str):
-    """Verify the hardware-backed liveness attestation."""
+    """Verify a liveness attestation signed by the liveness vendor's backend. The response names the account
+    the challenge was issued for: check it is the account you are authenticating."""
+    account_id = liveness_service.account_for(challenge_id)
     success, message = liveness_service.verify_attestation(challenge_id, payload, signature)
     if not success:
         raise HTTPException(status_code=403, detail=message)
-    return {"status": "success", "message": message}
+    return {"status": "success", "message": message, "account_id": account_id}
 
 
 @app.post("/v1/biometrics/voice/enroll", dependencies=[Depends(get_api_key)], tags=["Security"])

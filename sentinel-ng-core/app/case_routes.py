@@ -172,7 +172,7 @@ async def upload_attachment(case_id: str, request: Request, file: UploadFile = F
     path = ATTACHMENT_DIR / key
 
     def _store() -> None:  # off the event loop: evidence files are up to MAX_ATTACHMENT_MB
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # evidence: owner-only
         path.write_bytes(data)
 
     await run_in_threadpool(_store)

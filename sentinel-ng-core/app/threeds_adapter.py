@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import os
 import time
+import uuid
+from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from enum import Enum
 from typing import Optional
 
@@ -24,6 +27,35 @@ class ThreeDSStatus(str, Enum):
     UNAVAILABLE = "U"
     REJECTED = "R"
     CHALLENGE = "C"
+    DECOUPLED = "D"          # EMV 3DS 2.2: decoupled authentication confirmed
+    INFORMATIONAL = "I"      # EMV 3DS 2.2: informational only, exemption acknowledged
+
+
+# EMV 3DS sends purchaseCurrency as the ISO 4217 numeric code and the amount in minor units.
+ISO4217_NUMERIC = {
+    "AED": "784", "AUD": "036", "BDT": "050", "BHD": "048", "BRL": "986", "CAD": "124", "CHF": "756",
+    "CNY": "156", "CZK": "203", "DKK": "208", "EGP": "818", "ETB": "230", "EUR": "978", "GBP": "826",
+    "GHS": "936", "HKD": "344", "HUF": "348", "IDR": "360", "INR": "356", "JOD": "400", "JPY": "392",
+    "KES": "404", "KRW": "410", "KWD": "414", "MAD": "504", "MXN": "484", "MYR": "458", "NGN": "566",
+    "NOK": "578", "NZD": "554", "OMR": "512", "PHP": "608", "PKR": "586", "PLN": "985", "RON": "946",
+    "RWF": "646", "SAR": "682", "SEK": "752", "SGD": "702", "THB": "764", "TND": "788", "TRY": "949",
+    "TZS": "834", "UGX": "800", "USD": "840", "VND": "704", "XAF": "950", "XOF": "952", "ZAR": "710",
+}
+MINOR_UNIT_EXPONENT = {"JPY": 0, "KRW": 0, "VND": 0, "UGX": 0, "RWF": 0, "XAF": 0, "XOF": 0,
+                       "BHD": 3, "JOD": 3, "KWD": 3, "OMR": 3, "TND": 3}
+
+
+def purchase_fields(amount: float, currency: str) -> dict:
+    """purchaseAmount / purchaseCurrency / purchaseExponent; ValueError for an unsupported currency."""
+    code = (currency or "").strip().upper()
+    numeric = code if code.isdigit() and len(code) == 3 else ISO4217_NUMERIC.get(code)
+    if not numeric:
+        raise ValueError(f"unsupported currency {currency!r}")
+    exponent = MINOR_UNIT_EXPONENT.get(code, 2)
+    minor = (Decimal(str(amount)) * (Decimal(10) ** exponent)).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    if minor < 0:
+        raise ValueError("amount must not be negative")
+    return {"purchaseAmount": str(int(minor)), "purchaseCurrency": numeric, "purchaseExponent": str(exponent)}
 
 
 class ThreeDSResult:
@@ -76,11 +108,15 @@ class ThreeDSAdapter:
         if not self.server_url or not self.api_key or not self.merchant_id:
             return self._unavailable("THREEDS_PROVIDER_NOT_CONFIGURED")
 
+        try:
+            purchase = purchase_fields(amount, currency)
+        except ValueError as exc:
+            return self._unavailable(f"THREEDS_INVALID_PURCHASE: {exc}")
         payload = {
-            "threeDSServerTransID": hashlib.sha256(f"{card_number_hash}:{time.time()}".encode()).hexdigest()[:36],
-            "acctNumber": card_number_hash,
-            "purchaseAmount": str(int(amount * 100)),
-            "purchaseCurrency": currency,
+            "threeDSServerTransID": str(uuid.uuid4()),          # EMV 3DS requires a canonical UUID
+            "acctNumber": card_number_hash,                     # your 3DS server resolves the token to the PAN
+            **purchase,
+            "purchaseDate": datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"),
             "merchantName": merchant_name,
             "cardholderName": cardholder_name,
             "deviceChannel": device_channel,
@@ -115,7 +151,10 @@ class ThreeDSAdapter:
         result.cavv = str(data.get("cavv", ""))
         result.ds_trans_id = str(data.get("ds_trans_id", data.get("dsTransID", "")))
         result.acs_trans_id = str(data.get("acs_trans_id", data.get("acsTransID", "")))
-        result.risk_score = int(data.get("risk_score", 0))
+        try:
+            result.risk_score = max(0, min(int(float(data.get("risk_score", 0) or 0)), 100))
+        except (TypeError, ValueError):
+            result.risk_score = 0
         result.challenge_required = result.status == ThreeDSStatus.CHALLENGE
         result.frictionless = bool(data.get("frictionless", False))
         return result
@@ -129,7 +168,7 @@ class ThreeDSAdapter:
     @staticmethod
     def _development_result(risk_score: float, amount: float) -> ThreeDSResult:
         result = ThreeDSResult()
-        result.ds_trans_id = hashlib.sha256(f"dev:{risk_score}:{amount}:{time.time()}".encode()).hexdigest()[:36]
+        result.ds_trans_id = str(uuid.uuid4())
         if risk_score < 30:
             result.status = ThreeDSStatus.AUTHENTICATED
             result.frictionless = True
@@ -152,6 +191,8 @@ class ThreeDSAdapter:
             ThreeDSStatus.NOT_AUTHENTICATED: 20,
             ThreeDSStatus.REJECTED: 30,
             ThreeDSStatus.UNAVAILABLE: 5,
+            ThreeDSStatus.DECOUPLED: -10,
+            ThreeDSStatus.INFORMATIONAL: 0,
         }.get(result.status, 0)
 
 

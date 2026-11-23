@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime, timedelta
 from enum import Enum
 from dataclasses import dataclass
-from crewai.tools import BaseTool
+from .agent_tools import BaseTool
 from pydantic import Field
 from .models import Transaction
 

@@ -17,7 +17,7 @@ logger = logging.getLogger("sentinel.ml.pipeline")
 
 # Model storage path
 MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))
-MODEL_DIR.mkdir(parents=True, exist_ok=True)
+MODEL_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 MODEL_PATH = MODEL_DIR / "fraud_classifier_v1.pkl"
 METADATA_PATH = MODEL_DIR / "model_metadata.json"
 
@@ -195,7 +195,7 @@ class FraudModelTrainer:
         self.trained_at: str | None = None
 
     def train(self, X: List[List[float]], y: List[int], test_size: float = 0.2,
-              data_source: str = "unspecified") -> dict:
+              data_source: str = "unspecified", persist: bool = True) -> dict:
         """
         Train the fraud classifier.
         Tries XGBoost first, falls back to sklearn GradientBoosting.
@@ -248,8 +248,9 @@ class FraudModelTrainer:
             logger.warning("[ML] Model trained on SYNTHETIC data; scores must be disclosed as such")
         logger.info(f"[ML] Model trained: {self.model_type} | source={data_source} | Metrics: {self.metrics}")
 
-        # Save model
-        self._save_model()
+        # Save model (a challenger trained with persist=False stays in memory until it is promoted)
+        if persist:
+            self._save_model()
 
         return self.metrics
 
@@ -298,6 +299,8 @@ class FraudModelTrainer:
 
     def _evaluate(self, X_test: List[List[float]], y_test: List[int]) -> dict:
         """Calculate model performance metrics."""
+        if not X_test:
+            return {"model_type": self.model_type, "test_samples": 0, "note": "no holdout in this training call"}
         if self.model_type == "statistical_fallback":
             predictions = [1 if self.predict_proba(x) > 0.5 else 0 for x in X_test]
         else:

@@ -94,6 +94,11 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
     _require_url("DATABASE_URL", ("postgresql", "postgres"))
     _require_url("NATS_URL", ("tls",))
     _require_url("REDIS_URL", ("rediss",))
+    for name in ("ATTACHMENT_DIR", "MODEL_DIR"):
+        # Case evidence and model files: not in /tmp, which is cleared on restart and shared by local users
+        path = os.path.realpath(os.getenv(name, "/tmp"))
+        if path == "/tmp" or path.startswith(("/tmp/", "/var/tmp/", "/dev/shm/")):
+            raise ConfigurationError(f"{name} must be a persistent, private directory in production (not under /tmp)")
     if not config.cors_origins or "*" in config.cors_origins:
         raise ConfigurationError("CORS_ALLOWED_ORIGINS must explicitly list trusted origins")
     insecure = [o for o in config.cors_origins if not o.startswith("https://")]

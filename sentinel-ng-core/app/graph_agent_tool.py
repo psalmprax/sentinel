@@ -11,7 +11,7 @@ import logging
 from typing import Dict, List, Optional, Set, Any
 from datetime import datetime, timedelta
 from collections import defaultdict, deque
-from crewai.tools import BaseTool
+from .agent_tools import BaseTool
 from pydantic import Field
 
 logger = logging.getLogger("sentinel.graph_agent_tool")

@@ -10,7 +10,9 @@ remain as deterministic rule-based scoring.
 import json
 import logging
 import os
+import re
 from typing import Dict, Any, Optional, Set
+from urllib.parse import quote
 
 import httpx
 
@@ -23,6 +25,13 @@ CHAIN_ANALYSIS_API_KEY = os.getenv("CHAIN_ANALYSIS_API_KEY", "")
 CHAIN_ANALYSIS_TIMEOUT = float(os.getenv("CHAIN_ANALYSIS_TIMEOUT_SECONDS", "3"))
 # Optional operator-supplied VASP reputation map: {"BINANCE": 0.95, ...}
 VASP_REPUTATION_PATH = os.getenv("VASP_REPUTATION_PATH", "").strip()
+
+# FATF "call for action" (KP, IR, MM) plus comprehensively sanctioned or high-risk crypto jurisdictions.
+# Override with CRYPTO_HIGH_RISK_JURISDICTIONS=KP,IR,... to follow your own policy.
+_DEFAULT_HIGH_RISK = "KP,IR,MM,RU,SY,CU"
+PRIVACY_ASSETS = {"XMR", "ZEC", "DASH", "FIRO", "BEAM", "GRIN", "ARRR"}
+# Base58, bech32 and hex addresses are alphanumeric; anything else never reaches the provider's URL.
+_WALLET_RE = re.compile(r"^[A-Za-z0-9]{20,100}$")
 
 _WALLET_CACHE_PREFIX = "crypto:wallet"
 _WALLET_CACHE_TTL = 3600
@@ -75,7 +84,7 @@ class CryptoScorer:
         try:
             with httpx.Client(timeout=CHAIN_ANALYSIS_TIMEOUT) as client:
                 response = client.get(
-                    f"{CHAIN_ANALYSIS_API_URL}/screening/{wallet}",
+                    f"{CHAIN_ANALYSIS_API_URL}/screening/{quote(wallet, safe='')}",
                     headers={"Authorization": f"Bearer {CHAIN_ANALYSIS_API_KEY}"},
                 )
         except Exception as exc:
@@ -110,12 +119,16 @@ class CryptoScorer:
                 "error": "CHAIN_INTEL_PROVIDER_INVALID_RESPONSE",
             }
 
-        result = {
-            "available": True,
-            "is_sanctioned": bool(data.get("is_sanctioned", False)),
-            "provider_risk_score": min(int(data.get("risk_score", 0) or 0), 100),
-            "error": None,
-        }
+        try:
+            result = {
+                "available": True,
+                "is_sanctioned": bool(data.get("is_sanctioned", False)),
+                "provider_risk_score": max(0, min(int(float(data.get("risk_score", 0) or 0)), 100)),
+                "error": None,
+            }
+        except (AttributeError, TypeError, ValueError):
+            return {"available": False, "is_sanctioned": False, "provider_risk_score": 0,
+                    "error": "CHAIN_INTEL_PROVIDER_INVALID_RESPONSE"}
         cache.set_json(cache_key, result, ttl=_WALLET_CACHE_TTL)
         return result
 
@@ -129,14 +142,20 @@ class CryptoScorer:
         - vasp_name: Exchange/Wallet provider name
         - vasp_jurisdiction: Exchange headquarters
         """
-        wallet = crypto_data.get("wallet_address", "")
-        vasp_jurisdiction = crypto_data.get("vasp_jurisdiction", "")
+        wallet = str(crypto_data.get("wallet_address") or "").strip()
+        vasp_jurisdiction = str(crypto_data.get("vasp_jurisdiction") or "").strip().upper()
+        high_risk = {c.strip().upper() for c in os.getenv("CRYPTO_HIGH_RISK_JURISDICTIONS", _DEFAULT_HIGH_RISK).split(",")
+                     if c.strip()}
 
         risk_score = 0.0
         flags = []
+        unscreened = False
 
         # 1. Wallet Blacklist Match (chain-analysis provider; fails closed)
-        if wallet:
+        if wallet and not _WALLET_RE.match(wallet):
+            flags.append("WALLET_ADDRESS_INVALID_FORMAT")
+            unscreened = True
+        elif wallet:
             screening = self._screen_wallet(wallet)
             if screening["available"]:
                 if screening["is_sanctioned"]:
@@ -147,14 +166,15 @@ class CryptoScorer:
                     flags.append("CHAIN_INTEL_HIGH_RISK_WALLET")
             else:
                 flags.append(f"CHAIN_INTEL_UNAVAILABLE:{screening['error']}")
+                unscreened = True
 
         # 2. VASP Geographic Risk
-        if vasp_jurisdiction in {"RU", "SY", "IR"}:
+        if vasp_jurisdiction in high_risk:
             risk_score += 40
             flags.append("HIGH_RISK_CRYPTO_VASP")
 
         # 3. Unusual Asset (Privacy Coins)
-        if crypto_data.get("asset") in {"XMR", "ZEC", "DASH"}:
+        if str(crypto_data.get("asset") or "").strip().upper() in PRIVACY_ASSETS:
             risk_score += 25
             flags.append("PRIVACY_ASSET_ANOMALY")
 
@@ -172,15 +192,20 @@ class CryptoScorer:
                 flags.append(f"VASP_REPUTATION_UNVERIFIED:{vasp_name}")
 
         # 5. Hop-Distance Analysis (Phase 9)
-        hops = crypto_data.get("hops_from_source", 1)
+        try:
+            hops = int(crypto_data.get("hops_from_source", 1) or 1)
+        except (TypeError, ValueError):
+            hops = 1
         if hops > 4:
             risk_score += 20
             flags.append("EXCESSIVE_BLOCKCHAIN_HOPS")
 
-        return {
-            "risk_score": min(risk_score, 100.0),
-            "flags": flags,
-            "recommendation": "BLOCK" if risk_score > 70 else "ALLOW"
-        }
+        if risk_score > 70:
+            recommendation = "BLOCK"
+        elif unscreened and os.getenv("ENV", "development").lower() == "production":
+            recommendation = "MANUAL_REVIEW"        # a wallet nobody could screen is not an ALLOW
+        else:
+            recommendation = "ALLOW"
+        return {"risk_score": min(risk_score, 100.0), "flags": flags, "recommendation": recommendation}
 
 crypto_scorer = CryptoScorer()

@@ -4,6 +4,73 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.7.1] - 2026-11-23
+
+Closing the gaps from the 2.7.0 review: security scanning, regulator schemas, a review of the modules not covered before, SDKs and console, and a load test with screening.
+
+### Fixed
+- **Tipping off.** The worker sent the AI investigation narrative to the customer's app. The narrative can mention a suspicious-activity report, which must not be disclosed (e.g. UK POCA s.333A, US 31 U.S.C. 5318(g)(2)). Customers now get a neutral message; analysts read the narrative in the case queue.
+- **Voice and video providers ignored in production.** Setting `VOICE_PROVIDER_URL` or `VIDEO_PROVIDER_URL` switched production onto the development heuristics instead of calling the provider. Both now call the provider and fail closed to manual review.
+- **Federation invented its peers.** "Querying the federation" checked this bank's own list once, then reported the answer as up to seven named Nigerian banks, rating a single hit as multi-bank corroboration (CRITICAL). It now reports one source, the shared protected store, and rates a hit HIGH.
+  - The account commitment was an unkeyed hash of a guessable account number; it is now keyed.
+  - The store's commitment is the HMAC the documentation always described.
+  - The response MAC now binds the responder.
+- **Real-time retraining overwrote the approved model.** Retraining trained the live models in place and wrote to the governed model file, so a "not promoted" challenger still served, and a production restart would refuse the unapproved file.
+  - Challengers are now trained in memory and compared with the champions on the same holdout.
+  - Outside production, a better challenger is swapped in.
+  - In production it is registered as a draft for approval.
+- **FinCEN SAR XML failed FinCEN's schema.**
+  - Elements were in form order, not schema order.
+  - `NonUSFinancialInstitutionIndicator` was sent as `N`, which the schema has no value for.
+  - The account lacked its own association (code 5).
+
+  The batch now validates against `EFL_SARXBatchSchema.xsd`, checked in CI.
+- **goAML structure.** Countries could be empty, the counterparty account lacked `institution_name`, and `report_indicators` could be missing. The report now validates against a published FIU schema. Lookup codes are configurable per FIU (`GOAML_TRANSMODE_MAP`, `GOAML_FUNDS_CODES`, `GOAML_DEFAULT_INDICATOR`).
+- **Entity linking made every payment slower over time.** It loaded the whole link table twice per payment to count new rows: 93 ms of CPU per payment on a small table, more as the table grew. Links are now counted as they are made, and the enrichment runs off the event loop.
+- **Sanctions screening on OFAC-size lists** took 30–140 ms per common name; it now takes 0.01–5 ms, with identical results (see `docs/PERFORMANCE.md`).
+- **Laundering-motif detection** ran one query per neighbouring account (up to 47 per payment). It is batched now, and scatter-gather counts distinct accounts, as its alert says.
+- **SDKs:**
+  - The Java SDK failed on every response (unknown fields) and sent `"currency": null` (422).
+  - The Python and .NET SDKs defaulted the currency to NGN for every bank.
+  - The JavaScript package declared a type file that did not exist and had no named `SentinelClient` export.
+  - The C++ SDK parsed error pages as assessments.
+- **3-D Secure request.**
+  - The currency was alphabetic where the spec needs the numeric code.
+  - The exponent and purchase date were missing.
+  - The transaction ID was not a UUID.
+  - Amounts were truncated in floating point (19.99 → 1998).
+- **Kafka.** One bad message stopped the consumer. Offsets are now committed after handling, failures go to a `.dlq` topic, and TLS and SASL are supported.
+- **Crypto screening.**
+  - Wallet input reached the provider URL unvalidated.
+  - North Korea was missing from the high-risk list, which is now configurable.
+  - Malformed provider data raised.
+- **Console.**
+  - Amounts were always labelled naira.
+  - Future times (expiries) showed as "just now".
+  - A fresh score's warning showed as "[object Object]".
+
+### Added
+- **Security scanning in CI:**
+  - `pip-audit`, `bandit`, `govulncheck` and `npm audit`;
+  - CI also runs on `stage`;
+  - an SDK job builds all nine SDKs.
+
+  Optional agents are installed from `requirements-agents.txt`.
+- **Regulator schemas.** These are vendored under `sentinel-ng-core/tests/schemas`, with their provenance.
+- **Console.**
+  - A Recovery holds view, where analysts can close a hold as returned to the victim or released.
+  - Typologies and holds on every scored transaction.
+  - Payee name, payee country and the payee name-check result on the scoring form.
+- **SDKs.** The payee, name, country, balance, initiation and phone fields, plus typed `typologies`, `hold`, `customer_warning` and `policy_blocks`. The .NET SDK targets .NET 10 (LTS); .NET 6 and 8 are out of support.
+- **Load testing.** `loadtest/synthetic_sanctions.py` generates an OFAC-size test list, and `bench_score.py` sends party names.
+
+### Not done
+- **An independent penetration test.** See `docs/SECURITY.md`.
+- **A multi-node load test at tier-1 volume.**
+- **A pilot with a bank.**
+
+---
+
 ## [2.7.0] - 2026-11-22
 
 Global platform and scam typologies.

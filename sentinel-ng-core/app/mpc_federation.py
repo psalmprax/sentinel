@@ -10,7 +10,11 @@ HMAC-based tamper-evidence (see FederationResponseBinder). It is NOT secure
 multi-party computation or zero-knowledge proof; the responder still learns
 the queried commitment, and response integrity requires a shared
 FEDERATION_RESPONSE_SECRET. Production deployments must configure that
-secret and stand up real peer nodes; without them this service refuses to run.
+secret; without it this service refuses to run.
+
+Transport: there is no bank-to-bank RPC. Peers contribute HMAC-SHA256(FEDERATION_PSI_KEY, account) commitments
+to a shared protected store, and a lookup is one query against that store, reported as one source. Earlier
+versions answered for a hard-coded list of named banks from this bank's own data; that was removed.
 """
 
 import hashlib
@@ -21,10 +25,11 @@ import os
 import asyncio
 import secrets
 from typing import Dict, List, Optional, Any, Tuple
-from datetime import datetime, timedelta
+from collections import deque
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from dataclasses import dataclass
-from crewai.tools import BaseTool
+from .agent_tools import BaseTool
 from pydantic import Field
 
 logger = logging.getLogger("sentinel.mpc_federation")
@@ -95,10 +100,16 @@ class CryptographicCommitment:
         commitment = hashlib.sha512(combined.encode()).hexdigest()
         return commitment, randomness
     
+    _process_key = secrets.token_bytes(32)
+
     @staticmethod
     def create_zhash(value: str) -> str:
-        """Keyed-blake2b hash used for account commitments."""
-        return hashlib.blake2b(value.encode(), digest_size=32).hexdigest()
+        """Keyed BLAKE2b of an account identifier. Account numbers are short and guessable, so an unkeyed hash
+        would be reversible by brute force: the key is FEDERATION_PSI_KEY, or a per-process random key when
+        none is configured (development)."""
+        configured = os.getenv("FEDERATION_PSI_KEY", "").strip().encode()
+        key = hashlib.sha256(configured).digest() if configured else CryptographicCommitment._process_key
+        return hashlib.blake2b(value.strip().lower().encode(), key=key, digest_size=32).hexdigest()
 
 
 class FederationResponseBinder:
@@ -118,7 +129,7 @@ class FederationResponseBinder:
         return os.getenv("FEDERATION_RESPONSE_SECRET", "")
 
     @staticmethod
-    def generate_proof(query_commitment: str, result: bool) -> Dict:
+    def generate_proof(query_commitment: str, result: bool, responder: str = "") -> Dict:
         """Bind a YES/NO result to the query commitment (HMAC when key configured)."""
         proof_id = secrets.token_hex(16)
         result_bit = "1" if result else "0"
@@ -129,18 +140,19 @@ class FederationResponseBinder:
             "commitment": query_commitment,
             "result_bit": result_bit,
             "mac": None,
-            "timestamp": datetime.now().isoformat(),
+            "responder": responder,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         }
         if secret:
             proof["mac"] = hmac.new(
                 secret.encode(),
-                f"{query_commitment}:{result_bit}".encode(),
+                f"{query_commitment}:{responder}:{result_bit}".encode(),
                 hashlib.sha256,
             ).hexdigest()
         return proof
 
     @staticmethod
-    def verify_proof(proof: Dict, query_commitment: str, expected_result: bool) -> bool:
+    def verify_proof(proof: Dict, query_commitment: str, expected_result: bool, responder: str = "") -> bool:
         """
         Verify the binding. With a shared key configured this checks both the
         commitment match and the HMAC; without one it fails closed in
@@ -162,7 +174,7 @@ class FederationResponseBinder:
 
         mac = hmac.new(
             secret.encode(),
-            f"{query_commitment}:{expected_bit}".encode(),
+            f"{query_commitment}:{responder}:{expected_bit}".encode(),
             hashlib.sha256,
         ).hexdigest()
         provided_mac = proof.get("mac")
@@ -189,10 +201,8 @@ class FederationProtectedStore:
     @staticmethod
     def commitment_for(account_identifier: str) -> str:
         """HMAC commitment using the operator-provisioned PSI key."""
-        import hashlib as _hashlib
-        return _hashlib.sha256(
-            f"psi:{FederationProtectedStore._psi_key()}:{account_identifier.strip().lower()}".encode()
-        ).hexdigest()
+        return hmac.new(FederationProtectedStore._psi_key().encode(), account_identifier.strip().lower().encode(),
+                        hashlib.sha256).hexdigest()
 
     @classmethod
     def configuration_errors(cls) -> List[str]:
@@ -298,7 +308,7 @@ class MPCFederationNode:
         self.bank_name = bank_name
         self.public_key = secrets.token_hex(32)
         self.is_online = True
-        self.last_heartbeat = datetime.now()
+        self.last_heartbeat = datetime.now(timezone.utc)
         
     def __repr__(self):
         return f"MPCNode({self.bank_code})"
@@ -309,23 +319,24 @@ class MPCFederationService:
     Manages MPC federation for privacy-preserving inter-bank queries.
     """
     
-    # Known federation nodes (in production, this would be from a distributed registry)
-    FEDERATION_NODES = {
-        "ZENITH": MPCFederationNode("ZENITH", "Zenith Bank"),
-        "GTB": MPCFederationNode("GTB", "Guaranty Trust Bank"),
-        "FIRST": MPCFederationNode("FIRST", "First Bank of Nigeria"),
-        "UBA": MPCFederationNode("UBA", "United Bank for Africa"),
-        "KUDI": MPCFederationNode("KUDI", "Kudi Digital Bank"),
-        "OPAY": MPCFederationNode("OPAY", "OPay"),
-        "PALMPAY": MPCFederationNode("PALMPAY", "PalmPay"),
-        "MONIEPOINT": MPCFederationNode("MONIEPOINT", "Moniepoint"),
-    }
-    
+    # Peer banks come from configuration only (FEDERATION_PEERS='{"CODE": "Bank name", ...}'). There is no
+    # bank-to-bank RPC yet: peers contribute HMAC commitments to the shared protected store, and every
+    # lookup is one query against that store, reported as exactly that.
+    FEDERATION_NODES: Dict[str, MPCFederationNode] = {}
+
+    @staticmethod
+    def _configured_peers() -> Dict[str, MPCFederationNode]:
+        try:
+            peers = json.loads(os.getenv("FEDERATION_PEERS", "{}") or "{}")
+        except ValueError:
+            peers = {}
+        return {str(code): MPCFederationNode(str(code), str(name)) for code, name in (peers or {}).items()}
+
     def __init__(self, my_bank_code: str = "SENTINEL"):
         self.my_bank_code = my_bank_code
         self.my_node = MPCFederationNode(my_bank_code, "SentinelNG")
         self.pending_queries: Dict[str, MPCQuery] = {}
-        self.query_history: List[Dict] = []
+        self.query_history: deque = deque(maxlen=1000)
         self.fraud_database: Dict[str, Dict] = self._init_fraud_database()
         
     def _init_fraud_database(self) -> Dict:
@@ -387,12 +398,14 @@ class MPCFederationService:
             query_type=query_type,
             commitment=commitment,
             nonce=nonce,
-            timestamp=datetime.now(),
+            timestamp=datetime.now(timezone.utc),
             account_commitment=account_commitment,
             response_commitment=""
         )
         
         self.pending_queries[query_id] = query
+        while len(self.pending_queries) > 1000:                  # bounded: oldest queries drop first
+            self.pending_queries.pop(next(iter(self.pending_queries)))
         
         logger.info(f"Created MPC query {query_id} to {target_bank} for {query_type.value}")
         
@@ -432,14 +445,14 @@ class MPCFederationService:
         result_value = {"CONFIRMED_FRAUDSTER": 1, "CLEAR": 0}.get(result_state, -1)
 
         # Integrity binding (HMAC when FEDERATION_RESPONSE_SECRET is shared)
-        proof = FederationResponseBinder.generate_proof(query.commitment, is_fraudster)
+        proof = FederationResponseBinder.generate_proof(query.commitment, is_fraudster, responder=target_bank)
 
         response = MPCResponse(
             query_id=query.query_id,
             target_bank=target_bank,
             commitment_response=str(result_value),
             proof=json.dumps(proof),
-            timestamp=datetime.now()
+            timestamp=datetime.now(timezone.utc)
         )
 
         # Record in history
@@ -469,14 +482,14 @@ class MPCFederationService:
             if result_value not in (0, 1):
                 # Unresolvable store on the responder side: integrity may still
                 # be verifiable, but there is no YES/NO to trust.
-                if not FederationResponseBinder.verify_proof(proof, query.commitment, False):
+                if not FederationResponseBinder.verify_proof(proof, query.commitment, False, response.target_bank):
                     return False, "Response binding verification failed"
                 return True, "UNRESOLVED"
 
             is_fraudster = result_value == 1
 
             # Verify the integrity binding against the actual claimed result
-            if not FederationResponseBinder.verify_proof(proof, query.commitment, is_fraudster):
+            if not FederationResponseBinder.verify_proof(proof, query.commitment, is_fraudster, response.target_bank):
                 return False, "Response binding verification failed"
 
             return True, "CONFIRMED_FRAUDSTER" if is_fraudster else "CLEAR"
@@ -496,7 +509,7 @@ class MPCFederationService:
         Uses MPC to preserve privacy - banks only learn if the account
         is a fraudster, not the account holder's identity.
         """
-        if __import__("os").getenv("ENV", "development").lower() == "production" and __import__("os").getenv("FEDERATION_ENABLED", "false").lower() != "true":
+        if os.getenv("ENV", "development").lower() == "production" and os.getenv("FEDERATION_ENABLED", "false").lower() != "true":
             return {
                 "status": "UNAVAILABLE",
                 "error": "FEDERATION_PROVIDER_NOT_CONFIGURED",
@@ -506,78 +519,38 @@ class MPCFederationService:
                 "responses": [],
             }
 
-        results = {
-            "query_id": secrets.token_hex(16),
-            "account_commitment": CryptographicCommitment.create_zhash(account_identifier),
-            "timestamp": datetime.now().isoformat(),
-            "queried_banks": [],
-            "responses": [],
-            "aggregated_result": "CLEAR",
-            "threat_level": "LOW"
+        production = os.getenv("ENV", "development").lower() == "production"
+        source = "SHARED_PROTECTED_STORE" if production else "DEVELOPMENT_DEMO_STORE"
+        query = self.create_query(source, query_type, account_identifier)
+        response = self.process_query(query, source, account_identifier=account_identifier)
+        is_valid, result = self.verify_response(response, query)
+        self.pending_queries.pop(query.query_id, None)
+        confirmed = is_valid and result == "CONFIRMED_FRAUDSTER"
+        unresolved = not is_valid or result == "UNRESOLVED"
+        return {
+            "query_id": query.query_id,
+            "account_commitment": query.account_commitment,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "source": source,
+            "queried_banks": [],            # no bank-to-bank RPC: see FEDERATION_NODES
+            "peer_contributors": sorted(self._configured_peers()),
+            "responses": [{"source": source, "result": result, "valid": is_valid,
+                           "timestamp": response.timestamp.isoformat()}],
+            "aggregated_result": "FRAUDSTER_DETECTED" if confirmed else ("UNRESOLVED" if unresolved else "CLEAR"),
+            # One shared list is one source: a hit is HIGH, never multi-bank corroboration.
+            "threat_level": "HIGH" if confirmed else ("UNKNOWN" if unresolved else "LOW"),
         }
-        
-        # Query each federation node
-        for bank_code, node in self.FEDERATION_NODES.items():
-            if bank_code == self.my_bank_code:
-                continue
-                
-            if not node.is_online:
-                continue
-            
-            try:
-                # Create and send query
-                query = self.create_query(bank_code, query_type, account_identifier)
-                
-                # Simulate network delay
-                await asyncio.sleep(0.1)
-                
-                # Process query (in production, this would be RPC)
-                response = self.process_query(query, bank_code, account_identifier=account_identifier)
-                
-                # Verify response
-                is_valid, result = self.verify_response(response, query)
-                
-                results["queried_banks"].append(bank_code)
-                results["responses"].append({
-                    "bank": bank_code,
-                    "result": result,
-                    "valid": is_valid,
-                    "timestamp": response.timestamp.isoformat()
-                })
-                
-                if result == "CONFIRMED_FRAUDSTER":
-                    results["aggregated_result"] = "FRAUDSTER_DETECTED"
-                    results["threat_level"] = "CRITICAL"
-                    
-            except Exception as e:
-                logger.warning(f"Query to {bank_code} failed: {str(e)}")
-        
-        # Calculate threat level based on responses
-        fraud_reports = sum(1 for r in results["responses"] if r["result"] == "CONFIRMED_FRAUDSTER")
-        
-        if fraud_reports >= 2:
-            results["threat_level"] = "CRITICAL"
-        elif fraud_reports == 1:
-            results["threat_level"] = "HIGH"
-        
-        return results
-    
+
     def get_federation_status(self) -> Dict:
-        """Get the status of the federation network."""
+        peers = self._configured_peers()
         return {
             "my_bank": self.my_bank_code,
-            "federation_size": len(self.FEDERATION_NODES),
-            "online_nodes": sum(1 for n in self.FEDERATION_NODES.values() if n.is_online),
-            "nodes": [
-                {
-                    "bank_code": n.bank_code,
-                    "bank_name": n.bank_name,
-                    "online": n.is_online,
-                    "last_heartbeat": n.last_heartbeat.isoformat()
-                }
-                for n in self.FEDERATION_NODES.values()
-            ],
-            "queries_today": len(self.query_history)
+            "transport": "shared protected store (bank-to-bank RPC not implemented)",
+            "federation_size": len(peers),
+            "online_nodes": 0,
+            "nodes": [{"bank_code": n.bank_code, "bank_name": n.bank_name, "role": "contributor"}
+                      for n in peers.values()],
+            "queries_recorded": len(self.query_history),
         }
 
 
@@ -616,20 +589,19 @@ class MPCAgentTool(BaseTool):
             # Parse query type
             qt = QueryType(query_type) if query_type in [e.value for e in QueryType] else QueryType.FRAUDSTER_CHECK
             
-            # Run async query
-            import asyncio
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                # Create a new loop for the query
-                result = asyncio.run_coroutine_threadsafe(
-                    mpc_service.query_peer_banks(account_id, qt),
-                    loop
-                ).result(timeout=30)
+            # Run the query on its own loop; inside a running loop that means another thread (blocking the
+            # running loop's own thread on it would deadlock).
+            try:
+                asyncio.get_running_loop()
+                in_loop = True
+            except RuntimeError:
+                in_loop = False
+            if in_loop:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    result = pool.submit(asyncio.run, mpc_service.query_peer_banks(account_id, qt)).result(timeout=30)
             else:
-                result = loop.run_until_complete(
-                    mpc_service.query_peer_banks(account_id, qt)
-                )
-            
+                result = asyncio.run(mpc_service.query_peer_banks(account_id, qt))
             return json.dumps(result, indent=2)
             
         except Exception as e:

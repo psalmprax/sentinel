@@ -18,6 +18,8 @@ def production_env(monkeypatch, tmp_path):
     }))
     values = {
         "ENV": "production",
+        "ATTACHMENT_DIR": "/var/lib/sentinel/attachments",
+        "MODEL_DIR": "/var/lib/sentinel/models",
         "SENTINEL_API_KEY": "prod-test-master-key-0123456789abcdef",
         "JWT_SECRET": "x" * 32,
         "DATABASE_URL": "postgresql://user:pass@db:5432/sentinel?sslmode=verify-full",
@@ -123,3 +125,14 @@ def test_notifications_accept_any_real_channel(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMII_API_KEY", "k")
     monkeypatch.setenv("TERMII_SENDER_ID", "BANK")
     validate_production_config()
+
+
+def test_tmp_storage_refused_in_production(monkeypatch, tmp_path):
+    from app.config import ConfigurationError, validate_production_config
+
+    production_env(monkeypatch, tmp_path)
+    for name in ("ATTACHMENT_DIR", "MODEL_DIR"):
+        monkeypatch.setenv(name, "/tmp/sentinel_x")
+        with pytest.raises(ConfigurationError, match=name):
+            validate_production_config()
+        monkeypatch.setenv(name, f"/var/lib/sentinel/{name.lower()}")

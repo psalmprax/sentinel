@@ -5,6 +5,7 @@ Supplements NATS for scenarios requiring guaranteed delivery and replay.
 """
 import os
 import json
+import ssl
 import time
 import logging
 from typing import Optional, Callable
@@ -32,6 +33,22 @@ class KafkaStreamingAdapter:
     TOPIC_INVESTIGATIONS = "sentinel.investigations"
     TOPIC_FEDERATION = "sentinel.federation"
 
+    @staticmethod
+    def _security() -> dict:
+        """TLS and SASL settings for brokers that require them (KAFKA_SECURITY_PROTOCOL=SASL_SSL etc.)."""
+        protocol = os.getenv("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT").upper()
+        options = {"security_protocol": protocol}
+        if protocol in ("SSL", "SASL_SSL"):
+            context = ssl.create_default_context(cafile=os.getenv("KAFKA_SSL_CAFILE") or None)
+            if os.getenv("KAFKA_SSL_CERTFILE"):
+                context.load_cert_chain(os.getenv("KAFKA_SSL_CERTFILE"), os.getenv("KAFKA_SSL_KEYFILE") or None)
+            options["ssl_context"] = context
+        if protocol.startswith("SASL"):
+            options.update(sasl_mechanism=os.getenv("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512"),
+                           sasl_plain_username=os.getenv("KAFKA_SASL_USERNAME"),
+                           sasl_plain_password=os.getenv("KAFKA_SASL_PASSWORD"))
+        return options
+
     def __init__(self):
         self.producer = None
         self.consumer = None
@@ -44,11 +61,12 @@ class KafkaStreamingAdapter:
             from aiokafka import AIOKafkaProducer
             self.producer = AIOKafkaProducer(
                 bootstrap_servers=self.bootstrap_servers,
-                value_serializer=lambda v: json.dumps(v).encode("utf-8"),
-                key_serializer=lambda k: k.encode("utf-8") if k else None,
+                value_serializer=lambda v: json.dumps(v, default=str).encode("utf-8"),
+                key_serializer=lambda k: (k if isinstance(k, bytes) else k.encode("utf-8")) if k else None,
                 acks="all",  # Guarantee durability
                 compression_type="gzip",
                 linger_ms=5,  # Batch for efficiency
+                **self._security(),
             )
             await self.producer.start()
             self.is_connected = True
@@ -74,14 +92,19 @@ class KafkaStreamingAdapter:
                 group_id=group_id,
                 value_deserializer=lambda v: json.loads(v.decode("utf-8")),
                 auto_offset_reset="earliest",
-                enable_auto_commit=True,
+                enable_auto_commit=False,   # commit only after the callback has handled the message
+                **self._security(),
             )
             await self.consumer.start()
             logger.info(f"[KAFKA] Consumer connected, subscribed to {topics}")
-        except ImportError:
+        except ImportError as exc:
             logger.warning("[KAFKA] aiokafka not installed. Kafka consumer disabled.")
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError("Kafka provider is not configured") from exc
         except Exception as e:
             logger.error(f"[KAFKA] Consumer connection failed: {e}")
+            if os.getenv("ENV", "development").lower() == "production":
+                raise RuntimeError("Kafka consumer connection failed") from e
 
     def _setup_mock_producer(self):
         """Fallback mock producer that logs events instead of publishing."""
@@ -102,8 +125,8 @@ class KafkaStreamingAdapter:
             if os.getenv("ENV", "development").lower() == "production":
                 raise RuntimeError("Kafka producer is unavailable")
             return
-        data["_kafka_timestamp"] = time.time()
-        await self.producer.send(self.TOPIC_TRANSACTIONS, value=data, key=transaction_id)
+        await self.producer.send(self.TOPIC_TRANSACTIONS, value={**data, "_kafka_timestamp": time.time()},
+                                 key=transaction_id)
 
     async def publish_risk_alert(self, transaction_id: str, risk_data: dict):
         """Publish scored risk alert for downstream processing."""
@@ -135,11 +158,15 @@ class KafkaStreamingAdapter:
             logger.warning("[KAFKA] No consumer available")
             return
 
-        try:
-            async for msg in self.consumer:
+        async for msg in self.consumer:
+            try:
                 await callback(msg.topic, msg.key, msg.value)
-        except Exception as e:
-            logger.error(f"[KAFKA] Consumer error: {e}")
+            except Exception as exc:  # noqa: BLE001 - one bad message must not stop the stream
+                logger.error("[KAFKA] Handler failed on %s offset %s: %s", msg.topic, msg.offset, type(exc).__name__)
+                if self.producer and self.is_connected:
+                    await self.producer.send(f"{msg.topic}.dlq", value={"value": msg.value, "error": type(exc).__name__,
+                                                                         "offset": msg.offset}, key=msg.key)
+            await self.consumer.commit()
 
     async def disconnect(self):
         """Gracefully close connections."""

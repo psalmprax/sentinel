@@ -480,3 +480,5 @@ dialog::backdrop { background: rgba(15, 38, 34, 0.45); }
 .sla.paused { color: var(--muted); background: #eef1ee; border-color: var(--rule); }
 .bar-cell { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
 .bar-cell i { display: block; height: 8px; min-width: 2px; border-radius: 4px; background: var(--risk-high); }
+.typology-list { margin: 4px 0 0; padding-left: 18px; }
+.typology-list li { margin: 2px 0; }
