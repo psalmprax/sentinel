@@ -11,7 +11,8 @@ from typing import Any, Dict, List, Optional
 
 import re
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import (Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, WebSocket,
+                     WebSocketDisconnect)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -969,7 +970,7 @@ async def onboard_identity(reg: RegistrationRequest):
 async def create_liveness_challenge(account_id: str):
     """Generate a liveness challenge for the mobile app, bound to this account."""
     try:
-        return liveness_service.create_challenge(account_id)
+        return await run_in_threadpool(liveness_service.create_challenge, account_id)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except ValueError as exc:
@@ -977,14 +978,15 @@ async def create_liveness_challenge(account_id: str):
 
 
 @app.post("/v1/identity/liveness/verify", dependencies=[Depends(get_api_key)], tags=["Identity"])
-async def verify_liveness(challenge_id: str, payload: str, signature: str):
+async def verify_liveness(challenge_id: str, payload: str = "", signature: str = ""):
     """Verify a liveness attestation signed by the liveness vendor's backend. The response names the account
     the challenge was issued for: check it is the account you are authenticating."""
     account_id = liveness_service.account_for(challenge_id)
-    success, message = liveness_service.verify_attestation(challenge_id, payload, signature)
-    if not success:
-        raise HTTPException(status_code=403, detail=message)
-    return {"status": "success", "message": message, "account_id": account_id}
+    result = await run_in_threadpool(liveness_service.verify, challenge_id, payload, signature)
+    if not result["ok"]:
+        raise HTTPException(status_code=403, detail=result["message"])
+    return {"status": "success", "message": result["message"], "account_id": account_id,
+            "confidence": result["confidence"], "provider": liveness_service.provider}
 
 
 @app.post("/v1/biometrics/voice/enroll", dependencies=[Depends(get_api_key)], tags=["Security"])
@@ -998,8 +1000,35 @@ async def enroll_voiceprint(account_id: str, voiceprint_hash: str):
 
 @app.post("/v1/identity/video/analyze", dependencies=[Depends(get_api_key)], tags=["Identity"])
 async def analyze_video_onboarding(session_id: str, video_metadata: Dict[str, Any]):
-    """Deepfake video detection for onboarding."""
-    return video_detector.analyze_video_stream(session_id, video_metadata)
+    """Deepfake video detection for onboarding, from signals your capture SDK measured."""
+    return await run_in_threadpool(video_detector.analyze_video_stream, session_id, video_metadata)
+
+
+async def _deepfake_upload(media: UploadFile, kind: str) -> Dict[str, Any]:
+    from . import resemble_detect
+
+    if not resemble_detect.configured():
+        raise HTTPException(status_code=503, detail="No deepfake detection provider is configured (RESEMBLE_API_KEY)")
+    content = await media.read(resemble_detect.MAX_BYTES[kind] + 1)
+    if len(content) > resemble_detect.MAX_BYTES[kind]:
+        raise HTTPException(status_code=413, detail="Media file too large")
+    expected = "audio/" if kind == "audio" else "video/"
+    if media.content_type and not media.content_type.startswith(expected) and media.content_type != "application/octet-stream":
+        raise HTTPException(status_code=415, detail=f"Expected {expected}* media")
+    try:
+        verdict = await resemble_detect.detect(content, media.filename or f"upload.{kind}", kind)
+    except resemble_detect.DetectUnavailable as exc:
+        return {"available": False, "recommendation": "MANUAL_REVIEW", "error": str(exc), "provider": "resemble"}
+    risk = round(verdict["probability_fake"] * 100, 1)
+    return {"available": True, **verdict, "risk_score": risk,
+            "recommendation": "BLOCK" if verdict["is_deepfake"] else "ALLOW"}
+
+
+@app.post("/v1/identity/video/deepfake-check", dependencies=[Depends(get_api_key)], tags=["Identity"])
+async def video_deepfake_check(video: UploadFile = File(...)):
+    """Onboarding video (up to 100 MB) checked for face deepfakes by the configured provider (Resemble Detect).
+    An unavailable provider returns available=false and MANUAL_REVIEW, never a pass."""
+    return await _deepfake_upload(video, "video")
 
 
 # ─────────────────────────────── Channel scorers ───────────────────────────────
@@ -1012,8 +1041,15 @@ async def verify_ussd(session_data: Dict[str, Any]):
 
 @app.post("/v1/voice/analyze", dependencies=[Depends(get_api_key)], tags=["Channels"])
 async def analyze_voice(account_id: str, audio_metadata: Dict[str, Any]):
-    """Vishing and deepfake voice detection for phone banking."""
-    return voice_scorer.analyze_voice_sample(account_id, audio_metadata)
+    """Vishing and deepfake voice detection for phone banking, from signals your telephony platform measured."""
+    return await run_in_threadpool(voice_scorer.analyze_voice_sample, account_id, audio_metadata)
+
+
+@app.post("/v1/voice/deepfake-check", dependencies=[Depends(get_api_key)], tags=["Channels"])
+async def voice_deepfake_check(audio: UploadFile = File(...)):
+    """A call recording (up to 20 MB) checked for a synthetic or cloned voice by the configured provider
+    (Resemble Detect). An unavailable provider returns available=false and MANUAL_REVIEW, never a pass."""
+    return await _deepfake_upload(audio, "audio")
 
 
 @app.post("/v1/cross-border/score", dependencies=[Depends(get_api_key)], tags=["Channels"])

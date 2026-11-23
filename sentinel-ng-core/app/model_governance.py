@@ -12,6 +12,7 @@ analyst outcomes and keeps them in the database.
 """
 import hashlib
 import json
+from pathlib import Path
 import logging
 import os
 from datetime import datetime, timezone
@@ -51,6 +52,8 @@ class ModelRecord(SQLModel, table=True):
     parent_version: Optional[int] = None
     notes: str = ""
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    deployed_at: Optional[str] = None                   # when this artifact became the serving file
+    deployed_by: Optional[str] = None
 
 
 def sha256_file(path) -> str:
@@ -143,6 +146,9 @@ class ModelRegistry:
                 raise ValueError("retired models are immutable")
             if require_approval_flow and new_status not in allowed.get(current, set()):
                 raise ValueError(f"cannot move {name_str(current)} -> {name_str(new_status)}")
+            if (new_status == ModelStatus.APPROVED and self._require_production_approval()
+                    and actor and actor == record.created_by):
+                raise ValueError("four-eyes: the approver must not be the person who created the artifact")
             record.status = new_status.value
             if new_status == ModelStatus.APPROVED:
                 if self._require_production_approval() and not actor:
@@ -152,6 +158,51 @@ class ModelRegistry:
             session.add(record)
             session.commit()
             session.refresh(record)
+            return self._to_dict(record)
+
+    def deploy(self, record_id: int, actor: str) -> Dict:
+        """Make an approved artifact the serving file for its model, atomically.
+
+        The artifact is re-hashed against its record, copied beside the serving file and moved into place in one
+        rename, so a worker never reads half a file. Earlier deployed versions of the same model are retired,
+        so their files can no longer pass verification if copied back. Every worker reloads within
+        MODEL_RELOAD_SECONDS (each checks the serving file before scoring).
+        """
+        from .database import engine
+
+        if not actor:
+            raise ValueError("deployment requires an identified actor")
+        with Session(engine) as session:
+            record = session.get(ModelRecord, record_id)
+            if record is None:
+                raise ValueError(f"model record {record_id} not found")
+            if record.status != ModelStatus.APPROVED.value:
+                raise ValueError(f"only APPROVED artifacts can be deployed (this one is {record.status})")
+            target = serving_path(record.name)
+            blob = Path(record.artifact_path).read_bytes()
+            if hashlib.sha256(blob).hexdigest() != record.artifact_sha256:
+                raise ValueError("the artifact on disk no longer matches its registered digest")
+            if Path(record.artifact_path).resolve() != target.resolve():
+                tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+                with open(tmp, "wb") as handle:
+                    handle.write(blob)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, target)
+            previous = session.exec(select(ModelRecord).where(
+                ModelRecord.name == record.name, ModelRecord.id != record.id,
+                ModelRecord.status == ModelStatus.APPROVED.value, ModelRecord.deployed_at.is_not(None))).all()
+            for old in previous:
+                old.status = ModelStatus.RETIRED.value
+                old.notes = (old.notes + f" | retired when v{record.version} was deployed").strip(" |")
+                session.add(old)
+            record.deployed_at = datetime.now(timezone.utc).isoformat()
+            record.deployed_by = actor
+            session.add(record)
+            session.commit()
+            session.refresh(record)
+            logger.info("[REGISTRY] Deployed %s v%d to %s by %s", record.name, record.version, target, actor)
             return self._to_dict(record)
 
     def active_approved(self, name: str) -> Optional[Dict]:
@@ -207,6 +258,8 @@ class ModelRegistry:
             "parent_version": record.parent_version,
             "notes": record.notes,
             "created_at": record.created_at,
+            "deployed_at": record.deployed_at,
+            "deployed_by": record.deployed_by,
         }
 
 
@@ -227,12 +280,11 @@ def load_verified_artifact(path, name: str):
 
     blob = Path(path).read_bytes()
     digest = hashlib.sha256(blob).hexdigest()
-    record = None
+    verified = False
     try:
-        record = model_governance.active_approved(name)
+        verified = digest in _approved_digests(name)
     except Exception as exc:  # registry unavailable
         logger.warning("Model governance lookup failed for %s: %s", name, exc)
-    verified = bool(record) and _full_sha(record["id"]) == digest
     if not verified:
         message = (f"Model artifact {path} for '{name}' is not an approved registered artifact "
                    f"(sha256 {digest[:16]}…)")
@@ -240,6 +292,25 @@ def load_verified_artifact(path, name: str):
             raise UnverifiedArtifactError(message)
         logger.warning("%s; loading anyway outside production", message)
     return pickle.loads(blob)  # noqa: S301 - verified above
+
+
+def _approved_digests(name: str) -> set:
+    """Digests of every approved (not retired) artifact of this model: approving a candidate must not make the
+    file still being served fail verification before the candidate is deployed."""
+    from .database import engine
+    with Session(engine) as session:
+        return set(session.exec(select(ModelRecord.artifact_sha256).where(
+            ModelRecord.name == name, ModelRecord.status == ModelStatus.APPROVED.value)).all())
+
+
+def serving_path(name: str) -> Path:
+    if name == "ml_classifier":
+        from . import ml_pipeline
+        return Path(ml_pipeline.MODEL_PATH)
+    if name == "ensemble":
+        from . import ensemble_scorer
+        return Path(ensemble_scorer.ENSEMBLE_PATH)
+    raise ValueError(f"no serving path for model '{name}'")
 
 
 def _full_sha(record_id: int) -> Optional[str]:

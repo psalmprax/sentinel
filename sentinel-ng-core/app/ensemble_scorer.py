@@ -12,6 +12,7 @@ import math
 import random
 import logging
 import pickle
+import time
 from typing import Dict, List, Tuple, Optional
 from datetime import datetime
 from pathlib import Path
@@ -335,8 +336,24 @@ class EnsembleScorer:
         logger.info(f"[ENSEMBLE] Training complete. Metrics: {self.metrics}")
         return self.metrics
 
+    def _reload_if_deployed(self) -> None:
+        now = time.monotonic()
+        if now - getattr(self, "_checked_at", 0.0) < float(os.getenv("MODEL_RELOAD_SECONDS", "30")):
+            return
+        self._checked_at = now
+        try:
+            stamp = ENSEMBLE_PATH.stat().st_mtime_ns
+        except OSError:
+            return
+        if stamp != getattr(self, "_loaded_stamp", None):
+            if getattr(self, "_loaded_stamp", None) is not None:
+                logger.info("[ENSEMBLE] Serving file changed; reloading")
+                self.is_trained = False
+            self._loaded_stamp = stamp
+
     def predict_proba(self, features: List[float]) -> float:
         """Weighted soft voting across all models."""
+        self._reload_if_deployed()
         if not self.is_trained:
             self._load()
 

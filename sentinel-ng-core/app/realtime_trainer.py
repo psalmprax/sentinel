@@ -188,8 +188,11 @@ class RealtimeTrainer:
         """Production: write the challenger beside the live model and register it as a draft."""
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         path = MODEL_DIR / f"candidate_{kind}_{stamp}.pkl"
+        # The same shapes the serving loaders read (FraudModelTrainer._load_model, EnsembleScorer._load)
         payload = ({"model": challenger.model, "type": challenger.model_type, "data_source": "realtime_feedback"}
-                   if kind == "single" else challenger)
+                   if kind == "single" else
+                   {"forest": challenger.forest, "neural": challenger.neural, "logistic": challenger.logistic,
+                    "primary": challenger.primary_model, "metrics": challenger.metrics})
         with open(path, "wb") as handle:
             pickle.dump(payload, handle)
         os.chmod(path, 0o600)

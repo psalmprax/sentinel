@@ -1,8 +1,8 @@
-"""v272 customer profiles and counterparty banks
+"""v272 customer profiles counterparty banks model deployment
 
 Revision ID: 0008_v272
 Revises: 0007_v27g
-Create Date: 2026-11-23 21:18:48.988272
+Create Date: 2026-11-23 21:37:00.928605
 """
 from typing import Sequence, Union
 
@@ -30,6 +30,10 @@ def upgrade() -> None:
     with op.batch_alter_table('customer_profile', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_customer_profile_tenant_id'), ['tenant_id'], unique=False)
 
+    with op.batch_alter_table('model_record', schema=None) as batch_op:
+        batch_op.add_column(sa.Column('deployed_at', sqlmodel.sql.sqltypes.AutoString(), nullable=True))
+        batch_op.add_column(sa.Column('deployed_by', sqlmodel.sql.sqltypes.AutoString(), nullable=True))
+
     with op.batch_alter_table('transaction', schema=None) as batch_op:
         batch_op.add_column(sa.Column('sender_bank_code', sqlmodel.sql.sqltypes.AutoString(length=35), nullable=True))
         batch_op.add_column(sa.Column('sender_bank_name', sqlmodel.sql.sqltypes.AutoString(length=140), nullable=True))
@@ -46,6 +50,10 @@ def downgrade() -> None:
         batch_op.drop_column('receiver_bank_code')
         batch_op.drop_column('sender_bank_name')
         batch_op.drop_column('sender_bank_code')
+
+    with op.batch_alter_table('model_record', schema=None) as batch_op:
+        batch_op.drop_column('deployed_by')
+        batch_op.drop_column('deployed_at')
 
     with op.batch_alter_table('customer_profile', schema=None) as batch_op:
         batch_op.drop_index(batch_op.f('ix_customer_profile_tenant_id'))

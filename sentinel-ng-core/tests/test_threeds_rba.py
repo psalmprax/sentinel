@@ -34,7 +34,7 @@ def test_low_risk_browser_payment_is_frictionless():
 
 
 def test_foreign_currency_without_a_rate_is_challenged_not_guessed():
-    result = post(areq())                                     # EUR, and no EUR rate is configured
+    result = post(areq(purchaseCurrency="116"))               # KHR: no test configures a riel rate
     assert result["transStatus"] == "C"
     assert "FX_RATE_UNAVAILABLE" in {r["code"] for r in result["reasonCodes"]}
 

@@ -48,6 +48,9 @@ class VoiceScorer:
         - jitter: short-term variations in pitch (often low in deepfakes)
         - shimmer: short-term variations in amplitude
         """
+        if os.getenv("VOICE_PROVIDER", "").strip().lower() == "resemble":
+            # Resemble analyses the recording itself: POST it to /v1/voice/deepfake-check
+            return _unavailable(account_id, "AUDIO_REQUIRED", "VOICE_RECORDING_REQUIRED")
         provider = _provider()
         if provider:
             return self._analyze_with_provider(account_id, audio_metadata, *provider)

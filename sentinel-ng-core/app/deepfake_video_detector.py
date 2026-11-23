@@ -53,6 +53,9 @@ class DeepfakeVideoDetector:
         """
         Calculates risk based on spatial and temporal audio-visual markers.
         """
+        if os.getenv("VIDEO_PROVIDER", "").strip().lower() == "resemble":
+            # Resemble analyses the video itself: POST it to /v1/identity/video/deepfake-check
+            return self._unavailable(session_id, "VIDEO_REQUIRED", "VIDEO_RECORDING_REQUIRED")
         url = os.getenv("VIDEO_PROVIDER_URL", "").strip().rstrip("/")
         key = os.getenv("VIDEO_PROVIDER_API_KEY", "").strip()
         if url and key:

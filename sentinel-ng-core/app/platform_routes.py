@@ -282,39 +282,64 @@ async def list_models(name: Optional[str] = None):
 
 
 class GovernanceAction(BaseModel):
-    actor: str
     notes: str = ""
-    status: str = ""     # for generic transitions: PENDING_APPROVAL | APPROVED | REJECTED | RETIRED
+    actor: Optional[str] = None      # ignored: the authenticated identity is recorded instead
+
+
+def _governance_step(record_id: int, request: Request, status_name: str, audit_action: str):
+    from .audit import AuditAction, audit_logger
+    from .model_governance import ModelStatus, model_governance
+    from .security import current_actor
+
+    actor = current_actor(request)
+    try:
+        record = model_governance.transition(record_id, ModelStatus[status_name], actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    audit_logger.log(getattr(AuditAction, audit_action, AuditAction.MODEL_PROMOTE), actor_id=actor,
+                     resource_type="model_artifact", resource_id=str(record_id), details={"status": status_name})
+    return {"status": record["status"], "model": record}
+
+
+@admin_router.post("/model-artifacts/{record_id}/submit")
+async def submit_model(record_id: int, request: Request):
+    """Draft -> pending approval (a second person approves)."""
+    return _governance_step(record_id, request, "PENDING_APPROVAL", "MODEL_PROMOTE")
 
 
 @admin_router.post("/model-artifacts/{record_id}/approve")
-async def approve_model(record_id: int, action: GovernanceAction):
-    from .model_governance import model_governance as model_registry, ModelStatus
-    try:
-        record = model_registry.transition(record_id, ModelStatus.APPROVED, action.actor)
-        return {"status": "APPROVED", "model": record}
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+async def approve_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
+    """Approve a pending artifact. In production the approver must not be its creator (four eyes)."""
+    return _governance_step(record_id, request, "APPROVED", "MODEL_PROMOTE")
 
 
 @admin_router.post("/model-artifacts/{record_id}/reject")
-async def reject_model(record_id: int, action: GovernanceAction):
-    from .model_governance import model_governance as model_registry, ModelStatus
-    try:
-        record = model_registry.transition(record_id, ModelStatus.REJECTED, action.actor)
-        return {"status": "REJECTED", "model": record}
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+async def reject_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
+    return _governance_step(record_id, request, "REJECTED", "MODEL_PROMOTE")
 
 
 @admin_router.post("/model-artifacts/{record_id}/retire")
-async def retire_model(record_id: int, action: GovernanceAction):
-    from .model_governance import model_governance as model_registry, ModelStatus
+async def retire_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
+    return _governance_step(record_id, request, "RETIRED", "MODEL_PROMOTE")
+
+
+@admin_router.post("/model-artifacts/{record_id}/deploy")
+async def deploy_model(record_id: int, request: Request):
+    """Make an approved artifact the serving model (atomic; every worker reloads within MODEL_RELOAD_SECONDS)."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from .audit import AuditAction, audit_logger
+    from .model_governance import model_governance
+    from .security import current_actor
+
+    actor = current_actor(request)
     try:
-        record = model_registry.transition(record_id, ModelStatus.RETIRED, action.actor)
-        return {"status": "RETIRED", "model": record}
-    except ValueError as exc:
+        record = await run_in_threadpool(model_governance.deploy, record_id, actor)
+    except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    audit_logger.log(AuditAction.MODEL_PROMOTE, actor_id=actor, resource_type="model_artifact",
+                     resource_id=str(record_id), details={"action": "deploy", "version": record["version"]})
+    return {"status": "DEPLOYED", "model": record}
 
 
 @admin_router.get("/model-artifacts/{record_id}/verify-integrity")

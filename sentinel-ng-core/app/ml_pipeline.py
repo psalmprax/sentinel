@@ -4,6 +4,7 @@ Trains an XGBoost gradient-boosted classifier on transaction data.
 Supports synthetic data generation for bootstrapping.
 """
 import os
+import time
 import json
 import math
 import random
@@ -280,8 +281,26 @@ class FraudModelTrainer:
             ]
         }
 
+    def _reload_if_deployed(self) -> None:
+        """A deployment replaces the serving file; every worker picks it up within MODEL_RELOAD_SECONDS."""
+        now = time.monotonic()
+        if now - getattr(self, "_checked_at", 0.0) < float(os.getenv("MODEL_RELOAD_SECONDS", "30")):
+            return
+        self._checked_at = now
+        try:
+            stamp = MODEL_PATH.stat().st_mtime_ns
+        except OSError:
+            return
+        if stamp != getattr(self, "_loaded_stamp", None):
+            self._loaded_stamp = stamp
+            if getattr(self, "_loaded_once", False):
+                logger.info("[ML] Serving model file changed; reloading")
+                self.model = None
+            self._loaded_once = True
+
     def predict_proba(self, features: List[float]) -> float:
         """Returns fraud probability for a single feature vector."""
+        self._reload_if_deployed()
         if self.model is None:
             self._load_model()
 

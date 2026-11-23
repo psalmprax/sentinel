@@ -78,6 +78,8 @@ ADDITIVE_COLUMNS = [
     ("transaction", "sender_bank_name", "VARCHAR(140)"),
     ("transaction", "receiver_bank_code", "VARCHAR(35)"),
     ("transaction", "receiver_bank_name", "VARCHAR(140)"),
+    ("model_record", "deployed_at", "VARCHAR(40)"),
+    ("model_record", "deployed_by", "VARCHAR(128)"),
     ("transaction", "initiation", "VARCHAR(20)"),
     ("transaction", "sender_phone", "VARCHAR(20)"),
     ("transaction", "payee_check_code", "VARCHAR(8)"),
