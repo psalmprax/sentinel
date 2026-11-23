@@ -156,53 +156,85 @@ jobs:
       - run: npm run build
 
   sdks:
-    # Every client SDK must at least build against the current API fields.
+    # Every client SDK builds, then scores a real payment against a running API and checks the typed result.
     runs-on: ubuntu-latest
+    env:
+      SENTINEL_URL: http://127.0.0.1:8000
+      SENTINEL_API_KEY: sdk-ci-key-0123456789abcdefghijklmnop
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+          cache: pip
+      - name: Start the API
+        working-directory: sentinel-ng-core
+        env:
+          ENV: test
+          SENTINEL_LLM_PROVIDER: test
+          DATABASE_URL: sqlite:///./sdk_ci.db
+        run: |
+          pip install -r requirements.txt
+          nohup python -m uvicorn app.main:app --port 8000 > /tmp/api.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8000/v1/health >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8000/v1/health
       - name: Python SDK
-        run: pip install pydantic httpx pytest && python -m pytest sdk/python/tests -q
+        run: python -m pytest sdk/python/tests -q
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-      - name: JavaScript SDK (loads, exports, type declarations)
+      - name: JavaScript SDK
         working-directory: sdk/javascript
         run: |
           npm install --no-audit --no-fund
           npm audit --omit=dev --audit-level=high
-          node -e "const m=require('./index.js'); for (const k of ['SentinelClient','SentinelConnectionError']) if (typeof m[k] !== 'function') throw new Error(k)"
           npx -y -p typescript@5 tsc --noEmit --strict index.d.ts
+          node test/live.js
       - uses: actions/setup-go@v7
         with:
           go-version-file: sdk/go/go.mod
           cache: false
       - name: Go SDK
         working-directory: sdk/go
-        run: go vet ./... && go build ./...
+        run: go vet ./... && go test -tags integration ./...
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
       - name: Java SDK
         working-directory: sdk/java
-        run: mvn -B -q compile
+        run: |
+          mvn -B -q test-compile dependency:build-classpath -Dmdep.outputFile=cp.txt
+          java -cp "target/classes:target/test-classes:$(cat cp.txt)" com.sentinel.sdk.LiveCheck
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
       - name: .NET SDK
-        run: dotnet build sdk/dotnet/Sentinel.Sdk.csproj -warnaserror:nullable
+        run: dotnet run --project sdk/dotnet-check/DotnetCheck.csproj
       - name: Rust SDK
         working-directory: sdk/rust
-        run: cargo check --locked || cargo check
+        run: cargo run --example live
       - name: PHP SDK
-        run: php -l sdk/php/src/SentinelClient.php
+        working-directory: sdk/php
+        run: |
+          php -l src/SentinelClient.php
+          composer install --no-interaction --no-progress
+          php tests/live.php
+      - uses: dart-lang/setup-dart@v1
+      - name: Dart SDK
+        working-directory: sdk/flutter
+        run: |
+          dart pub get
+          dart analyze lib
+          dart run tool/live.dart
       - name: C++ SDK
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq nlohmann-json3-dev libcurl4-openssl-dev
-          g++ -std=c++17 -fsyntax-only sdk/cpp/sentinel.cpp
+          g++ -std=c++17 -Wall sdk/cpp/sentinel.cpp -lcurl -o /tmp/sentinel_cpp
+          /tmp/sentinel_cpp
+      - name: API log on failure
+        if: failure()
+        run: tail -100 /tmp/api.log
 
   manifests-and-images:
     runs-on: ubuntu-latest

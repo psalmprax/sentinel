@@ -48,13 +48,18 @@ type Transaction struct {
 	ReceiverName    string `json:"receiver_name,omitempty"`
 	SenderCountry   string `json:"sender_country,omitempty"`
 	ReceiverCountry string `json:"receiver_country,omitempty"`
+	// Each party's bank: a BIC or the national bank/sort/routing code, and its name (filings need them).
+	SenderBankCode   string `json:"sender_bank_code,omitempty"`
+	SenderBankName   string `json:"sender_bank_name,omitempty"`
+	ReceiverBankCode string `json:"receiver_bank_code,omitempty"`
+	ReceiverBankName string `json:"receiver_bank_name,omitempty"`
 	// Confirmation/Verification of Payee result from your scheme: MATCH, CLOSE_MATCH, NO_MATCH, UNAVAILABLE.
 	PayeeNameVerdict string   `json:"payee_name_verdict,omitempty"`
 	PayeeCheckCode   string   `json:"payee_check_code,omitempty"`
 	PayeeAccountType string   `json:"payee_account_type,omitempty"` // personal | business
 	PayeeRiskScore   *float64 `json:"payee_risk_score,omitempty"`   // 0-100
 	SenderBalance    *float64 `json:"sender_balance,omitempty"`     // available balance before this payment
-	Initiation       string   `json:"initiation,omitempty"`         // customer, scheduled, third_party
+	Initiation       string   `json:"initiation,omitempty"`         // push, request_to_pay, qr, standing_order, card, direct_debit
 	SenderPhone      string   `json:"sender_phone,omitempty"`       // E.164, for the operator SIM-swap check
 }
 

@@ -79,7 +79,7 @@ from . import compliance, consortium, model_registry, payment_controls, session_
 from . import model_governance  # noqa: E402,F401
 from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
 from . import shadow_replay  # noqa: E402,F401
-from . import customer_profiles, funds_tracer, fx, sanctions  # noqa: E402,F401  (filing profiles, recovery holds, rates, sanctions lists)
+from . import customer_profiles, funds_tracer, fx, sanctions, webhooks  # noqa: E402,F401  (filing profiles, recovery holds, rates, sanctions lists, webhooks)
 from .oauth2 import oauth2_service  # noqa: E402
 from .graph_store import graph_store as _graph_store  # noqa: E402
 from .payment_hold import payment_hold_service as _payment_hold_service  # noqa: E402
@@ -218,6 +218,9 @@ async def lifespan(app: FastAPI):
         from . import sla
 
         background.append(asyncio.create_task(sla.run_loop(int(os.getenv("SLA_MONITOR_SECONDS", "60")))))
+    from .webhooks import webhook_service
+
+    background.append(asyncio.create_task(webhook_service.run_retry_loop()))
     from .kafka_adapter import kafka_adapter
 
     if kafka_adapter.enabled:

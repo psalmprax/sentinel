@@ -23,13 +23,18 @@ export interface Transaction {
     receiver_name?: string;
     sender_country?: string;         // ISO 3166-1 alpha-2
     receiver_country?: string;
+    // Each party's bank: a BIC or the national bank/sort/routing code, and its name (filings need them)
+    sender_bank_code?: string;
+    sender_bank_name?: string;
+    receiver_bank_code?: string;
+    receiver_bank_name?: string;
     // Confirmation of Payee / Verification of Payee result from your scheme, if you ran one
     payee_name_verdict?: 'MATCH' | 'CLOSE_MATCH' | 'NO_MATCH' | 'UNAVAILABLE' | string;
     payee_check_code?: string;
     payee_account_type?: 'personal' | 'business';
     payee_risk_score?: number;       // 0-100 from a payee-risk provider
     sender_balance?: number;         // available balance before this payment
-    initiation?: string;             // customer, scheduled, third_party
+    initiation?: 'push' | 'request_to_pay' | 'qr' | 'standing_order' | 'card' | 'direct_debit';
     sender_phone?: string;           // E.164, for the operator SIM-swap check
     ussd_imsi?: string;
     ussd_lac?: string;

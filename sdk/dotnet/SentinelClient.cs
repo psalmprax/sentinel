@@ -28,6 +28,11 @@ public class Transaction
     [JsonPropertyName("receiver_name")] public string? ReceiverName { get; set; }
     [JsonPropertyName("sender_country")] public string? SenderCountry { get; set; }
     [JsonPropertyName("receiver_country")] public string? ReceiverCountry { get; set; }
+    // Each party's bank: a BIC or the national bank/sort/routing code, and its name (filings need them)
+    [JsonPropertyName("sender_bank_code")] public string? SenderBankCode { get; set; }
+    [JsonPropertyName("sender_bank_name")] public string? SenderBankName { get; set; }
+    [JsonPropertyName("receiver_bank_code")] public string? ReceiverBankCode { get; set; }
+    [JsonPropertyName("receiver_bank_name")] public string? ReceiverBankName { get; set; }
     // Confirmation/Verification of Payee result from your scheme: MATCH, CLOSE_MATCH, NO_MATCH, UNAVAILABLE
     [JsonPropertyName("payee_name_verdict")] public string? PayeeNameVerdict { get; set; }
     [JsonPropertyName("payee_check_code")] public string? PayeeCheckCode { get; set; }

@@ -63,6 +63,15 @@ pub struct Transaction {
     pub sender_country: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receiver_country: Option<String>,
+    // Each party's bank: a BIC or national bank code, and its name (filings need them)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_bank_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_bank_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_bank_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_bank_name: Option<String>,
     /// Confirmation/Verification of Payee: MATCH, CLOSE_MATCH, NO_MATCH, UNAVAILABLE
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payee_name_verdict: Option<String>,
@@ -77,7 +86,7 @@ pub struct Transaction {
     /// available balance before this payment
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_balance: Option<f64>,
-    /// customer, scheduled, third_party
+    /// push, request_to_pay, qr, standing_order, card, direct_debit
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initiation: Option<String>,
     /// E.164, for the operator SIM-swap check

@@ -53,13 +53,18 @@ class Transaction(BaseModel):
     receiver_name: Optional[str] = None
     sender_country: Optional[str] = None       # ISO 3166-1 alpha-2
     receiver_country: Optional[str] = None
+    # Each party's bank: a BIC or the national bank/sort/routing code, and its name (filings need them)
+    sender_bank_code: Optional[str] = None
+    sender_bank_name: Optional[str] = None
+    receiver_bank_code: Optional[str] = None
+    receiver_bank_name: Optional[str] = None
     # Confirmation of Payee / Verification of Payee result from your scheme, if you ran one
     payee_name_verdict: Optional[str] = None   # MATCH | CLOSE_MATCH | NO_MATCH | UNAVAILABLE
     payee_check_code: Optional[str] = None
     payee_account_type: Optional[str] = None   # personal | business
     payee_risk_score: Optional[float] = None   # 0-100 from a payee-risk provider
     sender_balance: Optional[float] = None     # available balance before this payment
-    initiation: Optional[str] = None           # e.g. customer, scheduled, third_party
+    initiation: Optional[str] = None           # e.g. push, request_to_pay, qr, standing_order, card, direct_debit
     sender_phone: Optional[str] = None         # E.164, for the operator SIM-swap check
     ussd_imsi: Optional[str] = None
     ussd_lac: Optional[str] = None

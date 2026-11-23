@@ -2,6 +2,7 @@
 #include <stdexcept>
 #include <string>
 #include <cstdlib>
+#include <ctime>
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
@@ -68,21 +69,33 @@ int main() {
     SentinelClient client(api_key, base_url);
 
     json txn = {
-        {"transaction_id", "TXN_CPP_88"},
-        {"sender_id", "ATM_TERMINAL_01"},
-        {"receiver_id", "ACC_MULE"},
-        {"amount", 50000.0},
-        {"timestamp", "2026-03-05T16:00:00Z"},
-        {"channel", "ATM"}
+        {"transaction_id", "SDK-CPP-" + std::to_string(std::time(nullptr)) + "-" + std::to_string(std::rand())},
+        {"sender_id", "SDK-CPP-SENDER"},
+        {"receiver_id", "SDK-PAYEE"},
+        {"amount", 500000.0},
+        {"timestamp", "2026-11-23T12:00:00Z"},
+        {"channel", "MOBILE"},
+        {"description", "guaranteed return crypto investment"},
+        {"receiver_name", "Global Profit Ltd"},
+        {"payee_name_verdict", "NO_MATCH"},
+        {"receiver_bank_code", "GTBINGLA"},
+        {"initiation", "push"}
     };
 
     std::cout << "--- Scoring Transaction via C++ SDK ---" << std::endl;
     try {
         json assessment = client.score_transaction(txn);
-        std::cout << assessment.dump(4) << std::endl;
-        for (const auto& t : assessment.value("typologies", json::array())) {
-            std::cout << "Typology: " << t.value("name", "") << std::endl;
+        bool mismatch = false;
+        for (const auto& c : assessment.value("reason_codes", json::array())) {
+            mismatch = mismatch || c.value("code", "") == "PAYEE_NAME_MISMATCH";
         }
+        auto typologies = assessment.value("typologies", json::array());
+        if (!(assessment.value("risk_score", 0.0) > 0) || !mismatch || typologies.empty()) {
+            std::cerr << "C++ SDK check failed: " << assessment.dump() << std::endl;
+            return 1;
+        }
+        std::cout << "C++ SDK OK " << assessment.value("recommended_action", "") << " "
+                  << typologies[0].value("code", "") << std::endl;
     } catch (const std::exception& e) {
         std::cerr << e.what() << std::endl;
         return 1;

@@ -479,6 +479,64 @@ async def delete_customer_profile(account_id: str, request: Request, session: Se
     return {"deleted": account_id}
 
 
+class WebhookRegistration(BaseModel):
+    name: str
+    url: str
+    events: List[str]
+    retry_count: int = 4
+    timeout_seconds: int = 10
+
+
+@admin_router.post("/webhooks", status_code=201)
+async def register_webhook(body: WebhookRegistration, request: Request):
+    """Register a signed webhook. The secret is shown in this response only: store it to verify signatures."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from .audit import AuditAction, audit_logger
+    from .security import current_actor
+    from .webhooks import webhook_service
+
+    try:
+        created = await run_in_threadpool(webhook_service.register, body.name, body.url, body.events,
+                                          getattr(request.state, "tenant_id", None), body.retry_count,
+                                          body.timeout_seconds)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    audit_logger.log(AuditAction.CREATE, actor_id=current_actor(request), resource_type="webhook",
+                     resource_id=str(created["id"]), details={"url": created["url"], "events": created["events"]})
+    return created
+
+
+@admin_router.get("/webhooks")
+async def list_webhooks(session: Session = Depends(get_session)):
+    from .webhooks import Webhook, WebhookDelivery
+
+    hooks = session.exec(select(Webhook).order_by(Webhook.id)).all()
+    out = []
+    for hook in hooks:
+        recent = session.exec(select(WebhookDelivery).where(WebhookDelivery.webhook_id == hook.id)
+                              .order_by(WebhookDelivery.id.desc()).limit(20)).all()
+        out.append({"id": hook.id, "name": hook.name, "url": hook.url, "events": hook.events.split(","),
+                    "active": hook.is_active,
+                    "recent_deliveries": [{"id": d.id, "event": d.event, "success": d.success,
+                                           "status_code": d.status_code, "attempts": d.attempts,
+                                           "next_attempt_at": d.next_attempt_at} for d in recent]})
+    return {"webhooks": out}
+
+
+@admin_router.delete("/webhooks/{webhook_id}")
+async def deactivate_webhook(webhook_id: int, request: Request):
+    from .audit import AuditAction, audit_logger
+    from .security import current_actor
+    from .webhooks import webhook_service
+
+    if not webhook_service.deactivate(webhook_id):
+        raise HTTPException(status_code=404, detail="No such webhook")
+    audit_logger.log(AuditAction.DELETE, actor_id=current_actor(request), resource_type="webhook",
+                     resource_id=str(webhook_id))
+    return {"deactivated": webhook_id}
+
+
 @admin_router.get("/recovery-holds")
 async def list_recovery_holds(account_id: Optional[str] = None, status: Optional[str] = "ACTIVE",
                               session: Session = Depends(get_session)):

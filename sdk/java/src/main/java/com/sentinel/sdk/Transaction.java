@@ -39,12 +39,17 @@ public class Transaction {
     private String receiver_name;
     private String sender_country;
     private String receiver_country;
+    // Each party's bank: a BIC or the national bank/sort/routing code, and its name (filings need them)
+    private String sender_bank_code;
+    private String sender_bank_name;
+    private String receiver_bank_code;
+    private String receiver_bank_name;
     // Confirmation/Verification of Payee result from your scheme: MATCH, CLOSE_MATCH, NO_MATCH, UNAVAILABLE
     private String payee_name_verdict;
     private String payee_check_code;
     private String payee_account_type;   // personal | business
     private Double payee_risk_score;      // 0-100
     private Double sender_balance;        // available balance before this payment
-    private String initiation;            // customer, scheduled, third_party
+    private String initiation;            // push, request_to_pay, qr, standing_order, card, direct_debit
     private String sender_phone;          // E.164, for the operator SIM-swap check
 }
