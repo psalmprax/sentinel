@@ -14,7 +14,7 @@ class ConfigurationError(RuntimeError):
 
 # Single source of truth for the service version, surfaced by the API root,
 # OpenAPI document and boot logs.
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.2"
 
 MOCK_PROVIDER_NAMES = {"mock", "demo", "test", "fake", "stub", "simulated"}
 
@@ -96,8 +96,8 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
     _require_url("REDIS_URL", ("rediss",))
     for name in ("ATTACHMENT_DIR", "MODEL_DIR"):
         # Case evidence and model files: not in /tmp, which is cleared on restart and shared by local users
-        path = os.path.realpath(os.getenv(name, "/tmp"))
-        if path == "/tmp" or path.startswith(("/tmp/", "/var/tmp/", "/dev/shm/")):
+        path = os.path.realpath(os.getenv(name, "/tmp"))  # nosec B108 - this is the /tmp check itself
+        if path == "/tmp" or path.startswith(("/tmp/", "/var/tmp/", "/dev/shm/")):  # nosec B108 - refusing /tmp
             raise ConfigurationError(f"{name} must be a persistent, private directory in production (not under /tmp)")
     if not config.cors_origins or "*" in config.cors_origins:
         raise ConfigurationError("CORS_ALLOWED_ORIGINS must explicitly list trusted origins")
@@ -112,7 +112,6 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
     # even when the corresponding feature flag is currently disabled.
     for setting in (
         "BIOMETRIC_PROVIDER",
-        "THREEDS_PROVIDER",
         "NIBSS_PROVIDER",
         "CORE_BANKING_PROVIDER",
         "NOTIFICATION_PROVIDER",

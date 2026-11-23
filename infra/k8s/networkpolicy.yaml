@@ -37,6 +37,13 @@ spec:
   - to:
     - podSelector:
         matchLabels:
+          app: pgbouncer
+    ports:
+    - protocol: TCP
+      port: 6432
+  - to:
+    - podSelector:
+        matchLabels:
           app: redis
     ports:
     - protocol: TCP

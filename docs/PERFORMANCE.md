@@ -30,13 +30,29 @@ In-process, one payment takes about 48 ms of wall time, 15 ms of it in 31 SQL st
 | Sanctions screening recomputed spelling skeletons and scored every blocked candidate in Python | 30–140 ms per common name on a 15,000-designation list | Memoised token scoring, one vectorised `token_sort_ratio` pass, and an exact bound that skips candidates that cannot reach the threshold: 0.01–5 ms per name. `tests/test_performance_paths.py` checks the results equal exhaustive screening; on 6,662 queries (6,206 with hits) they were identical. |
 | Laundering-motif detection ran one query per neighbouring account | Up to 47 queries per payment | Batched window queries: 2–3 per payment |
 
-### Known risk at bank scale
+### Hub accounts (fixed in 2.7.2)
 
-The payer lookups behind fan-in and motif detection filter by time on `riskassessment.created_at` after finding the receiver's transactions. For a hub account (a large merchant with millions of inbound payments), that reads the receiver's whole history.
+Up to 2.7.1 the per-account look-back windows (fan-in, inflows, 90-day profile, velocity, pass-through) filtered on `riskassessment.created_at` after joining every one of the account's payments. For a hub account (a large merchant with millions of inbound payments) that read its whole history on each payment.
 
-Before production volumes, either:
-- add a composite index on `transaction(receiver_id, timestamp)` and filter on the transaction's own timestamp; or
-- partition both tables by month, as planned below.
+Since 2.7.2:
+- Each transaction carries `scored_at` (server clock, the same instant as its assessment).
+- The windows are index range scans on `(receiver_id, scored_at)` and `(sender_id, scored_at)`.
+- "Has this payer paid this account before?" is one probe of `(sender_id, receiver_id, scored_at)`.
+- Fan-in is a single `NOT EXISTS` query.
+
+The same revision adds the foreign-key indexes on `riskassessment.transaction_id`, `riskassessment.created_at` and `investigationreport.transaction_id`. Databases built by Alembic alone (production mode) had never had them.
+
+**Measured.** PostgreSQL 16 on 2 vCPUs. One merchant had 2,000,000 inbound payments over 120 days, next to 1,000,000 other payments. Medians of 11 warm runs, repeated three times with the same result; `loadtest/bench_hub_queries.py` reproduces it.
+
+| Query (per payment to the hub) | 2.7.1 | 2.7.2 |
+|---|---|---|
+| Fan-in, new payers in 24 h | 724–744 ms | 41–49 ms |
+| Inflows, last 60 min | 3–4 ms | 1.6–2.5 ms |
+| 90-day profile (500 rows) | 1,377–1,434 ms | 1.4–2.4 ms |
+
+The "before" column already ran with the new foreign-key indexes; without them, as in Alembic-built databases, it would have been slower still. Fan-in results are identical (the benchmark asserts it).
+
+**Migration cost.** Revision 0008 backfills `scored_at` in committed chunks of 50,000 rows by primary-key range and builds every index `CONCURRENTLY`, so scoring continues while it runs. On the same machine it took 25 s for 1,000,000 transactions (about 7 minutes per 100 million). Run it from `infra/k8s/migrate-job.yaml`, connected directly rather than through PgBouncer.
 
 ## Measured (2.5.0)
 
@@ -72,7 +88,29 @@ The core is stateless, so throughput scales by adding workers and nodes in front
 - 1,000 TPS would need on the order of 45 vCPUs, and 5,000 TPS about 225;
 - PostgreSQL would need capacity for about 15,000 small writes per second (partitioning `riskassessment` by month and a connection pooler such as PgBouncer).
 
-This has **not** been demonstrated on multi-node hardware.
+This has **not** been demonstrated on multi-node hardware. The kit to do it is below.
+
+## Multi-node test
+
+**Connection pooling.** `infra/k8s/pgbouncer.yaml` runs PgBouncer in transaction-pooling mode, so hundreds of API workers share a fixed number of PostgreSQL connections. Transaction pooling is safe for SentinelNG, because:
+- per-customer locks are `pg_advisory_xact_lock`;
+- the start-up schema lock is held inside one open transaction;
+- psycopg2 uses no server-side prepared statements.
+
+Verified locally with PgBouncer 1.22.0 in transaction mode, `default_pool_size = 20`:
+- the full test suite on PostgreSQL through PgBouncer: 617 passed;
+- 4 workers cold-starting on an empty database: all started, with no lock errors;
+- 16 concurrent clients for 30 s: 0 errors, with PostgreSQL holding 20 connections.
+
+**Distributed load.** `infra/k8s/loadtest-job.yaml` runs N generator pods (an indexed Job, spread across nodes), each running `loadtest/bench_score.py` with its own seed. `loadtest/aggregate.py` merges their reports: throughput adds up, and the percentiles come from merged latency histograms, accurate to about 2.5%. On one machine, two generators of 8 clients each reproduced a single 16-client run: 51.8 vs 50.4 TPS, p50 324 vs 299 ms, 0 errors.
+
+**Procedure** (staging, production-sized database):
+1. Apply `pgbouncer.yaml`, `migrate-job.yaml`, then the API with the HPA.
+2. Load the sanctions lists you screen against in production.
+3. Run the load Job at 8 pods × 32 clients. Raise pods and clients step by step until p99 or errors pass your target.
+4. At each step, record API pod count, PostgreSQL CPU and PgBouncer `cl_waiting` (`SHOW POOLS`); they show which tier saturates first.
+
+What would still be open after such a run is the bank's own traffic mix and its core-banking latency.
 
 The cheaper route is the existing Go edge. It already applies lists and frozen-account checks in microseconds. Moving the policy controls (device binding, limits) and the profile cache into it would leave Python handling only the payments that need the full pipeline.
 

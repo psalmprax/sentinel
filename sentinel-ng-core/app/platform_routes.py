@@ -9,7 +9,7 @@ destructive/admin surfaces live under /v1/admin.
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
@@ -75,7 +75,7 @@ async def analyze_behavior(account_id: str, telemetry: Dict[str, Any]):
 # ───────────────────── Payment Holds ─────────────────────
 
 @router.get("/v1/holds/pending")
-async def list_pending_holds(limit: int = 100):
+async def list_pending_holds(limit: int = Query(100, ge=1, le=1000)):
     from .payment_hold import payment_hold_service
     return {"holds": payment_hold_service.pending_holds(limit=limit)}
 
@@ -193,13 +193,13 @@ async def explain_decision(txn_id: str, session: Session = Depends(get_session))
 async def trace_funds(
     request: Request,
     transaction_id: str,
-    max_hops: int = 3,
-    lookback_hours: int = 72,
+    max_hops: int = Query(3, ge=1, le=6),                 # fan-out grows exponentially with hops
+    lookback_hours: int = Query(72, ge=1, le=24 * 90),
     auto_freeze: bool = False,
     case_reference: str = "",
     hold_amounts: bool = False,
-    hold_days: Optional[float] = None,
-    min_share: float = 0.1,
+    hold_days: Optional[float] = Query(None, gt=0, le=365),
+    min_share: float = Query(0.1, gt=0, le=1),
 ):
     """
     Trace the money outward from a confirmed-fraud transaction (time-ordered, splits followed,
@@ -356,7 +356,7 @@ async def verify_model_integrity(record_id: int):
 # ───────────────────── Shadow Replay ─────────────────────
 
 @admin_router.post("/ml/shadow-replay")
-async def start_shadow_replay(request: Request, n_samples: int = 1000, version: Optional[str] = None):
+async def start_shadow_replay(request: Request, n_samples: int = Query(1000, ge=10, le=100_000), version: Optional[str] = None):
     """Replay recent stored decisions against an outcome-trained candidate model (the newest,
     or ``version``) and report agreement, flips and precision/recall on confirmed outcomes."""
     from fastapi.concurrency import run_in_threadpool
@@ -406,7 +406,7 @@ async def bulk_job_status(request_id: str):
 
 
 @admin_router.get("/bulk/jobs/{request_id}/results")
-async def bulk_job_results(request_id: str, offset: int = 0, limit: int = 100):
+async def bulk_job_results(request_id: str, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000)):
     from .bulk_scoring import bulk_scoring_service
     page = bulk_scoring_service.get_results_page(request_id, offset=offset, limit=limit)
     if page is None:

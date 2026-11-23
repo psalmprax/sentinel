@@ -29,6 +29,27 @@ jobs:
           SENTINEL_API_KEY: test-only-api-key
         run: python3 -m pytest tests/ -q
 
+  api-fuzz:
+    # Generated requests against every operation in the OpenAPI document; any 5xx (other than a provider
+    # that says it is not configured) fails the job, with the request to reproduce it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r sentinel-ng-core/requirements.txt "schemathesis==4.34.0"
+      - name: Fuzz the API
+        working-directory: sentinel-ng-core
+        env:
+          ENV: test
+          SENTINEL_LLM_PROVIDER: test
+          SENTINEL_API_KEY: test-only-api-key
+          FUZZ_EXAMPLES: "15"
+        run: python3 -m pytest tests/fuzz -q -p no:cacheprovider
+
   dependency-audit:
     runs-on: ubuntu-latest
     steps:
@@ -39,7 +60,7 @@ jobs:
       - name: Known vulnerabilities in the default install
         run: pip install pip-audit && pip-audit -r sentinel-ng-core/requirements.txt --progress-spinner off
       - name: Static security checks
-        run: pip install bandit && bandit -r sentinel-ng-core/app -q --severity-level high --confidence-level high
+        run: pip install bandit && bandit -r sentinel-ng-core/app -q --severity-level medium --confidence-level medium
 
   python-postgres:
     # Production runs on PostgreSQL + Redis + NATS JetStream; SQLite hides foreign keys, advisory

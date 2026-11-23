@@ -86,6 +86,7 @@ ADDITIVE_COLUMNS = [
     ("transaction", "payee_check_code", "VARCHAR(8)"),
     ("transaction", "payee_account_type", "VARCHAR(10)"),
     ("transaction", "payee_risk_score", "FLOAT"),
+    ("transaction", "scored_at", "VARCHAR(40)"),
     # Tenant scoping for the platform tables merged from stage
     ("entity_link", "tenant_id", "VARCHAR(64)"),
     ("behavior_profile", "tenant_id", "VARCHAR(64)"),
@@ -98,14 +99,21 @@ ADDITIVE_COLUMNS = [
 
 # (index name, table, column) - created if missing; speeds up velocity and search.
 INDEXES = [
-    ("ix_transaction_sender_id", "transaction", "sender_id"),
-    ("ix_transaction_receiver_id", "transaction", "receiver_id"),
     ("ix_riskassessment_transaction_id", "riskassessment", "transaction_id"),
     ("ix_riskassessment_created_at", "riskassessment", "created_at"),
     ("ix_listentry_value", "listentry", "value"),
     ("ix_transaction_tenant_id", "transaction", "tenant_id"),
     ("ix_riskassessment_tenant_id", "riskassessment", "tenant_id"),
+    ("ix_transaction_receiver_scored", "transaction", "receiver_id, scored_at"),
+    ("ix_transaction_sender_scored", "transaction", "sender_id, scored_at"),
+    ("ix_transaction_pair_scored", "transaction", "sender_id, receiver_id, scored_at"),
 ]
+
+# Run once, when the column is first added: existing rows take their assessment's time.
+BACKFILLS = {
+    ("transaction", "scored_at"): 'UPDATE "transaction" SET scored_at = (SELECT MIN(r.created_at) FROM riskassessment r '
+                                  'WHERE r.transaction_id = "transaction".transaction_id) WHERE scored_at IS NULL',
+}
 
 
 def run_migrations() -> None:
@@ -124,6 +132,8 @@ def run_migrations() -> None:
                 # "transaction" is a reserved word in several dialects, so quote it.
                 conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN {column} {sql_type}'))
                 logger.info("Migration: added %s.%s", table, column)
+                if (table, column) in BACKFILLS:
+                    conn.execute(text(BACKFILLS[(table, column)]))
             except Exception as exc:  # pragma: no cover - dialect specific
                 logger.warning("Migration for %s.%s skipped: %s", table, column, exc)
 

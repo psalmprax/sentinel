@@ -7,7 +7,7 @@ sanctions list) against the official lists, loaded by the bank from the publishe
 Source     List                                                            File
 =========  ==============================================================  ===========
 UN         UN Security Council Consolidated List                           XML
-OFAC       US Treasury OFAC Specially Designated Nationals (SDN)           sdn.csv (+ alt.csv)
+OFAC       US Treasury OFAC Specially Designated Nationals (SDN)           sdn.csv (+ alt.csv, add.csv)
 EU         EU Consolidated Financial Sanctions File (FSF)                  XML
 UK         UK Sanctions List (the single UK list since 28 January 2026)    CSV
 CUSTOM     Any other list (a national list, an internal list)              CSV: ref,name,aliases,type,dob,countries,program
@@ -51,7 +51,7 @@ logger = logging.getLogger("sentinel.sanctions")
 
 SOURCES = {
     "UN": "UN Security Council Consolidated List (XML)",
-    "OFAC": "US OFAC Specially Designated Nationals list (sdn.csv, optionally with alt.csv)",
+    "OFAC": "US OFAC Specially Designated Nationals list (sdn.csv, optionally with alt.csv and add.csv)",
     "EU": "EU Consolidated Financial Sanctions File (FSF XML)",
     "UK": "UK Sanctions List (CSV)",
     "CUSTOM": "Generic CSV: ref,name,aliases,type,dob,countries,program (aliases and countries separated by ';')",
@@ -162,16 +162,22 @@ def _clean(value: Optional[str]) -> str:
     return "" if value in ("-0-", "-0- ", "NULL", "null") else value
 
 
-def _ofac_name(raw: str) -> str:
-    """OFAC writes individuals as 'LASTNAME, First Middle'; screening ignores order, but keep it readable."""
+def _ofac_name(raw: str, individual: bool) -> str:
+    """OFAC writes individuals as 'LASTNAME, First Middle'. Entity names keep their commas ('SUEX OTC, S.R.O.')."""
     raw = _clean(raw)
-    if "," in raw:
+    if individual and "," in raw:
         last, first = raw.split(",", 1)
         return f"{first.strip()} {last.strip()}".strip()
     return raw
 
 
-def parse_ofac(sdn_csv: str, alt_csv: Optional[str] = None) -> List[ParsedEntry]:
+def _ofac_programs(raw: str) -> str:
+    """'SDGT] [NPWMD] [IFSR' (OFAC's bracket-separated field) -> 'SDGT; NPWMD; IFSR'."""
+    return "; ".join(p.strip(" []") for p in _clean(raw).split("] [") if p.strip(" []"))
+
+
+def parse_ofac(sdn_csv: str, alt_csv: Optional[str] = None, add_csv: Optional[str] = None) -> List[ParsedEntry]:
+    """OFAC's legacy CSV files: sdn.csv (designations), alt.csv (aliases) and add.csv (addresses: countries)."""
     entries: Dict[str, ParsedEntry] = {}
     for row in csv.reader(io.StringIO(sdn_csv)):
         if len(row) < 3 or not _clean(row[0]) or not _clean(row[1]):
@@ -179,15 +185,57 @@ def parse_ofac(sdn_csv: str, alt_csv: Optional[str] = None) -> List[ParsedEntry]
         ref, kind = _clean(row[0]), _clean(row[2]).lower()
         remarks = _clean(row[11]) if len(row) > 11 else ""
         entry = ParsedEntry(ref=ref, entity_type=kind if kind in ("individual", "vessel", "aircraft") else "entity",
-                            primary_name=_ofac_name(row[1]), programs=_clean(row[3]) if len(row) > 3 else "")
+                            primary_name=_ofac_name(row[1], kind == "individual"),
+                            programs=_ofac_programs(row[3]) if len(row) > 3 else "")
         entry.names.append(entry.primary_name)
-        entry.dates_of_birth = re.findall(r"DOB ([^;]+)", remarks)
-        entry.countries = [c.strip() for c in re.findall(r"(?:nationality|citizen) ([^;]+)", remarks)]
+        entry.dates_of_birth = [d.strip() for d in re.findall(r"DOB ([^;]+)", remarks)]
+        entry.countries = [c.strip(" .") for c in re.findall(r"(?:nationality|citizen) ([^;(]+)", remarks)]
         entries[ref] = entry
     for row in csv.reader(io.StringIO(alt_csv or "")):
-        if len(row) >= 4 and _clean(row[0]) in entries and _clean(row[3]):
-            entries[_clean(row[0])].names.append(_ofac_name(row[3]))
+        parent = entries.get(_clean(row[0])) if row else None
+        if parent is not None and len(row) >= 4 and _clean(row[3]):
+            parent.names.append(_ofac_name(row[3], parent.entity_type == "individual"))
+    for row in csv.reader(io.StringIO(add_csv or "")):
+        parent = entries.get(_clean(row[0])) if row else None
+        if parent is not None and len(row) >= 5 and _clean(row[4]):
+            parent.countries.append(_clean(row[4]))
     return list(entries.values())
+
+
+# Publisher spellings pycountry does not resolve on its own.
+_COUNTRY_ALIASES = {
+    "RUSSIA": "RU", "IRAN": "IR", "SYRIA": "SY", "NORTH KOREA": "KP", "KOREA, NORTH": "KP", "DPRK": "KP",
+    "SOUTH KOREA": "KR", "KOREA, SOUTH": "KR", "BURMA": "MM", "MYANMAR": "MM", "VENEZUELA": "VE", "BOLIVIA": "BO",
+    "TANZANIA": "TZ", "VIETNAM": "VN", "LAOS": "LA", "MOLDOVA": "MD", "TURKEY": "TR", "TURKIYE": "TR",
+    "CONGO, DEMOCRATIC REPUBLIC OF THE": "CD", "DEMOCRATIC REPUBLIC OF THE CONGO": "CD", "DRC": "CD",
+    "CONGO, REPUBLIC OF THE": "CG", "CONGO": "CG", "IVORY COAST": "CI", "COTE D'IVOIRE": "CI", "PALESTINE": "PS",
+    "WEST BANK": "PS", "GAZA": "PS", "KOSOVO": "XK", "UNITED KINGDOM": "GB", "UK": "GB", "UNITED STATES": "US",
+    "USA": "US", "UAE": "AE", "UNITED ARAB EMIRATES": "AE", "CZECHIA": "CZ", "CZECH REPUBLIC": "CZ",
+    "MACAU": "MO", "TAIWAN": "TW", "BRUNEI": "BN", "CAPE VERDE": "CV", "THE GAMBIA": "GM", "GAMBIA, THE": "GM",
+    "BAHAMAS, THE": "BS", "SWAZILAND": "SZ", "ESWATINI": "SZ", "MACEDONIA": "MK", "NORTH MACEDONIA": "MK",
+}
+
+
+def iso2(country: Optional[str]) -> Optional[str]:
+    """ISO 3166-1 alpha-2 code for a country as publishers write it, or None if it is not a country."""
+    value = re.sub(r"\s+", " ", (country or "").strip().strip(".")).upper()
+    if not value:
+        return None
+    if re.fullmatch(r"[A-Z]{2}", value):
+        return value
+    if value in _COUNTRY_ALIASES:
+        return _COUNTRY_ALIASES[value]
+    try:
+        import pycountry
+
+        return pycountry.countries.lookup(value).alpha_2
+    except (LookupError, ImportError):
+        return None
+
+
+def _iso_countries(values: Iterable[str]) -> List[str]:
+    """Unique ISO-2 codes; names that are not countries ('Region: Crimea', 'undetermined') are dropped."""
+    return list(dict.fromkeys(code for code in (iso2(v) for v in values) if code))
 
 
 def _strip_ns(root: ET.Element) -> ET.Element:
@@ -316,13 +364,16 @@ PARSERS = {"UN": parse_un, "EU": parse_eu, "UK": parse_uk, "CUSTOM": parse_custo
 # ───────────────────────────── loading ─────────────────────────────
 
 def load_list(session: Session, source: str, content: str, extra: Optional[str] = None,
-              filename: Optional[str] = None, loaded_by: Optional[str] = None) -> SanctionsListVersion:
+              filename: Optional[str] = None, loaded_by: Optional[str] = None,
+              addresses: Optional[str] = None) -> SanctionsListVersion:
     """Parse a publisher's file and make it the active version of ``source`` (atomically)."""
     source = source.upper()
     if source not in SOURCES:
         raise ValueError(f"Unknown list '{source}'. Available: {', '.join(SOURCES)}")
-    entries = parse_ofac(content, extra) if source == "OFAC" else PARSERS[source](content)
+    entries = parse_ofac(content, extra, addresses) if source == "OFAC" else PARSERS[source](content)
     entries = [e for e in entries if e.primary_name and e.ref]
+    for e in entries:          # every source to ISO-2, so the payment's country code can be compared
+        e.countries = _iso_countries(e.countries)
     if not entries:
         raise ValueError(f"No designations found in the {source} file: is it the right format? ({SOURCES[source]})")
     previous = session.exec(select(SanctionsListVersion).where(SanctionsListVersion.source == source,
@@ -330,7 +381,7 @@ def load_list(session: Session, source: str, content: str, extra: Optional[str] 
     if previous is not None and previous.entries > 50 and len(entries) < previous.entries * 0.5:
         raise ValueError(f"The {source} file has {len(entries)} designations, under half the {previous.entries} "
                          "currently loaded: refusing a likely truncated file")
-    digest = hashlib.sha256((content + (extra or "")).encode()).hexdigest()
+    digest = hashlib.sha256((content + (extra or "") + (addresses or "")).encode()).hexdigest()
     version = SanctionsListVersion(source=source, entries=len(entries), names=sum(len(set(e.names)) for e in entries),
                                    file_sha256=digest, filename=(filename or "")[:255] or None, loaded_by=loaded_by)
     session.add(version)
@@ -487,7 +538,7 @@ class SanctionsScreener:
                     continue
                 idx = len(entries)
                 entries.append(_Indexed(row.id, row.source, row.ref, row.entity_type, row.primary_name, name,
-                                        normalised, json.loads(row.countries or "[]"), row.programs,
+                                        normalised, _iso_countries(json.loads(row.countries or "[]")), row.programs,
                                         tuple(t for t in normalised.split() if t not in _PARTICLES)))
                 for key in _keys(normalised) or {"w:" + normalised}:
                     index.setdefault(key, set()).add(idx)
@@ -540,8 +591,8 @@ class SanctionsScreener:
             if ceiling < threshold and sum(1 for t in e.core if has_partner(t)) < 2:
                 continue
             score = max(_similarity(q, e.normalised) for q in queries)
-            if country_code and e.countries:
-                listed = {c.strip().upper() for c in e.countries}
+            listed = set(e.countries)                    # ISO-2 (converted when the index is built)
+            if country_code and listed:
                 score += 3 if country_code in listed else -5
             if score < threshold:
                 continue

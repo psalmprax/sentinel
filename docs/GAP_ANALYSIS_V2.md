@@ -80,7 +80,7 @@ This document provides a comprehensive gap analysis of the SentinelNG fraud dete
 | API Key auth | ✅ | [`api_key_manager.py`](sentinel-ng-core/app/api_key_manager.py) |
 | JWT tokens | ✅ | [`api_gateway.py`](sentinel-ng-core/app/api_gateway.py) |
 | Rate limiting | ✅ | [`tenant_rate_limiter.py`](sentinel-ng-core/app/tenant_rate_limiter.py) |
-| 3D Secure | ✅ | [`threeds_adapter.py`](sentinel-ng-core/app/threeds_adapter.py) |
+| 3D Secure | ✅ | [`threeds_rba.py`](sentinel-ng-core/app/threeds_rba.py): issuer ACS risk decision for 3DS 2.2 (live, not simulated) |
 | Biometrics | ✅ | [`biometric_adapter.py`](sentinel-ng-core/app/biometric_adapter.py) |
 | OAuth2 | ✅ | [`oauth2.py`](sentinel-ng-core/app/oauth2.py) |
 

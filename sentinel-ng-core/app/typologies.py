@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import unicodedata
@@ -444,10 +445,23 @@ def narration_signals(text: Optional[str]) -> List[Tuple[str, str]]:
 
 # ───────────────────────────── inference ─────────────────────────────
 
-@lru_cache(maxsize=1)
-def catalogue() -> Tuple[Typology, ...]:
-    items = list(CATALOGUE)
+def _extra_key() -> Tuple[str, float]:
     path = os.getenv("TYPOLOGY_EXTRA_PATH", "").strip()
+    try:
+        return path, (os.path.getmtime(path) if path else 0.0)
+    except OSError:
+        return path, -1.0
+
+
+def catalogue() -> Tuple[Typology, ...]:
+    """Built-in typologies plus any in TYPOLOGY_EXTRA_PATH (re-read when the file changes)."""
+    return _catalogue(_extra_key())
+
+
+@lru_cache(maxsize=4)
+def _catalogue(key: Tuple[str, float]) -> Tuple[Typology, ...]:
+    items = list(CATALOGUE)
+    path = key[0]
     if path:
         try:
             with open(path, encoding="utf-8") as handle:
@@ -481,6 +495,24 @@ GENERIC_SIGNALS = {"FIRST_TIME_BENEFICIARY", "AMOUNT_SPIKE_VS_PROFILE", "NEW_DEV
                    "VELOCITY_LIMIT_EXCEEDED", "NEW_CHANNEL_FOR_CUSTOMER", "SOCIAL_ENGINEERING_MARKER"}
 
 
+def _specificity() -> Dict[str, float]:
+    return _specificity_for(_extra_key())
+
+
+@lru_cache(maxsize=4)
+def _specificity_for(_key: Tuple[str, float]) -> Dict[str, float]:
+    """How much an indicator singles out a typology: 1.0 if one typology lists it, less the more share it.
+
+    A narrative naming the investment family points at one scam; a payee-name mismatch is shared by invoice
+    redirection, payroll diversion, purchase, rental and agent scams, so on its own it says less about which.
+    """
+    listed: Dict[str, int] = {}
+    for typ in catalogue():
+        for code in set(typ.indicators):
+            listed[code] = listed.get(code, 0) + 1
+    return {code: 1.0 / (1.0 + math.log(n)) for code, n in listed.items()}
+
+
 def infer(reasons: Sequence[Dict], region: Optional[str] = None, limit: int = 3) -> List[Dict]:
     """The typologies the reasons point to, most likely first.
 
@@ -498,7 +530,8 @@ def infer(reasons: Sequence[Dict], region: Optional[str] = None, limit: int = 3)
         matched = [code for code in typ.indicators if code in codes]
         if not matched or not any(code in signature for code in typ.indicators[:3]):
             continue
-        weight = sum(1.0 / (1 + typ.indicators.index(code) * 0.5) for code in matched)
+        specific = _specificity()
+        weight = sum(specific.get(code, 1.0) / (1 + typ.indicators.index(code) * 0.5) for code in matched)
         # The same yardstick for every typology (its four strongest signals), so a long, thorough
         # indicator list isn't penalised and a short one isn't favoured
         possible = sum(1.0 / (1 + i * 0.5) for i in range(4))

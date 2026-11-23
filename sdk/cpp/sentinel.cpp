@@ -61,9 +61,10 @@ public:
 
 int main() {
     const char* api_key = std::getenv("SENTINEL_API_KEY");
-    const char* base_url = std::getenv("SENTINEL_BASE_URL");
+    // SENTINEL_URL like every other SDK; SENTINEL_BASE_URL is the earlier name, still read
+    const char* base_url = std::getenv("SENTINEL_URL") ? std::getenv("SENTINEL_URL") : std::getenv("SENTINEL_BASE_URL");
     if (!api_key || !base_url) {
-        std::cerr << "SENTINEL_API_KEY and SENTINEL_BASE_URL must be set" << std::endl;
+        std::cerr << "SENTINEL_API_KEY and SENTINEL_URL must be set" << std::endl;
         return 1;
     }
     SentinelClient client(api_key, base_url);

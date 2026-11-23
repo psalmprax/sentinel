@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 
+from sqlalchemy import Index
 from sqlmodel import Field, SQLModel
 
 
@@ -109,9 +110,17 @@ class TransactionBase(SQLModel):
 
 
 class Transaction(TransactionBase, table=True):
+    # Per-account look-back windows (fan-in, velocity, pass-through) read these, so a hub account
+    # with millions of payments costs an index range scan rather than its whole history.
+    # (sender, receiver, time) answers "has this sender paid this receiver before?" in one index probe; it
+    # and the two windows above lead with the account, so single-column account indexes are not needed.
+    __table_args__ = (Index("ix_transaction_receiver_scored", "receiver_id", "scored_at"),
+                      Index("ix_transaction_sender_scored", "sender_id", "scored_at"),
+                      Index("ix_transaction_pair_scored", "sender_id", "receiver_id", "scored_at"))
+
     transaction_id: str = Field(primary_key=True, min_length=1, max_length=128)
-    sender_id: str = Field(min_length=1, max_length=128, index=True)
-    receiver_id: str = Field(min_length=1, max_length=128, index=True)
+    sender_id: str = Field(min_length=1, max_length=128)
+    receiver_id: str = Field(min_length=1, max_length=128)
     # Set from the caller's credential, never from the request body
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
     # The amount in the deployment's reporting currency (app.fx), used by every rule, profile and
@@ -120,6 +129,9 @@ class Transaction(TransactionBase, table=True):
     base_amount: Optional[float] = Field(default=None)
     base_currency: Optional[str] = Field(default=None, max_length=5)
     fx_rate: Optional[float] = Field(default=None)
+    # When SentinelNG scored it (server clock, the same instant as its assessment's created_at).
+    # Never taken from the request: the caller's ``timestamp`` can be backdated.
+    scored_at: Optional[str] = Field(default_factory=utc_now_iso, max_length=40)
 
 
 def amount_in_reporting(txn) -> float:
@@ -143,6 +155,8 @@ class TransactionIn(TransactionBase):
     def _currency(cls, value):
         from .fx import CURRENCY_RE, normalise_code, reporting_currency
 
+        if value is not None and not isinstance(value, str):
+            raise ValueError("currency must be a string such as EUR, GBP, USD or NGN")
         code = normalise_code(value) or reporting_currency()
         if not CURRENCY_RE.match(code):
             raise ValueError("currency must be an ISO 4217 code such as EUR, GBP, USD or NGN")
@@ -265,13 +279,13 @@ class EventOutbox(SQLModel, table=True):
 
 class RiskAssessment(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
-    transaction_id: str = Field(foreign_key="transaction.transaction_id")
+    transaction_id: str = Field(foreign_key="transaction.transaction_id", index=True)
     risk_score: float = Field(..., ge=0, le=100)
     risk_level: RiskLevel
     recommended_action: Action
     flags: str  # Comma-separated for portability across SQLite/PostgreSQL
     analysis: str
-    created_at: Optional[str] = Field(default_factory=utc_now_iso)
+    created_at: Optional[str] = Field(default_factory=utc_now_iso, index=True)
     # Explainability: JSON list of {code, points, description}
     reasons: Optional[str] = None
     # Probability from the ML model (0-1) when the model is enabled
@@ -286,7 +300,7 @@ class RiskAssessment(SQLModel, table=True):
 
 class InvestigationReport(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
-    transaction_id: str = Field(foreign_key="transaction.transaction_id")
+    transaction_id: str = Field(foreign_key="transaction.transaction_id", index=True)
     narrative: str
     liability_assignment: str
     status: str

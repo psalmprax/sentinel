@@ -452,7 +452,7 @@ async def generate_cbn_report(request: Request, session: Session = Depends(get_s
 # ──────────────────────── ML Model Management ────────────────────────
 
 @router.post("/ml/train")
-async def train_ml_model(n_samples: int = 50000):
+async def train_ml_model(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
     """
     Triggers ML model training with synthetic data.
     In production: train on real historical transaction data from Kafka.
@@ -463,7 +463,7 @@ async def train_ml_model(n_samples: int = 50000):
 
 @router.post("/ml/score")
 async def ml_score_transaction(
-    amount: float,
+    amount: float = Query(..., ge=0, le=1e12),
     currency: str = "NGN",
     channel: str = "WEB",
     timestamp: str = None,
@@ -512,7 +512,7 @@ async def ml_model_status():
 # ──────────────────────── Ensemble Scoring ────────────────────────
 
 @router.post("/ml/ensemble/train")
-async def train_ensemble(n_samples: int = 50000):
+async def train_ensemble(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
     """Train the 4-model ensemble (XGBoost + RF + NN + Logistic)."""
     from .ml_pipeline import SyntheticDataGenerator
     from .ensemble_scorer import ensemble_scorer
@@ -522,7 +522,8 @@ async def train_ensemble(n_samples: int = 50000):
     return {"status": "success", "metrics": metrics}
 
 @router.post("/ml/ensemble/score")
-async def ensemble_score(amount: float, channel: str = "WEB", currency: str = "NGN"):
+async def ensemble_score(amount: float = Query(..., ge=0, le=1e12), channel: str = Query("WEB", max_length=20),
+                         currency: str = Query("NGN", max_length=5)):
     """Score a transaction with the ensemble model and get per-model breakdown."""
     from .feature_engineering import feature_extractor
     from .ensemble_scorer import ensemble_scorer
@@ -695,7 +696,7 @@ async def list_ab_experiments():
 # ──────────────────────── PaySim Training ────────────────────────
 
 @router.post("/ml/paysim/train")
-async def train_on_paysim_data(n_samples: int = 50000):
+async def train_on_paysim_data(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
     """
     Trigger ML training on PaySim data in the background.
     Returns a request_id for status tracking.
@@ -733,7 +734,8 @@ async def get_training_status(request_id: str):
 # ──────────────────────── H2O AutoML ────────────────────────
 
 @router.post("/ml/h2o/train")
-async def train_h2o_automl(n_samples: int = 50000, max_runtime_secs: int = 300):
+async def train_h2o_automl(n_samples: int = Query(50000, ge=1000, le=2_000_000),
+                           max_runtime_secs: int = Query(300, ge=30, le=3600)):
     """Train H2O AutoML for automatic best-model selection."""
     from .h2o_adapter import h2o_adapter
     from .paysim_loader import paysim_loader
@@ -787,7 +789,7 @@ async def file_chargeback(transaction_id: str, card_scheme: str, reason_code: st
     return chargeback_manager.file_chargeback(transaction_id, card_scheme, reason_code, amount, currency=currency)
 
 @router.get("/chargebacks")
-async def list_chargebacks(status: str = None, limit: int = 50):
+async def list_chargebacks(status: str = None, limit: int = Query(50, ge=1, le=1000)):
     """List chargebacks, optionally filtered by status."""
     from .chargeback import chargeback_manager
     return {"chargebacks": chargeback_manager.list_chargebacks(status, limit), "stats": chargeback_manager.get_stats()}

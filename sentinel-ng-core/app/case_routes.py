@@ -138,7 +138,7 @@ async def add_comment(
 
 # ─────────────────────────────── Attachments ───────────────────────────────
 
-ATTACHMENT_DIR = Path(os.getenv("ATTACHMENT_DIR", "/tmp/sentinel_attachments"))
+ATTACHMENT_DIR = Path(os.getenv("ATTACHMENT_DIR", "/tmp/sentinel_attachments"))  # nosec B108 - development default; production config refuses /tmp (app/config.py)
 MAX_ATTACHMENT_BYTES = int(os.getenv("MAX_ATTACHMENT_MB", "10")) * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".csv", ".txt", ".eml", ".msg", ".mp3", ".wav", ".m4a",
                       ".xlsx", ".docx", ".json"}

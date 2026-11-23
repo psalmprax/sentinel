@@ -92,12 +92,11 @@ def bind_device(session: Session, account_id: str, device_id: str, commit: bool 
 
 
 def _outflow_since(session: Session, account_id: str, since: str) -> float:
-    from .models import RiskAssessment, Transaction, reporting_amount
+    from .models import Transaction, reporting_amount
 
     total = session.exec(
         select(func.coalesce(func.sum(reporting_amount()), 0.0))
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.sender_id == account_id, RiskAssessment.created_at >= since,
+        .where(Transaction.sender_id == account_id, Transaction.scored_at >= since,
                Transaction.direction != "inflow")
     ).one()
     return float(total or 0.0)
@@ -128,12 +127,11 @@ def _edge_outflow_since(session: Session, account_id: str, since: str) -> float:
 
 
 def _inflow_since(session: Session, account_id: str, since: str) -> float:
-    from .models import RiskAssessment, Transaction, reporting_amount
+    from .models import Transaction, reporting_amount
 
     total = session.exec(
         select(func.coalesce(func.sum(reporting_amount()), 0.0))
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.receiver_id == account_id, RiskAssessment.created_at >= since)
+        .where(Transaction.receiver_id == account_id, Transaction.scored_at >= since)
     ).one()
     return float(total or 0.0)
 

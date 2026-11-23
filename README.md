@@ -270,7 +270,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | Federation Service | `federation_service.py` | Inter-bank alert sharing via NATS |
 | Tenant Service | `tenant_service.py` | Multi-bank tenant isolation |
 | Kafka Adapter | `kafka_adapter.py` | Durable event streaming |
-| 3DS Adapter | `threeds_adapter.py` | EMVCo 3D Secure 2.0 hooks |
+| 3DS risk-based authentication | `threeds_rba.py` | Issuer ACS risk decision for EMV 3DS 2.2 AReqs (`POST /v1/3ds/authentication-risk`) |
 | Biometric Adapter | `biometric_adapter.py` | Face ID, fingerprint, voice, BVN verification |
 | Mobile SDK | `mobile_sdk.py` | Bank app integration, push notifications |
 | Device Fingerprint v2 | `device_fingerprint_v2.py` | Canvas/audio/WebGL fingerprinting |
@@ -358,9 +358,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `ENV` | Environment (development/production) | `development` |
 | `MODEL_DIR` | ML model persistence directory | `/tmp/sentinel_models` |
 | `PAYSIM_CSV_PATH` | Path to PaySim CSV dataset | `/tmp/paysim/PS_*.csv` |
-| `THREEDS_ENABLED` | Enable 3D Secure | `false` |
-| `THREEDS_MERCHANT_ID` | 3DS merchant identifier | — |
-| `THREEDS_SERVER_URL` | 3DS directory server URL | — |
+| `THREEDS_PAN_KEY` | Key (32+ characters) used to pseudonymise card numbers in 3DS requests; required in production | — |
 | `BIOMETRIC_ENABLED` | Enable biometric auth | `false` |
 | `BIOMETRIC_PROVIDER` | Configured biometric service provider (must be real when enabled) | — |
 | `BVN_API_URL` | NIBSS BVN verification API URL | — |
@@ -396,7 +394,7 @@ sentinel/
 │       ├── tenant_api.py      # Tenant-aware endpoints
 │       ├── api_gateway.py      # JWT + rate limiting
 │       ├── kafka_adapter.py    # Kafka streaming
-│       ├── threeds_adapter.py  # 3D Secure 2.0
+│       ├── threeds_rba.py      # 3DS 2.2 risk-based authentication (issuer ACS)
 │       ├── biometric_adapter.py
 │       ├── kyc_screening.py
 │       ├── merchant_analytics.py

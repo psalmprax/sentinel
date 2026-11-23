@@ -14,6 +14,8 @@ Usage:
 
 import os
 import logging
+
+from .config import APP_VERSION
 from typing import Optional
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -73,7 +75,7 @@ class SentinelTelemetry:
             # Create resource with service name
             resource = Resource.create({
                 SERVICE_NAME: self.config.service_name,
-                "service.version": os.getenv("APP_VERSION", "2.0.0"),
+                "service.version": os.getenv("APP_VERSION") or APP_VERSION,
                 "deployment.environment": os.getenv("ENV", "production")
             })
             

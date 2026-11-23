@@ -249,7 +249,81 @@ def _fincen_schema_order(node: ET.Element) -> None:
         _fincen_schema_order(child)
 
 
-def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None) -> bytes:
+
+# FinCEN form-of-identification codes (EFL_SARXBatchSchema ValidatePartyIdentificationCodeType)
+_FINCEN_ID_CODES = {"drivers_licence": "5", "passport": "6"}
+
+
+def _fincen_known_subject(activity: ET.Element, el, profile) -> ET.Element:
+    """Subject party from the bank's KYC profile: name, address, birth date, TIN and form of ID."""
+    from .customer_profiles import Person
+
+    holder = profile.holder
+    person = isinstance(holder, Person)
+    subject = el(activity, "Party", seqnum=True)
+    el(subject, "ActivityPartyTypeCode", "33")
+    if person and holder.birth_date:
+        el(subject, "IndividualBirthDateText", holder.birth_date.replace("-", "")[:8])
+    if not person:
+        el(subject, "PartyAsEntityOrganizationIndicator", "Y")
+    if person and holder.gender in ("F", "M"):
+        el(subject, "FemaleGenderIndicator" if holder.gender == "F" else "MaleGenderIndicator", "Y")
+    name = el(subject, "PartyName", seqnum=True)
+    el(name, "PartyNameTypeCode", "L")
+    if person:
+        el(name, "RawEntityIndividualLastName", holder.last_name[:150])
+        el(name, "RawIndividualFirstName", holder.first_name[:35])
+        if holder.middle_name:
+            el(name, "RawIndividualMiddleName", holder.middle_name[:35])
+    else:
+        el(name, "RawEntityIndividualLastName", holder.name[:150])
+    address = holder.address
+    a = el(subject, "Address", seqnum=True)
+    if address:
+        el(a, "RawCityText", address.city[:50])
+        el(a, "RawCountryCodeText", address.country)
+        if address.state:
+            el(a, "RawStateCodeText", address.state[:3])
+        el(a, "RawStreetAddress1Text", address.line1[:100])
+        if address.postcode:
+            el(a, "RawZIPCode", "".join(c for c in address.postcode if c.isalnum())[:9])
+    else:
+        for tag in ("CityUnknownIndicator", "CountryCodeUnknownIndicator", "StateCodeUnknownIndicator",
+                    "StreetAddressUnknownIndicator", "ZIPCodeUnknownIndicator"):
+            el(a, tag, "Y")
+    if holder.phone:
+        ph = el(subject, "PhoneNumber", seqnum=True)
+        el(ph, "PhoneNumberText", "".join(c for c in holder.phone.number if c.isdigit())[-16:])
+    tin = el(subject, "PartyIdentification", seqnum=True)
+    country = (address.country if address else "US")
+    if holder.tax_number:
+        el(tin, "PartyIdentificationNumberText", "".join(c for c in holder.tax_number if c.isalnum())[:25])
+        if country == "US":
+            el(tin, "PartyIdentificationTypeCode", "1" if person else "2")
+        else:
+            el(tin, "OtherIssuerCountryText", country)
+            el(tin, "PartyIdentificationTypeCode", "9")             # foreign TIN
+    else:
+        el(tin, "TINUnknownIndicator", "Y")
+    form = el(subject, "PartyIdentification", seqnum=True)
+    ident = holder.identification if person else None
+    if ident:
+        code = _FINCEN_ID_CODES.get(ident.type, "999")
+        el(form, "PartyIdentificationNumberText", ident.number[:25])
+        el(form, "OtherIssuerCountryText", ident.issue_country)
+        if code == "999":
+            el(form, "OtherPartyIdentificationTypeText", ident.type.replace("_", " ").title()[:50])
+        el(form, "PartyIdentificationTypeCode", code)
+    else:
+        el(form, "IdentificationPresentUnknownIndicator", "Y")
+    if holder.email:
+        mail = el(subject, "ElectronicAddress", seqnum=True)
+        el(mail, "ElectronicAddressText", holder.email[:517])
+        el(mail, "ElectronicAddressTypeCode", "E")
+    return subject
+
+def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None,
+                   profiles: Optional[Dict] = None) -> bytes:
     """One SARX batch: an Activity per confirmed case."""
     ns = "www.fincen.gov/base"
     ET.register_namespace("fc2", ns)
@@ -339,12 +413,17 @@ def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date:
         # The subject is the receiving account either way: the scammer's payee when our customer paid,
         # or our own customer when they received the money as a mule.
         name, account = txn.receiver_name, txn.receiver_id
-        last, _, first = (name or "").rpartition(" ") if name and " " in name else (name, "", None)
-        subject = party(activity, "33", last=last or name, first=first or None, unknown_subject=True)
-        sid = el(subject, "PartyIdentification", seqnum=True)
-        el(sid, "TINUnknownIndicator", "Y")
-        form = el(subject, "PartyIdentification", seqnum=True)
-        el(form, "IdentificationPresentUnknownIndicator", "Y")
+        inbound = (txn.direction or "outflow") == "inflow"
+        profile = (profiles or {}).get(account) if inbound else None     # our own customer received the money
+        if profile is not None:
+            subject = _fincen_known_subject(activity, el, profile)
+        else:
+            last, _, first = (name or "").rpartition(" ") if name and " " in name else (name, "", None)
+            subject = party(activity, "33", last=last or name, first=first or None, unknown_subject=True)
+            sid = el(subject, "PartyIdentification", seqnum=True)
+            el(sid, "TINUnknownIndicator", "Y")
+            form = el(subject, "PartyIdentification", seqnum=True)
+            el(form, "IdentificationPresentUnknownIndicator", "Y")
         el(subject, "PayeeReceiverIndicator", "Y")
         assoc_acct = el(subject, "PartyAccountAssociation", seqnum=True)
         el(assoc_acct, "PartyAccountAssociationTypeCode", "7")          # activity affected account
@@ -448,9 +527,21 @@ class GoAMLReporter:
 
 class FinCENSARXMLReporter:
     media_type, extension = "application/xml", "xml"
+    needs_profiles = True
 
-    def export_regulatory_csv(self, session, start_date=None, end_date=None) -> bytes:
-        return fincen_sar_xml(session, start_date, end_date)
+    def configuration_errors(self):
+        from .fincen_preflight import configuration_errors
+
+        return configuration_errors() if os.getenv("ENV", "development").lower() == "production" else []
+
+    def export_regulatory_csv(self, session, start_date=None, end_date=None, profiles=None) -> bytes:
+        from .fincen_preflight import PreflightFailed, preflight
+
+        xml = fincen_sar_xml(session, start_date, end_date, profiles=profiles)
+        problems = preflight(xml)
+        if problems and os.getenv("ENV", "development").lower() == "production":
+            raise PreflightFailed(problems)       # BSA E-Filing would reject the batch: fix the data first
+        return xml
 
 
 class FinCENSARReporter:

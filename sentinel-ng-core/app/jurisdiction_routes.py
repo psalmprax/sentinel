@@ -163,9 +163,15 @@ async def regulatory_export(request: Request, session: Session = Depends(get_ses
         from .customer_profiles import profiles_for
         from .reporting_formats import own_accounts
 
+        from .fincen_preflight import PreflightFailed
+
         profiles = await profiles_for(session, own_accounts(session, start_date, end_date))
-        content = reporter.export_regulatory_csv(session, start_date=start_date, end_date=end_date,
-                                                 profiles=profiles)
+        try:
+            content = reporter.export_regulatory_csv(session, start_date=start_date, end_date=end_date,
+                                                     profiles=profiles)
+        except PreflightFailed as exc:
+            raise HTTPException(status_code=422, detail={"message": "The filing would be rejected; fix these first",
+                                                         "problems": exc.problems})
     else:
         content = reporter.export_regulatory_csv(session, start_date=start_date, end_date=end_date)
     from fastapi.responses import Response as RawResponse

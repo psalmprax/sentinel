@@ -280,6 +280,36 @@ app = FastAPI(
 app.middleware("http")(ip_allowlist_middleware)
 
 
+from sqlalchemy.exc import DataError  # noqa: E402
+
+
+@app.exception_handler(OverflowError)
+async def number_out_of_range_handler(request: Request, exc: OverflowError):
+    """An ID or offset too large for the database's integer type is the caller's error, not a server fault."""
+    return JSONResponse(status_code=422, content={"detail": "A number in the request is out of range"})
+
+
+def _out_of_range(exc: Exception) -> bool:
+    """PostgreSQL's 'integer out of range' / 'value out of range' (SQLSTATE 22003) for a bound parameter."""
+    orig = getattr(exc, "orig", None)
+    return getattr(orig, "pgcode", None) == "22003" or "out of range" in str(orig or "").lower()
+
+
+@app.exception_handler(ValueError)
+async def nul_character_handler(request: Request, exc: ValueError):
+    """PostgreSQL cannot store NUL (0x00) in text; psycopg2 refuses it. That is the caller's input, not a fault."""
+    if "NUL (0x00)" in str(exc):
+        return JSONResponse(status_code=422, content={"detail": "Text fields must not contain NUL (0x00) characters"})
+    raise exc
+
+
+@app.exception_handler(DataError)
+async def database_value_handler(request: Request, exc: DataError):
+    if _out_of_range(exc):
+        return JSONResponse(status_code=422, content={"detail": "A number in the request is out of range"})
+    return await global_exception_handler(request, exc)
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     error_id = uuid.uuid4().hex[:12]
@@ -728,8 +758,9 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         flags = decision.flags
         from .clock import now_iso
 
+        txn.scored_at = now_iso()
         assessment = RiskAssessment(
-            created_at=now_iso(),
+            created_at=txn.scored_at,
             transaction_id=txn.transaction_id,
             risk_score=decision.score,
             risk_level=decision.level,
@@ -1246,7 +1277,7 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "app.main:app",
-        host=os.getenv("HOST", "0.0.0.0"),
+        host=os.getenv("HOST", "0.0.0.0"),  # nosec B104 - container entry point; the network policy limits access
         port=int(os.getenv("PORT", "8000")),
         proxy_headers=True,
         forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", "*"),

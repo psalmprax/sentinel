@@ -85,3 +85,9 @@ def setup_database():
 
     model_registry.invalidate()
     yield
+
+
+# The API fuzzer writes random keys, rules and settings, so it runs on its own (CI job api-fuzz), never mixed
+# into the main suite: set FUZZ_EXAMPLES to collect it.
+if not os.getenv("FUZZ_EXAMPLES"):
+    collect_ignore = ["fuzz"]

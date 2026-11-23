@@ -165,11 +165,10 @@ def behavioural_profile(session: Session, sender_id: str, days: int = 90, limit:
     limit = limit or PROFILE_ROW_LIMIT
     rows = session.exec(
         select(reporting_amount(), Transaction.receiver_id, Transaction.channel, Transaction.device_fingerprint,
-               RiskAssessment.created_at)
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.sender_id == sender_id, RiskAssessment.created_at >= _cutoff(days * 24),
+               Transaction.scored_at)
+        .where(Transaction.sender_id == sender_id, Transaction.scored_at >= _cutoff(days * 24),
                or_(Transaction.direction != "inflow", Transaction.direction.is_(None)))
-        .order_by(RiskAssessment.id.desc())
+        .order_by(Transaction.scored_at.desc())
         .limit(limit)
     ).all()
     amounts = [r[0] for r in rows]
@@ -207,20 +206,20 @@ def receiver_fan_in(session: Session, receiver_id: str, hours: int, min_amount: 
 
     Only first-time relationships count: a shop or utility is paid by many repeat
     customers, while a mule collection account is paid by many strangers at once.
+    One query: the window is a range on (receiver_id, scored_at) and "paid before?" is one probe of
+    (sender_id, receiver_id, scored_at) per payer, so a hub's older history is never read.
     """
+    from sqlalchemy import and_, exists
+    from sqlalchemy.orm import aliased
+
     cutoff = _cutoff(hours)
-    base = (
-        select(Transaction.sender_id)
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.receiver_id == receiver_id)
-    )
-    recent = set(session.exec(base.where(RiskAssessment.created_at >= cutoff, reporting_amount() >= min_amount)
-                              .distinct()).all())
-    if not recent:
-        return 0
-    earlier = set(session.exec(base.where(RiskAssessment.created_at < cutoff,
-                                          Transaction.sender_id.in_(list(recent))).distinct()).all())
-    return len(recent - earlier)
+    earlier = aliased(Transaction)
+    paid_before = exists().where(and_(earlier.sender_id == Transaction.sender_id,
+                                      earlier.receiver_id == receiver_id, earlier.scored_at < cutoff))
+    return int(session.exec(
+        select(func.count(func.distinct(Transaction.sender_id)))
+        .where(Transaction.receiver_id == receiver_id, Transaction.scored_at >= cutoff,
+               reporting_amount() >= min_amount, ~paid_before)).one() or 0)
 
 
 def lock_customer(session: Session, account_id: str) -> None:
@@ -246,8 +245,7 @@ def recent_inflows(session: Session, account_id: str, minutes: int) -> Tuple[flo
     """Total received by ``account_id`` inside the window, and from how many distinct payers."""
     row = session.exec(
         select(func.coalesce(func.sum(reporting_amount()), 0.0), func.count(func.distinct(Transaction.sender_id)))
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.receiver_id == account_id, RiskAssessment.created_at >= _cutoff(minutes / 60))
+        .where(Transaction.receiver_id == account_id, Transaction.scored_at >= _cutoff(minutes / 60))
     ).one()
     return float(row[0] or 0.0), int(row[1] or 0)
 
@@ -255,9 +253,8 @@ def recent_inflows(session: Session, account_id: str, minutes: int) -> Tuple[flo
 def inflow_profile(session: Session, account_id: str, days: int = 90, limit: int = 500) -> Dict[str, Any]:
     amounts = [a for a in session.exec(
         select(reporting_amount())
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.receiver_id == account_id, RiskAssessment.created_at >= _cutoff(days * 24))
-        .order_by(RiskAssessment.id.desc()).limit(limit)).all()]
+        .where(Transaction.receiver_id == account_id, Transaction.scored_at >= _cutoff(days * 24))
+        .order_by(Transaction.scored_at.desc()).limit(limit)).all()]
     n = len(amounts)
     mean = sum(amounts) / n if n else 0.0
     std = math.sqrt(sum((a - mean) ** 2 for a in amounts) / n) if n > 1 else 0.0
@@ -272,9 +269,8 @@ def paid_before(session: Session, sender_id: str, receiver_id: str) -> bool:
 def sender_velocity(session: Session, sender_id: str, hours: int) -> int:
     return session.exec(
         select(func.count())
-        .select_from(RiskAssessment)
-        .join(Transaction, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.sender_id == sender_id, RiskAssessment.created_at >= _cutoff(hours))
+        .select_from(Transaction)
+        .where(Transaction.sender_id == sender_id, Transaction.scored_at >= _cutoff(hours))
     ).one()
 
 
@@ -497,8 +493,7 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
         week = _cutoff(7 * 24)
         received = session.exec(
             select(func.count()).select_from(Transaction)
-            .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-            .where(Transaction.receiver_id == txn.sender_id, RiskAssessment.created_at >= week,
+            .where(Transaction.receiver_id == txn.sender_id, Transaction.scored_at >= week,
                    or_(Transaction.sender_id == txn.receiver_id,
                        func.abs(reporting_amount() - txn.amount) <= 0.02 * txn.amount))).one()
         if not received:
@@ -542,18 +537,16 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
         since = _cutoff(72)
         recent_in = session.exec(
             select(reporting_amount(), Transaction.sender_id)
-            .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-            .where(Transaction.receiver_id == txn.sender_id, RiskAssessment.created_at >= since)
+            .where(Transaction.receiver_id == txn.sender_id, Transaction.scored_at >= since)
             .limit(200)).all()
         if any(abs(a - txn.amount) <= 0.02 * max(a, 1.0) and payer != txn.receiver_id for a, payer in recent_in):
             out.append(_reason("REFUND_REQUEST_PATTERN", 30, detail="This payment matches money just received from "
                                "someone else, but goes to a different account (reversal / overpayment scam)"))
 
     history = [] if new_payee else session.exec(
-        select(reporting_amount(), RiskAssessment.created_at)
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
+        select(reporting_amount(), Transaction.scored_at)
         .where(Transaction.sender_id == txn.sender_id, Transaction.receiver_id == txn.receiver_id)
-        .order_by(RiskAssessment.created_at).limit(200)).all()
+        .order_by(Transaction.scored_at).limit(200)).all()
 
     # Romance, investment and task scams: a payee first paid in the last 30 days, and each payment
     # clearly bigger than the one before (chance rises are small; scams grow by half or more)
@@ -582,8 +575,7 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
     if limit and 0.9 * limit <= txn.amount < limit:
         near = session.exec(
             select(func.count()).select_from(Transaction)
-            .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-            .where(Transaction.sender_id == txn.sender_id, RiskAssessment.created_at >= _cutoff(7 * 24),
+            .where(Transaction.sender_id == txn.sender_id, Transaction.scored_at >= _cutoff(7 * 24),
                    reporting_amount() >= 0.9 * limit, reporting_amount() < limit)).one()
         if near >= 1:
             out.append(_reason("STRUCTURING_BELOW_THRESHOLD", 25, detail=(
@@ -676,9 +668,8 @@ def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], prof
 def _payers(session: Session, account: str, since: str, limit: int = 50) -> List[Tuple[str, float]]:
     return list(session.exec(
         select(Transaction.sender_id, reporting_amount())
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.receiver_id == account, RiskAssessment.created_at >= since)
-        .order_by(RiskAssessment.id.desc()).limit(limit)).all())
+        .where(Transaction.receiver_id == account, Transaction.scored_at >= since)
+        .order_by(Transaction.scored_at.desc()).limit(limit)).all())
 
 
 def _payers_many(session: Session, accounts, since: str, limit: int) -> Dict[str, set]:
@@ -687,10 +678,9 @@ def _payers_many(session: Session, accounts, since: str, limit: int) -> Dict[str
     if not accounts:
         return {}
     rank = func.row_number().over(partition_by=Transaction.receiver_id,
-                                  order_by=RiskAssessment.id.desc()).label("rank")
+                                  order_by=Transaction.scored_at.desc()).label("rank")
     ranked = (select(Transaction.receiver_id.label("account"), Transaction.sender_id.label("payer"), rank)
-              .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-              .where(Transaction.receiver_id.in_(accounts), RiskAssessment.created_at >= since)).subquery()
+              .where(Transaction.receiver_id.in_(accounts), Transaction.scored_at >= since)).subquery()
     found: Dict[str, set] = {a: set() for a in accounts}
     for account, payer in session.exec(select(ranked.c.account, ranked.c.payer).where(ranked.c.rank <= limit)).all():
         found[account].add(payer)
@@ -728,14 +718,12 @@ def _motif_signals(session: Session, txn: Transaction, amount_floor: float) -> L
     day = _cutoff(24)
     recent = session.exec(
         select(Transaction.receiver_id)
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.sender_id == sender, RiskAssessment.created_at >= day).distinct().limit(100)).all()
+        .where(Transaction.sender_id == sender, Transaction.scored_at >= day).distinct().limit(100)).all()
     targets = set(recent) | {receiver}
     if len(targets) >= 6:
         older = set(session.exec(
             select(Transaction.receiver_id)
-            .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-            .where(Transaction.sender_id == sender, RiskAssessment.created_at < day,
+            .where(Transaction.sender_id == sender, Transaction.scored_at < day,
                    Transaction.receiver_id.in_(list(targets))).distinct()).all())
         new_targets = targets - older
         if len(new_targets) >= 6:
@@ -756,8 +744,7 @@ def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, A
     distinct = {p for p, _ in payers} | {txn.sender_id}
     known = set(session.exec(
         select(Transaction.sender_id)
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.receiver_id == account, RiskAssessment.created_at < day,
+        .where(Transaction.receiver_id == account, Transaction.scored_at < day,
                Transaction.sender_id.in_(list(distinct))).distinct()).all())
     new_payers = distinct - known
     pref = session.get(PaymentPreference, account)

@@ -4,6 +4,81 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.7.2] - 2026-11-23
+
+Making the 2.7.1 review's "not real yet" items real: live provider integrations instead of simulations, complete regulatory filings, bank-to-bank federation, model deployment, and testing across every route.
+
+### Security
+- **Privilege escalation between banks.** A bank's own admin key could register and activate banks and suspend other banks through `/v1/tenant/banks`. It now needs a platform credential.
+- **Memory exhaustion.** Training endpoints accepted any `n_samples`; one request could exhaust the API's memory. Fifteen size, count and time-window parameters on eleven routes are now bounded, including the funds-tracing hop count.
+- **Server errors on bad input** now return 4xx: out-of-range IDs and offsets (SQLite and PostgreSQL), a list as the currency, negative amounts into ML scoring, impossible 3DS dates.
+- New CI checks:
+  - API fuzzing (Schemathesis, every operation);
+  - route-wide security tests: public routes, parameter bounds, admin and platform permissions, cross-bank data leaks;
+  - Bandit raised to medium severity.
+
+### Filings
+- **Customer profiles** for the bank's own customers: names, addresses, birth dates, tax and ID numbers. They are sealed with AES-256-GCM, keys rotatable, and fall back to core banking.
+- **goAML.**
+  - Reports are complete, with own-customer blocks and counterparty banks.
+  - Lookup codes are configured per FIU.
+  - Validation against the FIU's own XSD is optional.
+  - `MANIFEST.json` lists incomplete reports.
+  - Production refuses an export without the FIU's codes.
+- **FinCEN SAR.**
+  - Subjects who are the bank's customers are written from their profile: name, address, birth date, TIN, form of ID, e-mail.
+  - A preflight applies BSA E-Filing's business rules before export: required parties, TIN validity, transmitter TCC, dates, US ZIP and state, narrative, counts, 60 MB limit. In production a failing batch is refused with the list of problems (422).
+
+### Detection
+- **Typology ranking.** A signal shared by many scam types (a payee-name mismatch) outranked one that names a scam (an investment narrative). Indicators are now weighted by how specific they are.
+- **Sanctions on real OFAC files.**
+  - Entity names containing commas were reordered as if they were people ("S.R.O. SUEX OTC").
+  - Program lists kept OFAC's raw brackets.
+  - Worse, countries were stored as names while payments carry ISO codes, so a *matching* country lowered the score.
+  - Countries are now ISO-2 for every list, including rows already stored.
+  - `add.csv` is read for OFAC addresses.
+  - Tested against real SDN records.
+
+### Integrations
+- **3-D Secure:** an issuer ACS risk endpoint (EMV 3DS 2.2 AReq in, `transStatus` out) replaces the unused merchant-side simulation. Card numbers are tokenised with HMAC.
+- **Liveness and deepfakes.**
+  - Face liveness uses Amazon Rekognition, tested against AWS's service model.
+  - Voice and video recordings are checked by Resemble Detect.
+  - Both fail closed to manual review.
+- **Federation:** banks check accounts against each other's confirmed-fraud sets by private-set intersection over X25519.
+  - Requests are signed per peer, with a replay window.
+  - An unreachable peer is reported as unavailable, never as clear.
+- **Kafka:** every decision and investigation is published with an idempotent producer, without blocking scoring. CI tests it against a real broker.
+- **Webhooks:**
+  - timestamped HMAC signatures;
+  - delivery off the request path, with retries at 1, 5, 30 and 120 minutes;
+  - https-only targets in production.
+- **Models:** submit, approve (four-eyes in production), deploy (atomic, hot-reloaded in every worker) and retire.
+- **Fallback investigator:** the Gemini call was broken. It now sends only codes and counts.
+
+### Scale
+- **Hub accounts.**
+  - Look-back windows use a server-set `scored_at` and composite indexes.
+  - For a merchant with 2 million payments, fan-in fell from ~730 ms to ~45 ms and the 90-day profile from ~1.4 s to ~2 ms.
+- **Missing indexes.** Databases built by Alembic alone (production mode) had no index on `riskassessment.transaction_id` or `investigationreport.transaction_id`. They are added `CONCURRENTLY`, with a chunked backfill: 25 s per million rows.
+- **Deployment.**
+  - PgBouncer (transaction pooling, verified with the full suite and a 4-worker cold start).
+  - A migration Job, which the configuration already referred to but did not exist.
+  - A distributed load-test Job, whose results merge across pods.
+
+### SDKs
+- All nine SDKs (Python, JavaScript, Go, Java, .NET, Rust, PHP, Dart, C++) score a real payment against a running API in CI.
+- The C++ check now reads `SENTINEL_URL` like the others.
+
+### Still needs outside parties
+- An independent penetration test.
+- Test filings through FinCEN's BSA E-Filing sandbox and each FIU's goAML test environment.
+- Vendor credentials (AWS, Resemble, NIBSS, core banking) for live checks.
+- A run of the load kit on multi-node hardware.
+- A pilot with a bank's real traffic.
+
+---
+
 ## [2.7.1] - 2026-11-23
 
 Closing the gaps from the 2.7.0 review: security scanning, regulator schemas, a review of the modules not covered before, SDKs and console, and a load test with screening.

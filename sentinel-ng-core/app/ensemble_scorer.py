@@ -20,7 +20,7 @@ import os
 
 logger = logging.getLogger("sentinel.ml.ensemble")
 
-MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))
+MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))  # nosec B108 - development default; production config refuses /tmp (app/config.py)
 ENSEMBLE_PATH = MODEL_DIR / "ensemble_v1.pkl"
 
 

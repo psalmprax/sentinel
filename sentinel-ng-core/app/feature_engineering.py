@@ -45,7 +45,7 @@ class FeatureExtractor:
 
         return {
             "amount": amount,
-            "amount_log": math.log1p(amount),  # Log-transform for skewed distributions
+            "amount_log": math.log1p(max(amount, 0.0)),  # Log-transform for skewed distributions (refunds can be < 0)
             "amount_normalized": min(amount / 1_000_000, 1.0),  # Normalize to 0-1
             "is_round_amount": 1.0 if amount % 1000 == 0 and amount > 0 else 0.0,
             "is_small_test": 1.0 if amount < 100 else 0.0,

@@ -291,7 +291,7 @@ def load_verified_artifact(path, name: str):
         if os.getenv("ENV", "development").strip().lower() == "production":
             raise UnverifiedArtifactError(message)
         logger.warning("%s; loading anyway outside production", message)
-    return pickle.loads(blob)  # noqa: S301 - verified above
+    return pickle.loads(blob)  # noqa: S301  # nosec B301 - production loads only reviewer-approved SHA-256 digests
 
 
 def _approved_digests(name: str) -> set:

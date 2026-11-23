@@ -37,7 +37,7 @@ from sqlmodel import Field, Session, SQLModel, select
 
 logger = logging.getLogger("sentinel.models")
 
-REGISTRY_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models")) / "registry"  # legacy file location
+REGISTRY_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models")) / "registry"  # nosec B108 - legacy location; see config.py
 CHAMPION_RECHECK_SECONDS = float(os.getenv("CHAMPION_RECHECK_SECONDS", "30"))
 MIN_LABELS = int(os.getenv("MODEL_MIN_LABELS", "200"))
 MIN_TEST_FRAUD = int(os.getenv("MODEL_MIN_TEST_FRAUD", "5"))

@@ -11,6 +11,8 @@ throughput and latency percentiles. Every response is checked.
 import argparse
 import asyncio
 import json
+import math
+import os
 import random
 import statistics
 import time
@@ -93,6 +95,18 @@ async def client_loop(client, url, key, deadline, rng, customers, latencies, err
             errors.append(type(exc).__name__)
 
 
+HISTOGRAM_BASE = 1.05          # bucket k holds latencies up to 1.05**k ms: within 2.5% when merged
+
+
+def histogram(latencies):
+    """Log-bucketed latency counts, mergeable across load-generator pods (loadtest/aggregate.py)."""
+    counts = {}
+    for ms in latencies:
+        k = max(0, math.ceil(math.log(max(ms, 1.0), HISTOGRAM_BASE)))
+        counts[k] = counts.get(k, 0) + 1
+    return {str(k): v for k, v in sorted(counts.items())}
+
+
 def pct(sorted_values, p):
     if not sorted_values:
         return None
@@ -105,12 +119,12 @@ async def main(args):
     async with httpx.AsyncClient(timeout=30, limits=limits) as client:
         # Warm-up
         warm_deadline = time.perf_counter() + args.warmup
-        await asyncio.gather(*[client_loop(client, url, args.key, warm_deadline, random.Random(1000 + i),
+        await asyncio.gather(*[client_loop(client, url, args.key, warm_deadline, random.Random(args.seed + 1000 + i),
                                            args.customers, [], [], {}) for i in range(args.concurrency)])
         latencies, errors, codes = [], [], {}
         start = time.perf_counter()
         deadline = start + args.duration
-        await asyncio.gather(*[client_loop(client, url, args.key, deadline, random.Random(i), args.customers,
+        await asyncio.gather(*[client_loop(client, url, args.key, deadline, random.Random(args.seed + i), args.customers,
                                            latencies, errors, codes) for i in range(args.concurrency)])
         wall = time.perf_counter() - start
     latencies.sort()
@@ -121,8 +135,9 @@ async def main(args):
         "latency_ms": {"p50": pct(latencies, 0.50), "p95": pct(latencies, 0.95), "p99": pct(latencies, 0.99),
                        "max": round(latencies[-1], 1) if latencies else None,
                        "mean": round(statistics.mean(latencies), 1) if latencies else None},
+        "histogram_ms": {"base": HISTOGRAM_BASE, "counts": histogram(latencies)},
     }
-    print(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=None if args.compact else 2), flush=True)
 
 
 if __name__ == "__main__":
@@ -133,6 +148,9 @@ if __name__ == "__main__":
     ap.add_argument("--duration", type=float, default=30)
     ap.add_argument("--warmup", type=float, default=5)
     ap.add_argument("--customers", type=int, default=20_000)
+    # Each load-generator pod in an indexed Job draws its own payments (JOB_COMPLETION_INDEX is set by Kubernetes)
+    ap.add_argument("--seed", type=int, default=int(os.getenv("JOB_COMPLETION_INDEX", "0")) * 100_000)
+    ap.add_argument("--compact", action="store_true", help="one-line JSON report (for kubectl logs)")
     ap.add_argument("--no-names", action="store_true", help="omit party names (skips sanctions screening)")
     parsed = ap.parse_args()
     NAMES = not parsed.no_names

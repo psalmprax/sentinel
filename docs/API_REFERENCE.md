@@ -518,6 +518,8 @@ POST /v1/admin/gateway/token?bank_code=zenith&role=analyst&tier=premium
 ```http
 POST /v1/tenant/banks
 ```
+Platform administrators only: a bank's own admin key (one with a tenant) gets 403 here and on
+`PATCH /v1/tenant/banks/{bank_code}/status`.
 
 #### List Banks
 ```http
@@ -537,6 +539,98 @@ POST /v1/tenant/cases/refer
 ```http
 GET /v1/tenant/cases/referrals?direction=received
 ```
+
+---
+
+### 3-D Secure risk-based authentication
+
+```http
+POST /v1/3ds/authentication-risk
+```
+Called by the issuer's ACS with the EMV 3DS 2.2 AReq data elements (`threeDSServerTransID`, `deviceChannel`,
+`acctNumber`, `purchaseAmount`, `purchaseCurrency` as the ISO 4217 numeric code, `purchaseExponent`,
+`purchaseDate` as `YYYYMMDDHHMMSS` UTC, `acctInfo`, browser or SDK fields). Returns `transStatus`
+(`Y` frictionless, `C` challenge, `R`/`N` refused with `transStatusReason` 11 suspected fraud) with the reason
+codes. Needs the `score` permission. Card numbers are pseudonymised with `THREEDS_PAN_KEY` before storage.
+
+---
+
+### Customer profiles (KYC details for filings)
+
+```http
+PUT    /v1/admin/customer-profiles                # upsert a JSON list; fields: GET .../schema
+GET    /v1/admin/customer-profiles/schema
+GET    /v1/admin/customer-profiles/{account_id}
+DELETE /v1/admin/customer-profiles/{account_id}
+```
+Names, addresses, birth dates, tax and ID numbers of the bank's own customers, sealed with AES-256-GCM
+(`CUSTOMER_DATA_KEYS`, rotatable). goAML and FinCEN exports use them for subjects who are the bank's customers.
+`GET /v1/admin/regulatory/export?format=fincen` answers **422** with a list of problems when the batch would
+fail BSA E-Filing's checks (TINs, required parties, dates, ZIP and state, narrative), and 503 when the filer
+settings (`FINCEN_*`) are incomplete in production.
+
+---
+
+### Model deployment
+
+```http
+GET  /v1/admin/model-artifacts?name=
+POST /v1/admin/model-artifacts/{record_id}/submit
+POST /v1/admin/model-artifacts/{record_id}/approve      # a different person from the submitter in production
+POST /v1/admin/model-artifacts/{record_id}/reject
+POST /v1/admin/model-artifacts/{record_id}/deploy       # atomic swap; every worker reloads it
+POST /v1/admin/model-artifacts/{record_id}/retire
+GET  /v1/admin/model-artifacts/{record_id}/verify-integrity
+```
+
+---
+
+### Webhooks
+
+```http
+GET    /v1/admin/webhooks
+POST   /v1/admin/webhooks            # {"name": "...", "url": "https://...", "events": ["risk.alert", "hold.decided"]}
+DELETE /v1/admin/webhooks/{webhook_id}
+```
+Each delivery carries `X-Sentinel-Signature: t=<unix time>,v1=<HMAC-SHA256 of "t.body">` with the secret returned
+at registration; reject signatures older than five minutes. Events: `risk.alert`, `hold.decided`,
+`investigation.completed`. `X-Sentinel-Delivery` stays the same across retries (1, 5, 30 and 120 minutes), so
+deduplicate on it.
+
+---
+
+### Federation (peer banks)
+
+```http
+POST /v1/federation/check?bank_code=&account=     # ask the configured peers about one account
+GET  /v1/federation/psi/snapshot                  # peer-to-peer, signed
+POST /v1/federation/psi/evaluate                  # peer-to-peer, signed
+```
+Private-set intersection on X25519: a peer learns only whether the account is on the other bank's list.
+The `/psi/` routes authenticate the calling bank by its request signature, not by an API key.
+
+---
+
+### Liveness and deepfake checks
+
+```http
+POST /v1/identity/liveness/challenge?account_id=
+POST /v1/identity/liveness/verify?challenge_id=&payload=&signature=
+POST /v1/voice/deepfake-check              # multipart recording
+POST /v1/identity/video/deepfake-check     # multipart recording
+```
+AWS Rekognition Face Liveness and Resemble Detect when configured; without a provider in production they answer
+"manual review", never a pass.
+
+---
+
+### Sanctions lists
+
+```http
+POST /v1/admin/sanctions/lists/{source}    # multipart: file, plus alt_file and add_file for OFAC
+```
+For OFAC send `sdn.csv` as `file`, `alt.csv` as `alt_file` and `add.csv` as `add_file` (addresses carry the
+countries). Countries are stored as ISO-2 codes so they can be compared with the payment's country.
 
 ---
 

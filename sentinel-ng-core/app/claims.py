@@ -6,7 +6,7 @@ import logging
 from typing import Optional, List, Tuple
 from datetime import datetime, timezone
 from sqlmodel import SQLModel, Field
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from sqlmodel import Session, select
 from .database import get_session
 from .security import verify_api_key
@@ -132,7 +132,7 @@ async def submit_claim(
 
 
 @router.get("/")
-async def list_claims(status: Optional[str] = None, limit: int = 100, session: Session = Depends(get_session)):
+async def list_claims(status: Optional[str] = None, limit: int = Query(100, ge=1, le=1000), session: Session = Depends(get_session)):
     """Lists fraud claims newest first, optionally filtered by status."""
     statement = select(FraudClaim)
     if status:

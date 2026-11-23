@@ -73,13 +73,14 @@ class TestExplainability:
         from datetime import datetime, timedelta, timezone
         from sqlmodel import Session, select
         from app.database import engine
-        from app.models import RiskAssessment
+        from app.models import RiskAssessment, Transaction
         for i in range(4):  # established customers, paid the shop last week
             score(sender_id=f"REGULAR_{i}", receiver_id="CORNER_SHOP")
+        week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
         with Session(engine) as s:
-            for a in s.exec(select(RiskAssessment)).all():
-                a.created_at = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
-                s.add(a)
+            for row in [*s.exec(select(RiskAssessment)).all(), *s.exec(select(Transaction)).all()]:
+                setattr(row, "created_at" if isinstance(row, RiskAssessment) else "scored_at", week_ago)
+                s.add(row)
             s.commit()
         repeat = [score(sender_id=f"REGULAR_{i}", receiver_id="CORNER_SHOP") for i in range(4)]
         assert all("MULE_FAN_IN_PATTERN" not in codes(r) for r in repeat)

@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlmodel import Session
 
 from .database import get_session
@@ -82,6 +82,16 @@ class AReq(BaseModel):
     browserLanguage: Optional[str] = Field(default=None, max_length=35)
     sdkAppID: Optional[str] = Field(default=None, max_length=36)
     acctInfo: Optional[AcctInfo] = None
+
+    @field_validator("purchaseDate")
+    @classmethod
+    def _real_date(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None:
+            try:
+                datetime.strptime(value, "%Y%m%d%H%M%S")
+            except ValueError:
+                raise ValueError("purchaseDate must be a real UTC date and time, YYYYMMDDHHMMSS")
+        return value
 
 
 class RiskRecommendation(BaseModel):

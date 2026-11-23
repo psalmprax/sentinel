@@ -415,12 +415,13 @@ class TestTypologies:
         path = tmp_path / "extra.json"
         path.write_text(json.dumps([{"code": "NEW_SCAM", "name": "New scam", "indicators": ["SCAM_NARRATIVE:PRIZE"]}]))
         monkeypatch.setenv("TYPOLOGY_EXTRA_PATH", str(path))
-        typologies.catalogue.cache_clear()
-        try:
-            assert any(t.code == "NEW_SCAM" for t in typologies.catalogue())
-        finally:
-            monkeypatch.delenv("TYPOLOGY_EXTRA_PATH")
-            typologies.catalogue.cache_clear()
+        assert any(t.code == "NEW_SCAM" for t in typologies.catalogue())
+        path.write_text(json.dumps([{"code": "NEWER_SCAM", "name": "Newer", "indicators": ["SCAM_NARRATIVE:PRIZE"]}]))
+        os.utime(path, (1, 2_000_000_000))                       # a changed file is picked up
+        codes = {t.code for t in typologies.catalogue()}
+        assert "NEWER_SCAM" in codes and "NEW_SCAM" not in codes
+        monkeypatch.delenv("TYPOLOGY_EXTRA_PATH")
+        assert not any(t.code == "NEWER_SCAM" for t in typologies.catalogue())
 
 
 # ───────────────────────────── reporting ─────────────────────────────
@@ -577,3 +578,13 @@ class TestBenchmark:
         spec.loader.exec_module(module)
         rows = module.synthetic(400)
         assert sum(1 for r in rows if not r["warmup"]) == 400 and any(r["label"] for r in rows)
+
+
+def test_a_specific_signal_outranks_a_shared_one():
+    """An investment narrative names one scam; a payee-name mismatch is shared by several (C++ SDK check case)."""
+    from app.typologies import infer
+
+    narrative = {"code": "SCAM_NARRATIVE", "points": 20, "family": "INVESTMENT"}
+    mismatch = {"code": "PAYEE_NAME_MISMATCH", "points": 30}
+    assert infer([mismatch, narrative])[0]["code"] == "INVESTMENT"
+    assert infer([mismatch, {"code": "PAYEE_DETAILS_CHANGED", "points": 30}])[0]["code"] == "INVOICE_REDIRECTION"

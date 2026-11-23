@@ -17,7 +17,7 @@ from pathlib import Path
 logger = logging.getLogger("sentinel.ml.pipeline")
 
 # Model storage path
-MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))
+MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))  # nosec B108 - development default; production config refuses /tmp (app/config.py)
 MODEL_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 MODEL_PATH = MODEL_DIR / "fraud_classifier_v1.pkl"
 METADATA_PATH = MODEL_DIR / "model_metadata.json"
