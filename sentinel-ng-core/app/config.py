@@ -122,6 +122,12 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
             raise ConfigurationError(f"{setting} cannot use a mock provider in production")
 
     # These integrations must never silently turn a fraud decision into a demo result.
+    if os.getenv("FEDERATION_PEERS", "").strip():
+        from .federation_psi import configuration_errors as federation_errors
+
+        problems = federation_errors()
+        if problems:
+            raise ConfigurationError("Federation is half-configured: " + "; ".join(problems))
     # 3-D Secure risk decisions tokenise card numbers with this key; without it the endpoint answers 503.
     pan_key = os.getenv("THREEDS_PAN_KEY", "")
     if pan_key and len(pan_key) < 32:

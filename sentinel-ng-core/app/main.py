@@ -403,6 +403,9 @@ async def health_check():
 app.include_router(insights_router)
 from .threeds_rba import router as threeds_router  # noqa: E402
 app.include_router(threeds_router)
+from .federation_psi import check_router as federation_check_router, router as federation_psi_router  # noqa: E402
+app.include_router(federation_psi_router)      # peer-to-peer: authenticated by peer signatures, not API keys
+app.include_router(federation_check_router)
 app.include_router(admin_router)
 app.include_router(claims_router)
 app.include_router(tenant_router)

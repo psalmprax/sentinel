@@ -330,7 +330,8 @@ class MPCFederationService:
             peers = json.loads(os.getenv("FEDERATION_PEERS", "{}") or "{}")
         except ValueError:
             peers = {}
-        return {str(code): MPCFederationNode(str(code), str(name)) for code, name in (peers or {}).items()}
+        return {str(code): MPCFederationNode(str(code), str(cfg.get("name", code) if isinstance(cfg, dict) else cfg))
+                for code, cfg in (peers or {}).items()}
 
     def __init__(self, my_bank_code: str = "SENTINEL"):
         self.my_bank_code = my_bank_code
@@ -527,18 +528,35 @@ class MPCFederationService:
         self.pending_queries.pop(query.query_id, None)
         confirmed = is_valid and result == "CONFIRMED_FRAUDSTER"
         unresolved = not is_valid or result == "UNRESOLVED"
+        responses = [{"source": source, "result": result, "valid": is_valid,
+                      "timestamp": response.timestamp.isoformat()}]
+        # Live answers from peer banks (private set intersection, app/federation_psi.py), when the account's
+        # bank is known: "<bank code>:<account>".
+        reporting_banks = []
+        bank_code, _, account = account_identifier.partition(":")
+        if account:
+            from .federation_psi import identifier, querier
+
+            ident = identifier(bank_code, account)
+            for bank, answers in (await querier.check([ident])).items():
+                hit = answers.get(ident)
+                responses.append({"source": bank, "result": {True: "CONFIRMED_FRAUDSTER", False: "CLEAR",
+                                                             None: "UNAVAILABLE"}[hit], "valid": hit is not None,
+                                  "timestamp": datetime.now(timezone.utc).isoformat()})
+                if hit:
+                    reporting_banks.append(bank)
+        sources = (1 if confirmed else 0) + len(reporting_banks)
         return {
             "query_id": query.query_id,
             "account_commitment": query.account_commitment,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "source": source,
-            "queried_banks": [],            # no bank-to-bank RPC: see FEDERATION_NODES
+            "queried_banks": [r["source"] for r in responses[1:]],
             "peer_contributors": sorted(self._configured_peers()),
-            "responses": [{"source": source, "result": result, "valid": is_valid,
-                           "timestamp": response.timestamp.isoformat()}],
-            "aggregated_result": "FRAUDSTER_DETECTED" if confirmed else ("UNRESOLVED" if unresolved else "CLEAR"),
-            # One shared list is one source: a hit is HIGH, never multi-bank corroboration.
-            "threat_level": "HIGH" if confirmed else ("UNKNOWN" if unresolved else "LOW"),
+            "responses": responses,
+            "aggregated_result": "FRAUDSTER_DETECTED" if sources else ("UNRESOLVED" if unresolved else "CLEAR"),
+            # Each independent source counts once: two reporting banks is corroboration, one is not.
+            "threat_level": "CRITICAL" if sources >= 2 else "HIGH" if sources else ("UNKNOWN" if unresolved else "LOW"),
         }
 
     def get_federation_status(self) -> Dict:
