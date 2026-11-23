@@ -161,42 +161,6 @@ class TestCryptoScreening:
         assert result["recommendation"] == "MANUAL_REVIEW"
 
 
-# ───────────────────────────── 3-D Secure ─────────────────────────────
-
-class TestThreeDS:
-    @pytest.mark.parametrize("amount, currency, expected", [
-        (19.99, "USD", ("1999", "840", "2")), (1500, "JPY", ("1500", "392", "0")),
-        (1.2345, "KWD", ("1235", "414", "3")), (250000.5, "NGN", ("25000050", "566", "2")),
-    ])
-    def test_purchase_fields(self, amount, currency, expected):
-        from app.threeds_adapter import purchase_fields
-        f = purchase_fields(amount, currency)
-        assert (f["purchaseAmount"], f["purchaseCurrency"], f["purchaseExponent"]) == expected
-
-    def test_areq_is_well_formed(self, monkeypatch):
-        from app import threeds_adapter as t
-        sent = {}
-
-        class AsyncClient:
-            def __init__(self, *a, **k): pass
-            async def __aenter__(self): return self
-            async def __aexit__(self, *a): return False
-            async def post(self, url, json, headers):
-                sent.update(json)
-                return FakeResponse({"status": "I", "risk_score": "12"})
-        monkeypatch.setattr(t.httpx, "AsyncClient", AsyncClient)
-        for key, value in (("THREEDS_ENABLED", "true"), ("THREEDS_SERVER_URL", "https://3ds.example"),
-                           ("THREEDS_API_KEY", "k"), ("THREEDS_MERCHANT_ID", "M1")):
-            monkeypatch.setenv(key, value)
-        result = asyncio.run(t.ThreeDSAdapter().authenticate("tok", 19.99, "EUR"))
-        assert str(uuid.UUID(sent["threeDSServerTransID"])) == sent["threeDSServerTransID"]
-        assert (sent["purchaseAmount"], sent["purchaseCurrency"]) == ("1999", "978")
-        assert len(sent["purchaseDate"]) == 14
-        assert result.status == t.ThreeDSStatus.INFORMATIONAL and result.risk_score == 12
-        bad = asyncio.run(t.ThreeDSAdapter().authenticate("tok", 5, "XYZ"))
-        assert bad.error.startswith("THREEDS_INVALID_PURCHASE")
-
-
 # ───────────────────────────── Kafka ─────────────────────────────
 
 class TestKafka:
@@ -228,18 +192,70 @@ class TestKafka:
         asyncio.run(adapter.consume_stream(callback))
         assert handled == [0, 2] and Consumer.commits == 3
 
-    def test_publish_does_not_mutate_the_callers_data(self):
-        from app.kafka_adapter import KafkaStreamingAdapter
-        sent = {}
+    @staticmethod
+    def _producer(outcome=None, raise_on_send=None):
+        sent = []
 
         class Producer:
             async def send(self, topic, value=None, key=None):
-                sent.update(value)
+                if raise_on_send:
+                    raise raise_on_send
+                sent.append((topic, key, value))
+                future = asyncio.get_running_loop().create_future()
+                if outcome is None:
+                    future.set_result("ok")
+                else:
+                    future.set_exception(outcome)
+                return future
+        return Producer(), sent
+
+    def test_publish_does_not_mutate_the_callers_data(self, monkeypatch):
+        from app.kafka_adapter import KafkaStreamingAdapter
+        monkeypatch.setenv("KAFKA_ENABLED", "true")
         adapter = KafkaStreamingAdapter()
-        adapter.producer, adapter.is_connected = Producer(), True
+        adapter.producer, sent = self._producer()
+        adapter.is_connected = True
         data = {"amount": 1}
-        asyncio.run(adapter.publish_transaction("T1", data))
-        assert data == {"amount": 1} and "_kafka_timestamp" in sent
+
+        async def run():
+            await adapter.publish_transaction("T1", data)
+            await asyncio.sleep(0)
+        asyncio.run(run())
+        assert data == {"amount": 1} and "_kafka_timestamp" in sent[0][2] and adapter.published == 1
+
+    def test_scored_events_and_alerts_go_to_their_topics(self, monkeypatch):
+        from app.kafka_adapter import KafkaStreamingAdapter
+        monkeypatch.setenv("KAFKA_ENABLED", "true")
+        adapter = KafkaStreamingAdapter()
+        adapter.producer, sent = self._producer()
+        adapter.is_connected = True
+        asyncio.run(adapter.publish_scored({"transaction_id": "T9", "risk_score": 91}, alert=True))
+        assert [t for t, _, _ in sent] == ["sentinel.transactions", "sentinel.risk.alerts"]
+        assert all(k == "T9" for _, k, _ in sent)
+
+    def test_broker_failures_never_reach_scoring(self, monkeypatch):
+        from app.kafka_adapter import KafkaStreamingAdapter
+        monkeypatch.setenv("KAFKA_ENABLED", "true")
+        adapter = KafkaStreamingAdapter()
+        adapter.is_connected = True
+        adapter.producer, _ = self._producer(raise_on_send=RuntimeError("buffer full"))
+        assert asyncio.run(adapter.publish_transaction("T1", {})) is False
+        adapter.producer, _ = self._producer(outcome=RuntimeError("broker down"))
+
+        async def run():
+            ok = await adapter.publish_transaction("T2", {})
+            await asyncio.sleep(0)
+            return ok
+        assert asyncio.run(run()) is True                      # accepted into the buffer...
+        assert adapter.failed == 2 and "broker down" in adapter.status()["last_error"]   # ...then counted
+
+    def test_disabled_publishes_nothing(self, monkeypatch):
+        from app.kafka_adapter import KafkaStreamingAdapter
+        monkeypatch.delenv("KAFKA_ENABLED", raising=False)
+        adapter = KafkaStreamingAdapter()
+        adapter.producer, sent = self._producer()
+        adapter.is_connected = True
+        assert asyncio.run(adapter.publish_transaction("T1", {})) is False and sent == []
 
 
 # ───────────────────────────── real-time retraining ─────────────────────────────

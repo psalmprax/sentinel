@@ -75,6 +75,12 @@ class TransactionBase(SQLModel):
     receiver_name: Optional[str] = Field(default=None, max_length=200)
     sender_country: Optional[str] = Field(default=None, max_length=2)    # ISO 3166-1 alpha-2
     receiver_country: Optional[str] = Field(default=None, max_length=2)
+    # Each party's bank: a BIC, or the national bank/sort/routing code (ISO 20022 DbtrAgt/CdtrAgt), and its name.
+    # Regulatory filings need the counterparty's institution.
+    sender_bank_code: Optional[str] = Field(default=None, max_length=35)
+    sender_bank_name: Optional[str] = Field(default=None, max_length=140)
+    receiver_bank_code: Optional[str] = Field(default=None, max_length=35)
+    receiver_bank_name: Optional[str] = Field(default=None, max_length=140)
     # Scam signals the bank can send when it has them (each check is skipped when absent):
     # the payee-name check it ran (UK CoP, EU VoP, NIP name inquiry): MATCH | CLOSE_MATCH | NO_MATCH | UNAVAILABLE
     payee_name_verdict: Optional[str] = Field(default=None, max_length=20)

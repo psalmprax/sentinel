@@ -78,7 +78,7 @@ from . import compliance, consortium, model_registry, payment_controls, session_
 from . import model_governance  # noqa: E402,F401
 from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
 from . import shadow_replay  # noqa: E402,F401
-from . import funds_tracer, fx, sanctions  # noqa: E402,F401  (recovery holds, shared rates, sanctions lists)
+from . import customer_profiles, funds_tracer, fx, sanctions  # noqa: E402,F401  (filing profiles, recovery holds, rates, sanctions lists)
 from .oauth2 import oauth2_service  # noqa: E402
 from .graph_store import graph_store as _graph_store  # noqa: E402
 from .payment_hold import payment_hold_service as _payment_hold_service  # noqa: E402
@@ -217,6 +217,11 @@ async def lifespan(app: FastAPI):
         from . import sla
 
         background.append(asyncio.create_task(sla.run_loop(int(os.getenv("SLA_MONITOR_SECONDS", "60")))))
+    from .kafka_adapter import kafka_adapter
+
+    if kafka_adapter.enabled:
+        # Durable event stream (audit replay, analytics, model training); scoring never waits on it.
+        background.append(asyncio.create_task(kafka_adapter.run_connector()))
     member = consortium.consortium
     if member.configured and member.peers():
         background.append(asyncio.create_task(member.run_sync_loop()))
@@ -237,6 +242,8 @@ async def lifespan(app: FastAPI):
     for task in background:
         task.cancel()
     await broker.disconnect()
+    if kafka_adapter.enabled:
+        await kafka_adapter.disconnect()
 
 
 def _rate_limit_key(request: Request) -> str:
@@ -393,6 +400,8 @@ async def health_check():
 
 # Insights first: its static paths (/rules/shadow, /rules/simulate) must win over /rules/{rule_key}.
 app.include_router(insights_router)
+from .threeds_rba import router as threeds_router  # noqa: E402
+app.include_router(threeds_router)
 app.include_router(admin_router)
 app.include_router(claims_router)
 app.include_router(tenant_router)
@@ -793,6 +802,10 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     }
     if decision.score > rules["alert_publish_score"]:
         await broker.publish_event("sentinel.risk.alert", event)
+    from .kafka_adapter import kafka_adapter
+
+    await kafka_adapter.publish_scored({"transaction_id": txn_id, **event},
+                                       alert=decision.score > rules["alert_publish_score"])
     await notifier.broadcast_to_account(DASHBOARD_CHANNEL, {"type": "TRANSACTION_SCORED", **event})
 
     # Best-effort enrichment: identifier links (entity clusters) and the persistent graph edge.
@@ -899,6 +912,9 @@ async def investigate_transaction(
     session.commit()
     session.refresh(report)
     await broker.publish_event("sentinel.investigation.completed", report.model_dump())
+    from .kafka_adapter import kafka_adapter
+
+    await kafka_adapter.publish_investigation(str(report.id or report.transaction_id), report.model_dump())
     await notifier.broadcast_to_account(
         DASHBOARD_CHANNEL, {"type": "INVESTIGATION_COMPLETED", "transaction_id": txn_id, "investigation_id": report.id}
     )

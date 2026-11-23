@@ -84,6 +84,32 @@ jobs:
         working-directory: sentinel-ng-core
         run: python3 -m pytest tests/ -q
 
+  kafka-integration:
+    # The event stream against a real broker (the official Apache Kafka image, single-node KRaft)
+    runs-on: ubuntu-latest
+    services:
+      kafka:
+        image: apache/kafka:3.9.0
+        ports: ["9092:9092"]
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 5s --health-timeout 10s --health-retries 24
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r sentinel-ng-core/requirements.txt
+      - name: Kafka integration tests
+        working-directory: sentinel-ng-core
+        env:
+          ENV: test
+          SENTINEL_LLM_PROVIDER: test
+          SENTINEL_API_KEY: test-only-api-key
+          KAFKA_TEST_BROKERS: localhost:9092
+        run: python3 -m pytest tests/test_kafka_integration.py -v
+
   go-service:
     runs-on: ubuntu-latest
     defaults:

@@ -211,7 +211,7 @@ async def typology_coverage(session: Session = Depends(get_session)):
         "payee_check_code / payee_account_type": seen("payee_check_code") or seen("payee_account_type"),
         "payee_risk_score": seen("payee_risk_score"),
         "sanctions lists loaded": await run_in_threadpool(screener.loaded),
-        "3-D Secure results": os.getenv("THREEDS_ENABLED", "false").lower() == "true",
+        "3-D Secure results": bool(os.getenv("THREEDS_PAN_KEY")),   # the ACS calls /v1/3ds/authentication-risk
         "liveness": os.getenv("LIVENESS_ENABLED", "false").lower() == "true",
     }
     return coverage(implemented, available)

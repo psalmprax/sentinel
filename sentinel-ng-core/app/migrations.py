@@ -73,6 +73,11 @@ ADDITIVE_COLUMNS = [
     ("transaction", "receiver_country", "VARCHAR(2)"),
     ("transaction", "payee_name_verdict", "VARCHAR(16)"),
     ("transaction", "sender_balance", "FLOAT"),
+    # 2.7.2: counterparty banks for regulatory filings
+    ("transaction", "sender_bank_code", "VARCHAR(35)"),
+    ("transaction", "sender_bank_name", "VARCHAR(140)"),
+    ("transaction", "receiver_bank_code", "VARCHAR(35)"),
+    ("transaction", "receiver_bank_name", "VARCHAR(140)"),
     ("transaction", "initiation", "VARCHAR(20)"),
     ("transaction", "sender_phone", "VARCHAR(20)"),
     ("transaction", "payee_check_code", "VARCHAR(8)"),

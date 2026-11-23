@@ -122,9 +122,10 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
             raise ConfigurationError(f"{setting} cannot use a mock provider in production")
 
     # These integrations must never silently turn a fraud decision into a demo result.
-    if os.getenv("THREEDS_ENABLED", "false").lower() == "true":
-        _required("THREEDS_SERVER_URL")
-        _required("THREEDS_API_KEY")
+    # 3-D Secure risk decisions tokenise card numbers with this key; without it the endpoint answers 503.
+    pan_key = os.getenv("THREEDS_PAN_KEY", "")
+    if pan_key and len(pan_key) < 32:
+        raise ConfigurationError("THREEDS_PAN_KEY must be at least 32 characters")
     if os.getenv("BIOMETRIC_ENABLED", "false").lower() == "true":
         _required("BIOMETRIC_PROVIDER_URL")
         _required("BIOMETRIC_API_KEY")

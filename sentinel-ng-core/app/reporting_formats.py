@@ -93,133 +93,65 @@ def _sub(parent: ET.Element, tag: str, text=None) -> ET.Element:
     return el
 
 
-_TRANSMODE = {"WEB": "E", "MOBILE": "E", "USSD": "E", "BANK_TRANSFER": "E", "NIP": "E", "SWIFT": "W", "ATM": "A",
-              "POS": "P", "CARD": "C", "CASH": "K"}
+def _reason_codes(assessment: Optional[RiskAssessment]) -> List[str]:
+    return [r["code"] for r in (stored_reasons(assessment) if assessment else []) if r.get("points", 0) > 0]
 
 
-def _json_env(name: str) -> Dict[str, str]:
+def own_accounts(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None) -> List[str]:
+    """The bank's own account in each confirmed case: the payer for an outflow, the payee for an inflow."""
+    return [t.receiver_id if (t.direction or "outflow") == "inflow" else t.sender_id
+            for _, t, _ in confirmed_cases(session, start_date, end_date)]
+
+
+def goaml_report(report: InvestigationReport, txn: Transaction, assessment: Optional[RiskAssessment],
+                 profile=None) -> bytes:
+    from . import goaml
+
+    return goaml.report(report, txn, assessment, profile, _typology(assessment), _reason_codes(assessment))[0]
+
+
+def _goaml_validator():
+    """Validate each report against the FIU's own schema when GOAML_XSD_PATH points to it."""
+    path = os.getenv("GOAML_XSD_PATH", "").strip()
+    if not path:
+        return None
+    from lxml import etree
+
+    schema = etree.XMLSchema(etree.parse(path, parser=etree.XMLParser(resolve_entities=False, no_network=True)))
+
+    def validate(xml: bytes) -> List[str]:
+        doc = etree.fromstring(xml, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+        return [] if schema.validate(doc) else [f"line {e.line}: {e.message}" for e in list(schema.error_log)[:20]]
+    return validate
+
+
+def goaml_zip(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None,
+              profiles: Optional[Dict] = None) -> bytes:
+    """One STR per confirmed case, plus MANIFEST.json: which reports are complete, and what each
+    incomplete one lacks (to load the customer profile first, or finish the report in goAML Web)."""
     import json
 
-    try:
-        value = json.loads(os.getenv(name, "{}") or "{}")
-        return value if isinstance(value, dict) else {}
-    except ValueError:
-        return {}
+    from . import goaml
 
-
-def _indicator_map() -> Dict[str, str]:
-    return _json_env("GOAML_INDICATOR_MAP")
-
-
-def _home_country() -> str:
-    if os.getenv("GOAML_COUNTRY"):
-        return os.getenv("GOAML_COUNTRY")
-    try:
-        from .jurisdictions import get_jurisdiction
-        return (list(getattr(get_jurisdiction(), "countries", None) or []) or ["-"])[0]
-    except Exception:  # noqa: BLE001 - a report must still render without a pack
-        return "-"
-
-
-def goaml_report(report: InvestigationReport, txn: Transaction, assessment: Optional[RiskAssessment]) -> bytes:
-    """One goAML STR in the element order of the goAML schema.
-
-    Lookup codes (transmode, funds, country "unknown" marker, indicators) are each FIU's own tables: the
-    defaults are placeholders, set GOAML_TRANSMODE_MAP / GOAML_FUNDS_CODES / GOAML_INDICATOR_MAP (JSON) and
-    GOAML_DEFAULT_INDICATOR from your FIU's lookup list. Both accounts are written as plain t_from / t_to:
-    the full my_client blocks need KYC fields (account type and status, signatory details) that live in core
-    banking, so the analyst completes them in goAML Web after uploading, or the bank's own integration does.
-    """
-    from .fx import reporting_currency
-
-    channel = (txn.channel or "").upper()
-    fiu_modes = _json_env("GOAML_TRANSMODE_MAP")   # the FIU's own codes win over the built-in placeholders
-    funds = {"ACCOUNT": "A", "CASH": "K", **_json_env("GOAML_FUNDS_CODES")}
-    unknown_country = os.getenv("GOAML_UNKNOWN_COUNTRY", "-")
-
-    root = ET.Element("report")
-    _sub(root, "rentity_id", os.getenv("GOAML_RENTITY_ID", "0"))
-    if os.getenv("GOAML_RENTITY_BRANCH"):
-        _sub(root, "rentity_branch", os.getenv("GOAML_RENTITY_BRANCH"))
-    _sub(root, "submission_code", "E")                       # electronic
-    _sub(root, "report_code", os.getenv("GOAML_REPORT_CODE", "STR"))
-    _sub(root, "entity_reference", f"SENTINEL-{report.id or txn.transaction_id}")
-    _sub(root, "submission_date", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))
-    _sub(root, "currency_code_local", reporting_currency())
-    person = _sub(root, "reporting_person")
-    first, _, last = os.getenv("GOAML_REPORTING_PERSON", "Compliance Officer").partition(" ")
-    _sub(person, "first_name", first or "Compliance")
-    _sub(person, "last_name", last or "Officer")
-    typ = _typology(assessment)
-    _sub(root, "reason", ((report.narrative or "See case file.")[:3900]
-                          + (f"\n\nTypology: {typ['name']}" if typ else "")))
-    _sub(root, "action", (report.resolution_notes
-                          or "Payment reviewed; customer and receiving institution contacted.")[:4000])
-    t = _sub(root, "transaction")
-    _sub(t, "transactionnumber", txn.transaction_id)
-    _sub(t, "transaction_location", (txn.location or "Electronic")[:255])
-    _sub(t, "transaction_description", (txn.description or f"{channel or 'Electronic'} transfer")[:4000])
-    _sub(t, "date_transaction", (txn.timestamp or "")[:19])
-    _sub(t, "transmode_code", fiu_modes.get(channel) or fiu_modes.get("DEFAULT") or _TRANSMODE.get(channel, "E"))
-    _sub(t, "amount_local", f"{amount_in_reporting(txn):.2f}")
-    inbound = (txn.direction or "outflow") == "inflow"     # which side holds the account at this bank
-    funds_code = funds["CASH"] if channel == "CASH" else funds["ACCOUNT"]
-    origin = _sub(t, "t_from")
-    _sub(origin, "from_funds_code", funds_code)
-    if (txn.currency or "") != reporting_currency():
-        foreign = _sub(origin, "from_foreign_currency")
-        _sub(foreign, "foreign_currency_code", txn.currency)
-        _sub(foreign, "foreign_amount", f"{txn.amount:.2f}")
-        _sub(foreign, "foreign_exchange_rate", f"{(txn.fx_rate or 1.0):.6f}")
-    _goaml_account(_sub(origin, "from_account"), txn.sender_id, txn.sender_name, ours=not inbound)
-    _sub(origin, "from_country", txn.sender_country or (_home_country() if not inbound else unknown_country))
-    dest = _sub(t, "t_to")
-    _sub(dest, "to_funds_code", funds["ACCOUNT"])
-    _goaml_account(_sub(dest, "to_account"), txn.receiver_id, txn.receiver_name, ours=inbound)
-    _sub(dest, "to_country", txn.receiver_country or (_home_country() if inbound else unknown_country))
-    # report_indicators is mandatory in goAML; the codes are the FIU's own list
-    mapping = _indicator_map()
-    codes = [r["code"] for r in (stored_reasons(assessment) if assessment else []) if r.get("points", 0) > 0]
-    if typ:
-        codes.insert(0, typ["code"])
-    mapped = list(dict.fromkeys(mapping[c] for c in codes if c in mapping))
-    if not mapped and os.getenv("GOAML_DEFAULT_INDICATOR"):
-        mapped = [os.getenv("GOAML_DEFAULT_INDICATOR")]
-    if mapped:
-        indicators = _sub(root, "report_indicators")
-        for code in mapped[:10]:
-            _sub(indicators, "indicator", code)
-    ET.indent(root)
-    return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="utf-8")
-
-
-def _goaml_account(node: ET.Element, account: str, name: Optional[str], ours: bool) -> None:
-    """t_account in schema order: institution_name, (institution_code | swift), non_bank_institution, ..."""
-    from .fx import reporting_currency
-
-    if ours:
-        _sub(node, "institution_name", os.getenv("GOAML_INSTITUTION_NAME", "Reporting institution"))
-        if os.getenv("GOAML_INSTITUTION_CODE"):
-            _sub(node, "institution_code", os.getenv("GOAML_INSTITUTION_CODE"))
-        elif os.getenv("GOAML_SWIFT"):
-            _sub(node, "swift", os.getenv("GOAML_SWIFT"))
-    else:
-        _sub(node, "institution_name", os.getenv("GOAML_UNKNOWN_INSTITUTION", "Unknown"))
-    _sub(node, "non_bank_institution", "false")
-    if ours and os.getenv("GOAML_BRANCH"):
-        _sub(node, "branch", os.getenv("GOAML_BRANCH"))
-    _sub(node, "account", account)
-    if ours:
-        _sub(node, "currency_code", reporting_currency())
-    if name:
-        _sub(node, "account_name", name)
-
-
-def goaml_zip(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None) -> bytes:
+    profiles = profiles or {}
+    validator = _goaml_validator()
+    manifest = {"generated_at": datetime.now(timezone.utc).isoformat(),
+                "validated_against": os.getenv("GOAML_XSD_PATH") if validator else None, "reports": []}
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for report, txn, assessment in confirmed_cases(session, start_date, end_date):
-            archive.writestr(f"STR_{txn.transaction_id}.xml", goaml_report(report, txn, assessment))
+        for case, txn, assessment in confirmed_cases(session, start_date, end_date):
+            own = txn.receiver_id if (txn.direction or "outflow") == "inflow" else txn.sender_id
+            xml, missing = goaml.report(case, txn, assessment, profiles.get(own), _typology(assessment),
+                                        _reason_codes(assessment))
+            name = f"STR_{txn.transaction_id}.xml"
+            archive.writestr(name, xml)
+            entry = {"file": name, "transaction_id": txn.transaction_id, "complete": not missing, "missing": missing}
+            if validator is not None:
+                entry["schema_errors"] = validator(xml)
+                entry["complete"] = entry["complete"] and not entry["schema_errors"]
+            manifest["reports"].append(entry)
+        manifest["incomplete"] = sum(1 for r in manifest["reports"] if not r["complete"])
+        archive.writestr("MANIFEST.json", json.dumps(manifest, indent=2))
     return buffer.getvalue()
 
 
@@ -503,9 +435,15 @@ class STRWorksheetReporter:
 
 class GoAMLReporter:
     media_type, extension = "application/zip", "zip"
+    needs_profiles = True
 
-    def export_regulatory_csv(self, session, start_date=None, end_date=None) -> bytes:  # name kept by the protocol
-        return goaml_zip(session, start_date, end_date)
+    def configuration_errors(self):
+        from .goaml import required_lookup_errors
+
+        return required_lookup_errors() if os.getenv("ENV", "development").lower() == "production" else []
+
+    def export_regulatory_csv(self, session, start_date=None, end_date=None, profiles=None) -> bytes:
+        return goaml_zip(session, start_date, end_date, profiles=profiles)
 
 
 class FinCENSARXMLReporter:

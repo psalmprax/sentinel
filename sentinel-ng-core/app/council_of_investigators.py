@@ -55,11 +55,12 @@ def get_llm():
             _llm_cache = TestMockLLM()
         elif provider == "google":
             from langchain_google_genai import ChatGoogleGenerativeAI
+            from .investigator import gemini_model
             key = os.getenv("GEMINI_API_KEY", "")
             if not key or len(key) < 20:
                 raise ValueError("GEMINI_API_KEY not set or invalid")
             _llm_cache = ChatGoogleGenerativeAI(
-                model=model_name or "gemini-1.5-flash",
+                model=model_name or gemini_model(),
                 google_api_key=key,
                 temperature=temperature
             )

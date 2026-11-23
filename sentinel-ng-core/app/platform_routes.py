@@ -389,6 +389,71 @@ async def bulk_job_results(request_id: str, offset: int = 0, limit: int = 100):
     return {"results": page, "offset": offset, "count": len(page)}
 
 
+@admin_router.put("/customer-profiles")
+async def upload_customer_profiles(request: Request, profiles: List[Dict[str, Any]],
+                                   session: Session = Depends(get_session)):
+    """Load KYC profiles used by regulatory filings (up to 1,000 per call). Stored encrypted under
+    CUSTOMER_DATA_KEYS. The shape is GET /v1/admin/customer-profiles/schema."""
+    from .audit import AuditAction, audit_logger
+    from .customer_profiles import CustomerProfile, ProfileKeyError, store
+    from .security import current_actor
+
+    if len(profiles) > 1000:
+        raise HTTPException(status_code=413, detail="At most 1,000 profiles per call")
+    parsed, errors = [], []
+    for i, item in enumerate(profiles):
+        try:
+            parsed.append(CustomerProfile.model_validate(item))
+        except ValueError as exc:
+            errors.append({"index": i, "error": str(exc)[:500]})
+    if errors:
+        raise HTTPException(status_code=422, detail={"invalid_profiles": errors[:50]})
+    try:
+        count = store(session, parsed, tenant_id=getattr(request.state, "tenant_id", None))
+    except ProfileKeyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="customer_profile",
+                     resource_id="bulk", details={"action": "upload", "count": count})
+    return {"stored": count}
+
+
+@admin_router.get("/customer-profiles/schema")
+async def customer_profile_schema():
+    from .customer_profiles import profile_json_schema
+    return profile_json_schema()
+
+
+@admin_router.get("/customer-profiles/{account_id}")
+async def read_customer_profile(account_id: str, request: Request, session: Session = Depends(get_session)):
+    """One stored profile (audited: it is personal data)."""
+    from .audit import AuditAction, audit_logger
+    from .customer_profiles import ProfileKeyError, stored
+    from .security import current_actor
+
+    try:
+        profile = stored(session, account_id)
+    except ProfileKeyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    if profile is None:
+        raise HTTPException(status_code=404, detail="No stored profile for this account")
+    audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="customer_profile",
+                     resource_id=account_id, details={"action": "read"})
+    return profile.model_dump()
+
+
+@admin_router.delete("/customer-profiles/{account_id}")
+async def delete_customer_profile(account_id: str, request: Request, session: Session = Depends(get_session)):
+    from .audit import AuditAction, audit_logger
+    from .customer_profiles import delete
+    from .security import current_actor
+
+    if not delete(session, account_id):
+        raise HTTPException(status_code=404, detail="No stored profile for this account")
+    audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="customer_profile",
+                     resource_id=account_id, details={"action": "delete"})
+    return {"deleted": account_id}
+
+
 @admin_router.get("/recovery-holds")
 async def list_recovery_holds(account_id: Optional[str] = None, status: Optional[str] = "ACTIVE",
                               session: Session = Depends(get_session)):

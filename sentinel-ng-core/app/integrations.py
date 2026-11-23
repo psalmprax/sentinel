@@ -110,7 +110,9 @@ class ResilientClient:
 
     async def request(self, method: str, url: str, *, json_body: Any = None, data: Any = None,
                       headers: Optional[Dict[str, str]] = None, auth: Any = None,
-                      idempotency_key: Optional[str] = None) -> httpx.Response:
+                      idempotency_key: Optional[str] = None, expected: tuple = ()) -> httpx.Response:
+        """`expected`: statuses that are normal answers here (e.g. 404 for "no such profile"): returned as is,
+        without counting toward the circuit breaker."""
         st = self.status
         if time.monotonic() < st.open_until:
             raise CircuitOpenError(f"{self.name} is unavailable (circuit open after repeated failures)")
@@ -133,6 +135,9 @@ class ResilientClient:
                     kwargs.update(verify=self.verify, cert=self.cert)
                 async with httpx.AsyncClient(**kwargs) as client:
                     resp = await client.request(method, url, content=body or None, data=data, headers=hdrs, auth=auth)
+                if resp.status_code in expected:
+                    st.consecutive_failures = 0
+                    return resp
                 if resp.status_code >= 500 or resp.status_code == 429:
                     raise ProviderError(f"{self.name} returned {resp.status_code}")
                 if resp.status_code >= 400:
@@ -402,6 +407,7 @@ class CoreBankingClient:
       POST   /accounts/{id}/restrictions           {type: "PND", reason}              -> {reference}
       DELETE /accounts/{id}/restrictions/PND                                          -> {reference}
       GET    /customers/{id}/contact                                                  -> {phone, email}
+      GET    /customers/{id}/profile                  CustomerProfile (app/customer_profiles.py), for filings
     """
 
     def __init__(self) -> None:
@@ -468,6 +474,24 @@ class CoreBankingClient:
                                          headers=self._headers())
         return {"status": "success", "simulated": False, "reference": resp.json().get("reference")}
 
+    async def profile(self, account_id: str):
+        """KYC profile for regulatory filings; None when the core has none or the call fails."""
+        if not self.live:
+            return None
+        from urllib.parse import quote
+
+        from .customer_profiles import parse_core_profile
+
+        try:
+            resp = await self.client.request("GET", f"{self.base}/customers/{quote(account_id, safe='')}/profile",
+                                             headers=self._headers(), expected=(404,))
+        except (ProviderError, CircuitOpenError) as exc:
+            logger.warning("Profile lookup failed: %s", exc)
+            return None
+        if resp.status_code == 404:
+            return None
+        return parse_core_profile(resp.json())
+
     async def contact(self, account_id: str) -> Optional[Dict[str, Any]]:
         if not self.live:
             return None
@@ -483,6 +507,16 @@ class CoreBankingClient:
 sms_gateway = SmsGateway()
 email_gateway = EmailGateway()
 core_banking = CoreBankingClient()
+
+
+def _kafka_entry(entry) -> Dict[str, Any]:
+    from .kafka_adapter import kafka_adapter
+
+    k = kafka_adapter.status()
+    out = entry("kafka", "Event stream (Kafka)", "Kafka" if k["enabled"] else None, k["enabled"] and k["connected"],
+                f"{k['published']} events delivered, {k['failed']} failed")
+    out.update(kafka=k)
+    return out
 
 
 def integration_status() -> Dict[str, Any]:
@@ -507,6 +541,7 @@ def integration_status() -> Dict[str, Any]:
               bool(nibss_adapter.NIBSS_FRAUD_API_KEY), "Automatic reports for critical cases"),
         entry("nibss_bvn", "NIBSS BVN verification", "NIBSS" if nibss_adapter.NIBSS_BVN_API_KEY else None,
               bool(nibss_adapter.NIBSS_BVN_API_KEY), "Identity checks against the BVN database"),
+        _kafka_entry(entry),
         entry("consortium", "Consortium intelligence", f"member {consortium.member_id}" if consortium.configured else None,
               consortium.configured, f"{len(consortium.peers())} peer(s) configured"),
     ]}

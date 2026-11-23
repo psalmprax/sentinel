@@ -1,0 +1,22 @@
+{
+  "_note": "EXAMPLE ONLY. These are the codes in one published FIU's goAML schema (Sri Lanka, 'Version 2.0'), used by SentinelNG's tests. Replace every value with your own FIU's lookup codes before filing. The keys on the left are SentinelNG's canonical values and must stay as they are.",
+  "transmode": {"DEFAULT": "OTH", "MOBILE": "MOAP", "WEB": "INTR", "USSD": "TLBN", "SWIFT": "BKOF", "ATM": "ATM",
+                "POS": "POS", "BRANCH": "BRCH", "CASH": "BRCH", "AGENT": "AGNT"},
+  "funds": {"ACCOUNT": "ELEC", "CASH": "CASH"},
+  "account_type": {"current": "CRNT", "savings": "SAVG", "wallet": "MOBW", "card": "CRCD", "loan": "LOAN",
+                   "deposit": "CODP", "other": "OTH"},
+  "account_status": {"ACTIVE": "ACTV", "DORMANT": "DRMT", "INACTIVE": "INAC", "FROZEN": "FRZN", "CLOSED": "CLSD"},
+  "contact_type": {"private": "PRVT", "business": "BUSN"},
+  "communication_type": {"mobile": "MOPH", "landline": "LNPH"},
+  "identifier_type": {"passport": "PPT", "national_id": "NIC", "drivers_licence": "DL", "tax_id": "TID",
+                      "birth_certificate": "BCER", "other": "OTH"},
+  "legal_form": {"private_limited": "PVTL", "public_limited": "PUBL", "partnership": "PTNR", "sole_trader": "OTH",
+                 "ngo": "NGO", "government": "GOVT", "other": "OTH"},
+  "gender": {"F": "F", "M": "M", "O": "O"},
+  "signatory_role": "ACHLD",
+  "director_role": "DRCT",
+  "unknown_country": "-",
+  "accepts_institution_code": false,
+  "default_indicator": "B1",
+  "indicators": {"INVESTMENT": "A2", "ROMANCE": "A1"}
+}

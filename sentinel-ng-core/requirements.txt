@@ -9,6 +9,7 @@ h11==0.16.0
 idna>=3.18
 pydantic==2.12.5
 pydantic_core==2.41.5
+pycountry==26.2.16          # ISO 4217 / 3166 numeric codes (EMV 3-D Secure)
 requests==2.33.0
 httpx==0.28.1
 rapidfuzz==3.14.6
