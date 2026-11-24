@@ -4,6 +4,50 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.7.4] - 2026-11-24
+
+Beyond Nigeria: the 2.7.3 defences now work with other countries' identities, phone numbers, languages,
+currencies and payment rails.
+
+### Added
+- **National identities** (`app/national_ids.py`, `GET /v1/identity/id-types`). Onboarding takes `id_type`
+  and `id_number` for 21 types: Nigeria (BVN, NIN), Ghana Card, Kenya (ID, KRA PIN), South Africa (ID, Luhn
+  and birth date checked), Egypt (century, birth date, governorate), Tanzania NIDA, Rwanda, Uganda, Brazil
+  CPF and Mexico CURP (check digits), US SSN, UK NINO, India PAN, Pakistan, Indonesia, Bangladesh, passports
+  and other national IDs. Raw Aadhaar numbers are refused: send the Aadhaar Data Vault reference key. `bvn`
+  alone still works. Non-BVN IDs go to the jurisdiction pack's identity provider; foreign IDs are flagged
+  `IDENTITY_NOT_VERIFIABLE_HERE` without points.
+- **Phone numbers in E.164** (`app/phones.py`, `phonenumbers` 9.0.44): block lists, consortium indicators and
+  onboarding records compare `+<country><number>`, read in `BANK_COUNTRY` (default: the pack's first
+  country). A number reported by a bank in another country now matches. List entries stored in the old form
+  are re-normalised when the list loads.
+- **Jurisdiction packs** for Ghana (`gh`: GHS, GIP and mobile-money interoperability, CTR from GH¢50,000 via
+  goAML), South Africa (`za`: ZAR, PayShap/RTC, cash threshold reports above R49,999.99 via goAML) and the
+  eight UEMOA states (`uemoa`: XOF, PI-SPI, CENTIF cash declarations from 15 million FCFA). Thresholds are
+  starting values for compliance to confirm.
+- **Warnings in French, Portuguese, Spanish, Swahili, Arabic and Hindi** (drafts, 11 templates each).
+  SMS and USSD limits now depend on the encoding (`app/sms_text.py`): GSM-7 160/182, UCS-2 70/80; Latin
+  texts drop the accents GSM-7 lacks so they stay one SMS; the USSD form is never cut. Warnings carry
+  `sms_encoding` and `direction` (`rtl` for Arabic).
+- **Scam-phrase mining by language:** each report's own stop words (en, pcm, yo, ha, ig, fr, pt, es, sw, ar,
+  hi), and character n-grams for scripts written without spaces (Thai, Chinese, Japanese, Khmer, Lao,
+  Myanmar). `GET /v1/admin/scam-intel/emerging?language=` and a `language` on every candidate. Approved
+  phrases in those scripts match inside running text.
+- **Pilot history in any currency:** a currency per row or `default_currency`, converted to the reporting
+  currency at the current published rate; rows with no rate or no ISO code are skipped and listed.
+- The pilot runbook and one-pager are region-neutral, with a table of what to send as `session_id` on each
+  rail (NIP, GIP, M-Pesa/PesaLink, PayShap, PI-SPI, Pix, UPI, FPS, SEPA Instant, FedNow/RTP).
+
+### Changed
+- `IDENTITY_REPEAT_OPENINGS` replaces `BVN_REPEAT_OPENINGS`; `ONBOARD_IDENTITY_REPEAT_MAX` replaces
+  `ONBOARD_BVN_REPEAT_MAX` (still read). Migration 0010 renames `onboardingrecord.bvn_hash` to
+  `identity_hash` and adds `id_type`, keeping the data; BVNs hash as before, so repeat detection carries on.
+  Phone hashes change to the E.164 form, so phone-sharing checks rebuild over 30 days.
+- Text folding for scam wording keeps the vowel signs of Devanagari, Thai and other scripts (it used to strip
+  every combining mark, which broke Hindi words apart). Latin accents are still dropped.
+
+---
+
 ## [2.7.3] - 2026-11-24
 
 The strategy for competing where global vendors are thin: an African fraud network, the receiving side of

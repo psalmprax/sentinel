@@ -59,6 +59,9 @@
 | `threeds_rba.py` | Risk decision for an issuer ACS: AReq in, `transStatus` out (`POST /v1/3ds/authentication-risk`) |
 | `liveness_service.py`, `resemble_detect.py` | Face liveness (AWS Rekognition, `LIVENESS_PROVIDER`) and voice/video deepfake detection (Resemble Detect, `RESEMBLE_API_KEY`); fail closed to manual review |
 | `onboarding_intel.py` | Mule-farm signs at account opening; opening risk feeds inbound scoring |
+| `national_ids.py` | National identity numbers by country: format, check digits, embedded dates; Aadhaar refused raw |
+| `phones.py` | Phone numbers in E.164, read in the bank's home country |
+| `sms_text.py` | SMS and USSD limits by encoding (GSM-7, UCS-2); folding Latin text to GSM-7 |
 | `recall.py` | Inter-bank recall over the consortium: hold traced money at member banks, report recovery |
 | `warning_lab.py` | Warning wording experiments; scam phrases from victims' reports, approved into the lexicon |
 | `pilot.py` | Shadow-pilot kit: history import, incumbent comparison at equal alert volume |

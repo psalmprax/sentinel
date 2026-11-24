@@ -38,7 +38,7 @@ def test_same_bvn_and_shared_phone_numbers_are_flagged():
     for _ in range(2):
         onboard(bvn, phone, f"D-{uuid.uuid4().hex[:6]}")
     third = onboard(bvn, phone, f"D-{uuid.uuid4().hex[:6]}")
-    assert "BVN_REPEAT_OPENINGS" in third["flags"]
+    assert "IDENTITY_REPEAT_OPENINGS" in third["flags"]
     other = onboard(_bvn(), "+234" + phone[1:], f"D-{uuid.uuid4().hex[:6]}")      # same number, other format
     assert "PHONE_SHARED_IDENTITIES" in other["flags"]
 
@@ -52,7 +52,7 @@ def test_bvn_and_phone_are_never_stored_in_clear():
     bvn, phone = _bvn(), "08039998877"
     onboard(bvn, phone, f"D-{uuid.uuid4().hex[:6]}")
     with Session(engine) as s:
-        stored = " ".join(f"{r.bvn_hash} {r.phone_hash}" for r in s.exec(select(OnboardingRecord)).all())
+        stored = " ".join(f"{r.identity_hash} {r.phone_hash}" for r in s.exec(select(OnboardingRecord)).all())
     assert bvn not in stored and phone[1:] not in stored
 
 

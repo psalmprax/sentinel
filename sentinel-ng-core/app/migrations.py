@@ -14,7 +14,13 @@ from .database import engine
 logger = logging.getLogger("sentinel.migrations")
 
 # (table, column, SQL type)
+# Columns renamed between versions (table, old, new): renamed in place so the data is kept.
+RENAMED_COLUMNS = [
+    ("onboardingrecord", "bvn_hash", "identity_hash"),       # 2.7.4: any national identity, not only BVNs
+]
+
 ADDITIVE_COLUMNS = [
+    ("onboardingrecord", "id_type", "VARCHAR(32) NOT NULL DEFAULT 'NG_BVN'"),
     ("transaction", "branch_id", "VARCHAR(20)"),
     ("transaction", "branch_city", "VARCHAR(100)"),
     ("riskassessment", "created_at", "VARCHAR(40)"),
@@ -102,6 +108,7 @@ ADDITIVE_COLUMNS = [
 
 # (index name, table, column) - created if missing; speeds up velocity and search.
 INDEXES = [
+    ("ix_onboardingrecord_identity_hash", "onboardingrecord", "identity_hash"),
     ("ix_riskassessment_transaction_id", "riskassessment", "transaction_id"),
     ("ix_riskassessment_created_at", "riskassessment", "created_at"),
     ("ix_listentry_value", "listentry", "value"),
@@ -123,6 +130,19 @@ def run_migrations() -> None:
     """Add any missing columns listed in ``ADDITIVE_COLUMNS``."""
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
+
+    with engine.begin() as conn:
+        for table, old, new in RENAMED_COLUMNS:
+            if table not in existing_tables:
+                continue
+            columns = {c["name"] for c in inspector.get_columns(table)}
+            if old in columns and new not in columns:
+                try:
+                    conn.execute(text(f'ALTER TABLE "{table}" RENAME COLUMN {old} TO {new}'))
+                    logger.info("Migration: renamed %s.%s to %s", table, old, new)
+                except Exception as exc:  # pragma: no cover - dialect specific
+                    logger.warning("Rename of %s.%s skipped: %s", table, old, exc)
+    inspector = inspect(engine)
 
     with engine.begin() as conn:
         for table, column, sql_type in ADDITIVE_COLUMNS:

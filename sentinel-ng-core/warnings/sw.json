@@ -1,0 +1,102 @@
+{
+ "language": "sw",
+ "name": "Swahili",
+ "status": "draft",
+ "reviewed_by": null,
+ "note": "Draft by SentinelNG. A native speaker on the bank's fraud or customer team must review it and set status to \"reviewed\" and reviewed_by before production uses it. Written in standard Swahili; Kenyan and Tanzanian usage differ in places.",
+ "direction": "ltr",
+ "ussd_options": {
+  "cancel": "Ghairi",
+  "continue": "Endelea"
+ },
+ "templates": [
+  {
+   "code": "REMOTE_ACCESS",
+   "title": "Mtu anaweza kuona au kudhibiti simu yako",
+   "message": "Programu ya kushiriki skrini au ya kudhibiti simu kwa mbali inafanya kazi. Benki yako haitakuomba kamwe uisakinishe wala ushiriki skrini yako. Ifunge na ukate simu yoyote kabla ya kuendelea.",
+   "confirm_label": "Nimeelewa, endelea",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: programu ya kushiriki skrini inafanya kazi kwenye simu yako. Hatukuombi uisakinishe. Kata simu na uifunge kabla ya kulipa."
+  },
+  {
+   "code": "SAFE_ACCOUNT_CALL",
+   "title": "Je, kuna mtu anayekuambia utume pesa hizi?",
+   "message": "Matapeli hujifanya wafanyakazi wa benki, polisi, ofisi ya serikali au ndugu, na kukushinikiza uhamishe pesa haraka au kwenye \"akaunti salama\". Ikiwa uko kwenye simu, kata na upigie benki yako kwa namba iliyo nyuma ya kadi yako.",
+   "confirm_label": "Hakuna aliyeniambia, endelea",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: kuna mtu kwenye simu anakuambia uhamishe pesa? Kata simu. Hatukuombi kamwe uhamishe pesa kwenye 'akaunti salama'."
+  },
+  {
+   "code": "REPORTED_RECEIVER",
+   "title": "Akaunti hii imeripotiwa kwa udanganyifu",
+   "message": "Wateja au benki nyingine wameripoti akaunti hii. Pesa zikifika kwa tapeli ni vigumu sana kuzirudisha. Endelea tu kama unamfahamu mtu huyu na umethibitisha namba ya akaunti naye moja kwa moja.",
+   "confirm_label": "Namfahamu mtu huyu, endelea",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: akaunti unayolipa imeripotiwa kwa udanganyifu. Lipa tu kama unamfahamu mtu huyo na umethibitisha namba naye."
+  },
+  {
+   "code": "COLLECTION_ACCOUNT",
+   "title": "Watu wengi wamelipa akaunti hii hivi punde",
+   "message": "Akaunti hii imepokea pesa kutoka kwa watu wengi tofauti ndani ya siku moja, kama zinavyofanya akaunti za utapeli. Hakikisha unamjua unayemlipa kabla ya kuendelea.",
+   "confirm_label": "Namjua ninayemlipa",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: watu wengi wamelipa akaunti hii leo, kama akaunti za utapeli. Hakikisha unamjua unayemlipa."
+  },
+  {
+   "code": "SIM_SWAPPED",
+   "title": "Laini yako ya simu (SIM) imebadilishwa hivi karibuni",
+   "message": "Kama si wewe uliyebadilisha SIM, huenda mtu amechukua namba yako ili apate misimbo yako. Usiendelee: piga simu benki yako na mtandao wako sasa hivi.",
+   "confirm_label": "Ni mimi niliyebadilisha SIM, endelea",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: SIM yako imebadilishwa hivi karibuni. Kama si wewe, acha na utupigie sisi na mtandao wako sasa."
+  },
+  {
+   "code": "BANK_DETAILS_CHANGED",
+   "title": "Maelezo haya ya benki si yale ya awali",
+   "message": "Umeshawahi kumlipa mpokeaji huyu kwenye akaunti nyingine. Wahalifu hutuma \"maelezo mapya ya benki\" kutoka barua pepe zilizodukuliwa. Mpigie mtu huyo kwa namba uliyo nayo tayari kabla ya kulipa.",
+   "confirm_label": "Nimethibitisha kwa simu, endelea",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: maelezo ya benki ya mpokeaji huyu yamebadilika. Mpigie kwa namba uliyo nayo tayari kabla ya kulipa."
+  },
+  {
+   "code": "NAME_MISMATCH",
+   "title": "Jina halilingani na akaunti hii",
+   "message": "Jina la mwenye akaunti si jina uliloandika. Utapeli mwingi huonekana hivi. Thibitisha maelezo na mtu unayemlipa kupitia njia ya mawasiliano unayoiamini.",
+   "confirm_label": "Nimethibitisha, endelea",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: jina la akaunti halilingani na jina uliloandika. Thibitisha na mtu huyo kabla ya kulipa."
+  },
+  {
+   "code": "SEND_BACK_REQUEST",
+   "title": "Umeambiwa urudishe pesa?",
+   "message": "Kama pesa zimeingia kwenye akaunti yako \"kwa makosa\", iombe benki yako izirudishe. Usizitume kamwe kwenye akaunti nyingine: zinaweza kuwa pesa za wizi, na unaweza kupoteza zako.",
+   "confirm_label": "Hakuna aliyeniambia, endelea",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: pesa zilizoingia kwa makosa hurudishwa na benki yako. Usizitume kamwe kwenye akaunti nyingine."
+  },
+  {
+   "code": "APPROVE_TO_PAY",
+   "title": "Ukikubali ombi hili, pesa zitatoka",
+   "message": "Huhitaji kamwe kukubali ombi, kuweka PIN yako au kuchanganua msimbo ili kupokea pesa.",
+   "confirm_label": "Nataka kulipa, endelea",
+   "cancel_label": "Kataa ombi",
+   "sms": "Tahadhari ya benki: ukikubali ombi hili pesa ZITATOKA kwenye akaunti yako. Huhitaji PIN ili kupokea pesa."
+  },
+  {
+   "code": "URGENT_REQUEST",
+   "title": "Ujumbe unaokuharakisha kulipa unaweza kuwa utapeli",
+   "message": "Ujumbe unaokushinikiza ulipe haraka (zawadi, akaunti iliyofungwa, dharura ya familia) ndio mwanzo wa utapeli mwingi. Chukua muda kidogo uthibitishe na mtu huyo kwa njia nyingine.",
+   "confirm_label": "Endelea",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: kuharakishwa kulipa ni dalili ya kawaida ya utapeli. Thibitisha kwanza na mtu huyo kwa njia nyingine."
+  },
+  {
+   "code": "UNUSUAL_PAYMENT",
+   "title": "Malipo haya si ya kawaida kwako",
+   "message": "Ni makubwa kuliko malipo yako ya kawaida na yanaenda kwa mpokeaji mpya. Hakikisha unamjua na unamwamini mtu huyu.",
+   "confirm_label": "Endelea",
+   "cancel_label": "Ghairi malipo",
+   "sms": "Tahadhari ya benki: malipo haya ni makubwa kuliko kawaida na yanaenda kwa mpokeaji mpya. Hakikisha unamjua na unamwamini."
+  }
+ ]
+}

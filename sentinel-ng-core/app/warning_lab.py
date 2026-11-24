@@ -21,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -169,39 +168,88 @@ class ScamPhrase(SQLModel, table=True):
     created_at: str = Field(default_factory=lambda: _now().isoformat())
 
 
-STOPWORDS = set("""a an the and or but of to in on at for with from by is are was were be been it this that these those
-i you he she we they me my your our their his her its am do did does not no yes so if as please pls my sir ma
-na di dey go come""".split())
+# Function words that never start or end a useful phrase. English is always applied (mixed-language reports
+# are common); the report's own language adds its list. Words are in folded form (lower case, no accents).
+STOPWORDS_BY_LANGUAGE = {
+    "en": """a an the and or but of to in on at for with from by is are was were be been it this that these those
+             i you he she we they me my your our their his her its am do did does not no yes so if as please pls sir ma""",
+    "pcm": "na di dey go come wey don una abeg sef make",
+    "yo": "ni ti si fun mo o a won e re mi wa ati pe",
+    "ha": "da na ta ya a ba ne ce su mu ku ka shi ita",
+    "ig": "na nke m gi ya ha anyi unu bu ka di",
+    "fr": """le la les un une des de du et ou mais a au aux en dans sur pour par avec est sont etait je tu il elle nous
+             vous ils elles me te se mon ma mes ton ta tes son sa ses votre vos notre nos ce cette ces que qui ne pas
+             oui non si svp merci""",
+    "pt": """o a os as um uma de do da dos das e ou mas em no na nos nas por para com e sao foi eu voce ele ela nos
+             eles elas me te se meu minha seu sua nosso que nao sim por favor obrigado""",
+    "es": """el la los las un una de del y o pero en por para con es son fue yo tu usted el ella nosotros ellos me te
+             se mi su nuestro que no si por favor gracias""",
+    "sw": "na ya wa za la kwa ni katika au lakini hii huu hiyo hilo yangu yako sisi wao mimi wewe tafadhali asante",
+    "ar": "في من الى إلى على عن مع هذا هذه ذلك التي الذي و أو لا نعم انا انت هو هي نحن هم يا",
+    "hi": "का की के है हैं में से को और या पर यह वह मैं आप हम वे भी तो नहीं हाँ जी",
+}
+STOPWORDS = set(STOPWORDS_BY_LANGUAGE["en"].split())
 
 
-def _phrases(text: str, n_max: int = 4) -> set:
+def _stopwords(language: Optional[str]) -> set:
+    base = (language or "en").lower().split("-")[0]
+    return STOPWORDS | set(STOPWORDS_BY_LANGUAGE.get(base, "").split())
+
+
+def _mine_fold(text: str) -> str:
     from .typologies import _fold
 
-    words = _fold(text).split()
+    return _fold(text)
+
+
+def _phrases(text: str, n_max: int = 4, language: Optional[str] = None) -> set:
+    """Candidate phrases in a report: word n-grams (2 to n_max words), or, for scripts written without spaces
+    (Thai, Chinese, Japanese, Khmer, Lao, Myanmar), character n-grams of 3 to 8 characters (vowel and tone marks count)."""
+    from .typologies import unsegmented
+
+    folded = _mine_fold(text)
     out = set()
+    if unsegmented(folded):
+        for run in folded.split():
+            for n in range(3, 9):
+                for i in range(len(run) - n + 1):
+                    gram = run[i:i + n]
+                    if not any(ch.isdigit() for ch in gram):
+                        out.add(gram)
+        return out
+    stop = _stopwords(language)
+    words = folded.split()
     for n in range(2, n_max + 1):
         for i in range(len(words) - n + 1):
             gram = words[i:i + n]
-            if gram[0] in STOPWORDS or gram[-1] in STOPWORDS or any(w.isdigit() for w in gram):
+            if gram[0] in stop or gram[-1] in stop or any(w.isdigit() for w in gram):
                 continue
             out.add(" ".join(gram))
     return out
 
 
-def emerging(session: Session, days: int, min_reports: int = 3, limit: int = 50) -> List[Dict[str, Any]]:
-    """Phrases recurring across recent scam reports and rare in ordinary payment references."""
+def emerging(session: Session, days: int, min_reports: int = 3, limit: int = 50,
+             language: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Phrases recurring across recent scam reports and rare in ordinary payment references. Each report is
+    mined in its own language (its stop words; character n-grams for scripts without spaces); ``language``
+    limits the reports to one language."""
     from .models import InvestigationReport, Transaction
     from .typologies import _compiled, narration_signals
 
     since = (_now() - timedelta(days=days)).isoformat()
-    reports = session.exec(select(ScamReport).where(ScamReport.created_at >= since)).all()
+    query = select(ScamReport).where(ScamReport.created_at >= since)
+    if language:
+        query = query.where(ScamReport.language == language)
+    reports = session.exec(query).all()
     support: Counter = Counter()
     families: Dict[str, Counter] = {}
+    languages: Dict[str, Counter] = {}
     for report in reports:
         fams = [f for f, _ in narration_signals(report.text) if f != "URGENCY"]
-        for phrase in _phrases(report.text):
+        for phrase in _phrases(report.text, language=report.language):
             support[phrase] += 1
             families.setdefault(phrase, Counter()).update(fams)
+            languages.setdefault(phrase, Counter())[report.language or "unknown"] += 1
     candidates = [p for p, c in support.items() if c >= min_reports]
     if not candidates:
         return []
@@ -211,8 +259,9 @@ def emerging(session: Session, days: int, min_reports: int = 3, limit: int = 50)
         Transaction.description.is_not(None), Transaction.transaction_id.not_in(fraud))
         .order_by(Transaction.scored_at.desc()).limit(20_000)).all()
     baseline: Counter = Counter()
+    wanted = set(candidates)
     for ref in refs:
-        baseline.update(_phrases(ref or "") & set(candidates))
+        baseline.update(_phrases(ref or "") & wanted)
     known = {p.phrase for p in session.exec(select(ScamPhrase)).all()}
     lexicon = _compiled()
     out = []
@@ -227,7 +276,8 @@ def emerging(session: Session, days: int, min_reports: int = 3, limit: int = 50)
         fam = families.get(phrase, Counter()).most_common(1)
         out.append({"phrase": phrase, "reports": support[phrase], "share_of_reports": round(report_rate, 3),
                     "in_ordinary_references": baseline[phrase], "lift": round(lift, 1) if lift else None,
-                    "suggested_family": fam[0][0] if fam else None})
+                    "suggested_family": fam[0][0] if fam else None,
+                    "language": languages[phrase].most_common(1)[0][0]})
     # Longer phrases first when they cover the same reports (avoid listing every sub-phrase)
     out.sort(key=lambda c: (-c["reports"], -len(c["phrase"].split())))
     kept: List[Dict[str, Any]] = []
@@ -370,9 +420,12 @@ async def submit_reports(body: ReportsIn, request: Request, session: Session = D
 
 @router.get("/scam-intel/emerging")
 async def emerging_phrases(days: int = Query(30, ge=1, le=365), min_reports: int = Query(3, ge=2, le=1000),
+                           language: Optional[str] = Query(None, max_length=16),
                            session: Session = Depends(get_session)):
-    """Candidate scam phrases for an analyst to approve or ignore."""
-    return {"days": days, "candidates": emerging(session, days, min_reports)}
+    """Candidate scam phrases for an analyst to approve or ignore, each with the language it was found in.
+    Reports are mined in their own language; pass language to see one."""
+    return {"days": days, "language": language,
+            "candidates": emerging(session, days, min_reports, language=language)}
 
 
 class PhraseIn(BaseModel):

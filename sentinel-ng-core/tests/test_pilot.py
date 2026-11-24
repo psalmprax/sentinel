@@ -29,7 +29,8 @@ def test_history_makes_known_payees_known_from_day_one():
                 [[f"H{uuid.uuid4().hex[:8]}", customer, payee, 250000, when],
                  ["", customer, payee, 1, when]])                      # second row is invalid
     r = client.post("/v1/admin/pilot/history", headers=MASTER, files={"file": ("history.csv", data)},
-                    data={"mapping": json.dumps({"transaction_id": "ref", "sender_id": "from", "receiver_id": "to",
+                    data={"default_currency": "NGN",
+                          "mapping": json.dumps({"transaction_id": "ref", "sender_id": "from", "receiver_id": "to",
                                                  "amount": "amt", "timestamp": "ts"})})
     assert r.status_code == 201 and r.json()["added"] == 1 and r.json()["skipped"] == 1
     scored = client.post("/v1/score", headers=MASTER, json={
@@ -86,3 +87,51 @@ def test_readiness_lists_what_would_reach_customers():
     r = client.get("/v1/admin/pilot/readiness", headers=MASTER).json()
     rules = {c["rule"] for c in r["change"]}
     assert not r["ready_for_shadow"] and "notification_sms_enabled" in rules
+
+
+def test_history_in_other_currencies_is_converted_and_unknown_ones_are_skipped():
+    from app.fx import fx_service, reporting_currency
+
+    previous = fx_service.current()             # restored afterwards: other tests rely on their own rates
+    try:
+        _convert_history(reporting_currency())
+    finally:
+        if previous:
+            base, old_rates, _ = previous
+            client.put("/v1/admin/fx/rates", headers=MASTER, json={"base": base, "rates": dict(old_rates)})
+
+
+def _convert_history(home):
+    from sqlmodel import Session, select
+
+    from app.database import engine
+    from app.models import Transaction
+
+    rates = {"KES": 130.0, "XOF": 600.0, home: 1500.0 if home != "USD" else 1.0}
+    assert client.put("/v1/admin/fx/rates", headers=MASTER, json={"base": "USD", "rates": rates}).status_code == 200
+    when = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    ids = [f"FX{uuid.uuid4().hex[:8]}" for _ in range(4)]
+    data = _csv(["transaction_id", "sender_id", "receiver_id", "amount", "currency", "timestamp"],
+                [[ids[0], "A", "B", 13000, "KES", when],             # 100 USD
+                 [ids[1], "A", "B", 60000, "", when],                 # default_currency XOF: 100 USD
+                 [ids[2], "A", "B", 500, "ZZZ", when],                # no rate
+                 [ids[3], "A", "B", 500, "naira", when]])             # not an ISO code
+    r = client.post("/v1/admin/pilot/history", headers=MASTER, files={"file": ("h.csv", data)},
+                    data={"default_currency": "XOF"})
+    body = r.json()
+    assert r.status_code == 201 and body["added"] == 2 and body["skipped"] == 2, body
+    assert body["converted_rows"] == {"KES": 1, "XOF": 1} and body["reporting_currency"] == home
+    assert any("ZZZ" in p for p in body["problems"]) and any("ISO currency" in p for p in body["problems"])
+    with Session(engine) as s:
+        rows = {t.transaction_id: t for t in s.exec(select(Transaction).where(Transaction.transaction_id.in_(ids)))}
+    expected = 100 * rates[home] if home != "USD" else 100.0
+    assert rows[ids[0]].currency == "KES" and abs(rows[ids[0]].base_amount - expected) < 0.01
+    assert rows[ids[1]].currency == "XOF" and abs(rows[ids[1]].base_amount - expected) < 0.01
+
+
+def test_history_without_any_currency_is_refused_row_by_row():
+    when = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    data = _csv(["transaction_id", "sender_id", "receiver_id", "amount", "timestamp"],
+                [[f"NC{uuid.uuid4().hex[:8]}", "A", "B", 10, when]])
+    body = client.post("/v1/admin/pilot/history", headers=MASTER, files={"file": ("h.csv", data)}).json()
+    assert body["added"] == 0 and "currency" in body["problems"][0]

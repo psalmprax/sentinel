@@ -45,6 +45,9 @@ _REGISTRY = {
     "in": ("India", _global("build_in")),
     "br": ("Brazil", _global("build_br")),
     "ke": ("Kenya", _global("build_ke")),
+    "gh": ("Ghana", _global("build_gh")),
+    "za": ("South Africa", _global("build_za")),
+    "uemoa": ("UEMOA (Francophone West Africa)", _global("build_uemoa")),
     "intl": ("International (configurable)", _global("build_intl")),
 }
 

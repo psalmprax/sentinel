@@ -55,8 +55,9 @@ def normalise(entity_type: str, value: str) -> str:
     if entity_type in (EntityType.ACCOUNT.value, EntityType.TERMINAL.value, EntityType.DEVICE.value):
         return value.upper()
     if entity_type == EntityType.PHONE.value:
-        digits = "".join(ch for ch in value if ch.isdigit())
-        return "0" + digits[3:] if digits.startswith("234") else digits
+        from .phones import e164
+
+        return e164(value)                        # +<country><number>, comparable across countries
     return value.lower() if entity_type == EntityType.IP.value else value
 
 
@@ -87,7 +88,8 @@ class ListService:
                 for e in rows:
                     if e.expires_at and e.expires_at < now:
                         continue
-                    snapshot[(e.tenant_id, e.entity_type, e.value)] = {
+                    # Re-normalised on load, so entries stored in an older form still match
+                    snapshot[(e.tenant_id, e.entity_type, normalise(e.entity_type, e.value))] = {
                         "id": e.id, "list_type": e.list_type, "reason": e.reason, "source": e.source,
                         "tenant_id": e.tenant_id,
                     }

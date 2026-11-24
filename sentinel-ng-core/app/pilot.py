@@ -20,6 +20,7 @@ unlabelled payments are left out, because fraud is often reported weeks later.
 from __future__ import annotations
 
 import csv
+import re
 import io
 import json
 import math
@@ -257,7 +258,7 @@ def readiness(session: Session) -> Dict[str, Any]:
         ("notification_sms_enabled", False, "Customers would get SentinelNG's SMS alerts"),
         ("notification_email_enabled", False, "Customers would get SentinelNG's e-mail alerts"),
         ("auto_freeze_enabled", False, "Accounts would be frozen (and restricted in the core)"),
-        ("inbound_restrict_enabled", False, "Receiving accounts would be restricted (Post-No-Debit)"),
+        ("inbound_restrict_enabled", False, "Receiving accounts would be restricted (debit restriction, e.g. Post-No-Debit)"),
         ("consortium_sharing_enabled", False, "Unreviewed shadow alerts would be shared with other banks"),
     ]
     problems = [{"rule": key, "current": rules.get(key), "set_to": want, "why": why}
@@ -283,10 +284,15 @@ async def pilot_readiness(session: Session = Depends(get_session)):
 
 @router.post("/history", status_code=201)
 async def import_history(file: UploadFile = File(...), mapping: Optional[str] = Form(None),
+                         default_currency: Optional[str] = Form(None, max_length=3),
                          session: Session = Depends(get_session)):
     """Past payments (CSV) so profiles work from day one. Columns default to SentinelNG's names
     (transaction_id, sender_id, receiver_id, amount, currency, channel, timestamp, direction, description,
-    receiver_bank_code); pass ``mapping`` to rename. Stored as history: never scored, never alerted on."""
+    receiver_bank_code, session_id); pass ``mapping`` to rename. Each row's currency comes from its currency
+    column, else ``default_currency``; amounts are converted to the reporting currency at the current
+    published rate (rows in a currency with no rate are skipped and listed). Stored as history: never scored,
+    never alerted on."""
+    from .fx import fx_service, normalise_code, reporting_currency
     from .models import Transaction
 
     fields = ["transaction_id", "sender_id", "receiver_id", "amount", "currency", "channel", "timestamp",
@@ -297,6 +303,9 @@ async def import_history(file: UploadFile = File(...), mapping: Optional[str] = 
         raise HTTPException(422, str(exc))
     added = skipped = 0
     problems: List[str] = []
+    fallback = normalise_code(default_currency)
+    reporting = reporting_currency()
+    converted: Dict[str, int] = {}
     existing = set(session.exec(select(Transaction.transaction_id).where(
         Transaction.transaction_id.in_([r["transaction_id"] for r in rows if r["transaction_id"]] or [""]))).all())
     for i, r in enumerate(rows, 2):
@@ -314,9 +323,23 @@ async def import_history(file: UploadFile = File(...), mapping: Optional[str] = 
         if r["transaction_id"] in existing:
             skipped += 1
             continue
+        currency = normalise_code(r["currency"]) or fallback
+        if not re.fullmatch(r"[A-Z]{3}", currency or ""):
+            skipped += 1
+            if len(problems) < 20:
+                problems.append(f"row {i}: no ISO currency code (add a currency column or send default_currency)")
+            continue
+        conversion = fx_service.convert(amount, currency, reporting)
+        if conversion is None:
+            skipped += 1
+            if len(problems) < 20:
+                problems.append(f"row {i}: no exchange rate from {currency} to {reporting}")
+            continue
+        if currency != reporting:
+            converted[currency] = converted.get(currency, 0) + 1
         session.add(Transaction(
             transaction_id=r["transaction_id"][:128], sender_id=r["sender_id"][:128], receiver_id=r["receiver_id"][:128],
-            amount=amount, base_amount=amount, currency=(r["currency"] or "NGN")[:3].upper(),
+            amount=amount, base_amount=round(conversion.amount, 2), currency=currency,
             channel=(r["channel"] or "OTHER")[:20], timestamp=when.isoformat(),
             direction=r["direction"] if r["direction"] in ("inflow", "outflow") else "outflow",
             description=r["description"][:500] or None, receiver_bank_code=r["receiver_bank_code"][:35] or None,
@@ -326,8 +349,10 @@ async def import_history(file: UploadFile = File(...), mapping: Optional[str] = 
         if added % 5000 == 0:
             session.commit()
     session.commit()
-    return {"added": added, "skipped": skipped, "problems": problems,
-            "note": "Amounts are taken as already in the reporting currency."}
+    return {"added": added, "skipped": skipped, "problems": problems, "reporting_currency": reporting,
+            "converted_rows": converted,
+            "note": "Other currencies were converted at the current published rate, not the rate on the day: "
+                    "close enough for behaviour profiles, not for accounting." if converted else None}
 
 
 @router.post("/incumbent", status_code=201)

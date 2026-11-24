@@ -16,17 +16,48 @@ GSM7 = set("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&
            "¿abcdefghijklmnopqrstuvwxyzäöñüà")
 
 
-@pytest.mark.parametrize("language", ["pcm", "yo", "ha", "ig"])
+LANGUAGES = ["pcm", "yo", "ha", "ig", "fr", "pt", "es", "sw", "ar", "hi"]
+UCS2_LANGUAGES = {"ar", "hi"}            # scripts GSM-7 cannot carry
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
 def test_every_language_covers_every_warning_and_fits_sms_and_ussd(language):
-    from app.session_intel import DEFAULT_WARNINGS, _language_file, ussd_text
+    from app.session_intel import DEFAULT_WARNINGS, USSD_OPTIONS, _language_file, ussd_text
+    from app.sms_text import encoding, length
 
     data = json.loads((WARNINGS / f"{language}.json").read_text(encoding="utf-8"))
     assert data["status"] in ("draft", "reviewed") and data["language"] == language
     assert {t["code"] for t in data["templates"]} == {t["code"] for t in DEFAULT_WARNINGS}
     for tpl in _language_file(str(WARNINGS / f"{language}.json")):
         assert tpl["language"] == language
-        assert len(tpl["sms"]) <= 160 and set(tpl["sms"]) <= GSM7, (tpl["code"], tpl["sms"])   # one GSM-7 SMS
-        assert len(ussd_text(tpl)) <= 182
+        sms = tpl["sms"]
+        if language in UCS2_LANGUAGES:
+            assert encoding(sms) == "UCS-2" and length(sms) <= 70, (tpl["code"], sms)
+        else:
+            assert len(sms) <= 160 and set(sms) <= GSM7, (tpl["code"], sms)     # one GSM-7 SMS, no UCS-2
+        screen = ussd_text(tpl)
+        assert length(screen) <= (80 if language in UCS2_LANGUAGES else 182)
+        cancel, go_on = USSD_OPTIONS[language]
+        assert screen == f"{sms}\n1 {cancel}\n2 {go_on}", "USSD text was cut: shorten the SMS"
+
+
+def test_gsm_folding_and_lengths():
+    from app.sms_text import encoding, fits_sms, fold_to_gsm, length
+
+    assert fold_to_gsm("Ça coûte être reçu ação «sécurisé» niño") == 'Ça coute etre recu acao "sécurisé" niño'
+    assert encoding("é ñ ü à") == "GSM-7" and encoding("ç") == "UCS-2" and encoding("مرحبا") == "UCS-2"
+    assert length("a€") == 3                                    # extension characters take two places
+    assert fits_sms("x" * 160) and not fits_sms("x" * 161)
+    assert fits_sms("ب" * 70) and not fits_sms("ب" * 71)
+
+
+def test_arabic_is_flagged_right_to_left():
+    from app.session_intel import customer_warning
+
+    w = customer_warning([{"code": "PAYEE_NAME_MISMATCH", "points": 30}], "CHALLENGE", language="ar")
+    assert w and w["language"] == "ar" and w["direction"] == "rtl" and w["sms_encoding"] == "UCS-2"
+    w = customer_warning([{"code": "PAYEE_NAME_MISMATCH", "points": 30}], "CHALLENGE", language="fr")
+    assert w and w["direction"] == "ltr" and w["sms_encoding"] == "GSM-7"
 
 
 def test_english_sms_fit_too():
@@ -111,3 +142,41 @@ def test_scam_intel_finds_new_phrases_and_approved_ones_score():
         "description": "Palliative grant release"}).json()
     assert any(rc["code"] == "SCAM_NARRATIVE" and "palliative grant" in rc["description"] for rc in r["reason_codes"])
     client.delete(f"/v1/admin/scam-intel/phrases/{approved.json()['id']}", headers=MASTER)
+
+
+def test_reports_are_mined_in_their_own_language():
+    from app.warning_lab import _phrases
+
+    fr = _phrases("Il m'a dit de payer les frais de déblocage du prêt", language="fr")
+    assert "frais de deblocage" in fr and not any(p.startswith("de ") or p.endswith(" de") for p in fr)
+    hi = _phrases("उसने कहा लोन मंज़ूरी शुल्क जमा करो", language="hi")
+    assert "मंज़ूरी शुल्क" in hi and "उसने कहा" in hi                  # vowel signs kept, not stripped
+    th = _phrases("โอนเงินค่าธรรมเนียมปลดล็อกบัญชี", language="th")    # Thai: no spaces between words
+    assert "ปลดล็อก" in th and "บัญชี" in th
+
+
+def test_emerging_phrases_by_language_and_unspaced_scripts_match():
+    tag = uuid.uuid4().hex[:6]
+    fr = [f"On m'a demandé de payer la caution d'activation {tag}{i} pour recevoir le prêt" for i in range(3)]
+    th = ["ต้องโอนค่าปลดล็อกบัญชีก่อน", "กรุณาโอนค่าปลดล็อกบัญชีด่วน", "โอนค่าปลดล็อกบัญชีวันนี้"]
+    for texts, lang in ((fr, "fr"), (th, "th")):
+        assert client.post("/v1/admin/scam-intel/reports", headers=MASTER,
+                           json={"reports": texts, "language": lang}).status_code == 201
+    got = client.get("/v1/admin/scam-intel/emerging", params={"min_reports": 3, "language": "fr", "days": 1},
+                     headers=MASTER).json()
+    assert got["language"] == "fr" and all(c["language"] == "fr" for c in got["candidates"])
+    assert any("caution d activation" in c["phrase"] for c in got["candidates"]), got["candidates"][:5]
+    th_cands = client.get("/v1/admin/scam-intel/emerging", params={"min_reports": 3, "language": "th", "days": 1},
+                          headers=MASTER).json()["candidates"]
+    assert any("ปลดล็อก" in c["phrase"] for c in th_cands), th_cands[:5]
+    approved = client.post("/v1/admin/scam-intel/phrases", headers=MASTER,
+                           json={"phrase": "ค่าปลดล็อกบัญชี", "family": "ADVANCE_FEE", "language": "th"})
+    assert approved.status_code == 201
+    try:
+        from app.typologies import narration_signals
+        from app.warning_lab import refresh_lexicon
+
+        refresh_lexicon()
+        assert any(f == "ADVANCE_FEE" for f, _ in narration_signals("กรุณาโอนค่าปลดล็อกบัญชีให้หน่อย"))
+    finally:
+        client.delete(f"/v1/admin/scam-intel/phrases/{approved.json()['id']}", headers=MASTER)

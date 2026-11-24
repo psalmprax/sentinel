@@ -348,7 +348,12 @@ class AuthResponse(SQLModel):
     otp_used: bool
 
 class RegistrationRequest(SQLModel):
-    bvn: str = Field(min_length=11, max_length=11)
+    # The customer's identity number. id_type says which (see GET /v1/identity/id-types); bvn alone is the
+    # Nigerian form and still accepted. id_country is needed only for PASSPORT and NATIONAL_ID_OTHER.
+    id_type: Optional[str] = Field(default=None, max_length=32)
+    id_number: Optional[str] = Field(default=None, max_length=64)
+    id_country: Optional[str] = Field(default=None, max_length=2)
+    bvn: Optional[str] = Field(default=None, min_length=11, max_length=11)
     email: str = Field(max_length=254)
     phone: str = Field(max_length=20)
     device_id: str = Field(max_length=256)
@@ -360,4 +365,6 @@ class OnboardingResponse(SQLModel):
     score: float
     flags: List[str]
     recommendation: str
-    bvn_verified: bool
+    bvn_verified: bool                      # kept for Nigerian integrations: same as identity_verified
+    identity_verified: bool = False
+    id_type: str = "NG_BVN"

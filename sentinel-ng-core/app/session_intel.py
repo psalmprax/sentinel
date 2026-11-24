@@ -339,6 +339,7 @@ def _load_json(path: str) -> Optional[List[Dict[str, Any]]]:
 
 BUNDLED_WARNINGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "warnings")
 USSD_OPTIONS = {"en": ("Cancel", "Continue")}
+TEXT_DIRECTION = {"en": "ltr"}
 
 
 def _language_file(path: str) -> Optional[List[Dict[str, Any]]]:
@@ -373,17 +374,24 @@ def _language_file(path: str) -> Optional[List[Dict[str, Any]]]:
     options = loaded.get("ussd_options") or {}
     if options.get("cancel") and options.get("continue"):
         USSD_OPTIONS[language] = (str(options["cancel"]), str(options["continue"]))
+    TEXT_DIRECTION[language] = "rtl" if loaded.get("direction") == "rtl" else "ltr"
     return merged
 
 
 def ussd_text(warning: Dict[str, Any]) -> Optional[str]:
-    """The warning as a USSD screen: the SMS text and two numbered choices, within USSD's 182 characters."""
+    """The warning as a USSD screen: the SMS text and two numbered choices, within one screen (182 GSM
+    characters, or 80 when the text needs UCS-2)."""
+    from .sms_text import length, ussd_limit
+
     text = warning.get("sms")
     if not text:
         return None
     cancel, go_on = USSD_OPTIONS.get(warning.get("language", "en"), USSD_OPTIONS["en"])
     menu = f"\n1 {cancel}\n2 {go_on}"
-    return (text[: 182 - len(menu)]).rstrip() + menu
+    limit = ussd_limit(text + menu)
+    while text and length(text + menu) > limit:
+        text = text[:-1]
+    return text.rstrip() + menu
 
 
 def _templates(language: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -436,7 +444,11 @@ def customer_warning(reasons: List[Dict[str, Any]], action: str, language: Optio
             out = {k: tpl[k] for k in ("code", "severity", "title", "message", "confirm_label", "cancel_label", "sms")
                    if k in tpl}
             out["language"] = tpl.get("language", "en")
+            out["direction"] = TEXT_DIRECTION.get(out["language"], "ltr")
             if out.get("sms"):
+                from .sms_text import encoding
+
+                out["sms_encoding"] = encoding(out["sms"])
                 out["ussd"] = ussd_text(out)
             return _with_scam_type(out, reasons)
     # No template fits, but the signals name a scam: warn about that scam specifically.

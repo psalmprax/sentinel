@@ -660,17 +660,33 @@ POST /v1/consortium/recalls           peer-to-peer, signed: hold what is left of
 POST /v1/consortium/recalls/{message_id}/status   peer-to-peer, signed: what happened to our recall
 ```
 Recall statuses: SENT, DELIVERY_FAILED, RECEIVED, HELD, PARTIALLY_HELD, FUNDS_GONE, NOT_FOUND, RETURNED,
-RELEASED. The receiving bank matches the payment by `session_id` (NIP session ID), otherwise by account,
+RELEASED. The receiving bank matches the payment by `session_id` (the rail's end-to-end reference: the NIP
+session ID, Pix endToEndId, PI-SPI or GIP reference...; see docs/pilot/RUNBOOK.md), otherwise by account,
 amount and time; holds never exceed the amount asked for.
 
 ---
 
 ### Account opening
 
-`POST /v1/identity/onboard` also checks for mule-farm patterns (the same BVN opening repeatedly; one device or
-phone behind several identities; devices or phones other banks reported). Pass `account_id` once the account
-exists: a risky opening that starts receiving money from strangers raises `RISKY_OPENING_RECEIVING`, and with
-the rule `inbound_restrict_enabled` the account is restricted (Post-No-Debit) so the money stays recoverable.
+```http
+GET  /v1/identity/id-types                     national IDs accepted, by country, and what is checked
+POST /v1/identity/onboard                      {"id_type": "GH_GHANA_CARD", "id_number": "GHA-123456789-0",
+                                                "phone", "email", "device_id", "ip_address", "account_id"}
+```
+`id_type` covers NG_BVN, NG_NIN, GH_GHANA_CARD, KE_NATIONAL_ID, KE_KRA_PIN, ZA_ID, EG_NATIONAL_ID, TZ_NIDA,
+RW_NID, UG_NIN, BR_CPF, MX_CURP, US_SSN, UK_NINO, IN_PAN, IN_AADHAAR_REF (an Aadhaar Data Vault reference
+key: raw Aadhaar numbers are refused), PK_CNIC, ID_NIK, BD_NID, PASSPORT and NATIONAL_ID_OTHER (both with
+`id_country`). Check digits and embedded birth dates are verified where the number has them; others are
+format checks. `bvn` alone is still accepted as NG_BVN. A malformed number is a 422. NIBSS verifies BVNs; other
+IDs from the pack's own countries go to the pack's identity provider, and foreign IDs are flagged
+`IDENTITY_NOT_VERIFIABLE_HERE` without points. The response adds `identity_verified` and `id_type`.
+
+Onboarding also checks for mule-farm patterns (the same identity opening repeatedly,
+`IDENTITY_REPEAT_OPENINGS`; one device or phone behind several identities; devices or phones other banks
+reported). Identity numbers and phones are kept only as keyed hashes, phones in E.164 form. Pass
+`account_id` once the account exists: a risky opening that starts receiving money from strangers raises
+`RISKY_OPENING_RECEIVING`, and with the rule `inbound_restrict_enabled` the account is restricted (a debit
+restriction: Post-No-Debit in Nigeria) so the money stays recoverable.
 
 ---
 
@@ -681,12 +697,16 @@ GET  /v1/admin/warnings/templates?language=yo     warnings with their SMS and US
 POST /v1/admin/warnings/experiments               {"name", "warning_code", "variants": [{"name": "control"}, {...}]}
 GET  /v1/admin/warnings/experiments/{id}/results  cancel rate per wording, fraud after proceeding, p-value
 POST /v1/admin/warnings/experiments/{id}/stop
-POST /v1/admin/scam-intel/reports                 {"reports": ["what the victim said", ...]}
-GET  /v1/admin/scam-intel/emerging?days=30        candidate scam phrases for an analyst
+POST /v1/admin/scam-intel/reports                 {"reports": ["what the victim said", ...], "language": "fr"}
+GET  /v1/admin/scam-intel/emerging?days=30&language=fr   candidate scam phrases for an analyst
 POST /v1/admin/scam-intel/phrases                 {"phrase", "family", "language"}: joins the narrative lexicon
 ```
-`customer_warning` in the score response now carries `sms` and `ussd` texts and, during an experiment,
-`variant`. Languages: en, pcm, yo, ha, ig (the last four are drafts until a native speaker marks them reviewed).
+`customer_warning` in the score response carries `sms` and `ussd` texts, `sms_encoding` (GSM-7: 160
+characters per SMS, 182 per USSD screen; UCS-2: 70 and 80), `direction` (`rtl` for Arabic) and, during an
+experiment, `variant`. Languages: en, pcm, yo, ha, ig, fr, pt, es, sw, ar, hi; all but English are drafts
+until a native speaker marks them reviewed. French, Portuguese and Spanish SMS drop the accents GSM-7 lacks
+(ç, ã, ê...) so they stay one SMS. Reports are mined in their own language: its stop words, and character
+n-grams for scripts written without spaces (Thai, Chinese, Japanese, Khmer, Lao, Myanmar).
 
 ---
 
@@ -711,7 +731,8 @@ the label debt (alerts nobody has concluded on).
 
 ```http
 GET  /v1/admin/pilot/readiness                     settings that would reach customers during a shadow pilot
-POST /v1/admin/pilot/history                       CSV of past payments (stored, never scored)
+POST /v1/admin/pilot/history                       CSV of past payments (stored, never scored); currency per row
+                                                   or default_currency, converted to the reporting currency
 POST /v1/admin/pilot/incumbent                     CSV of the current system's decisions
 POST /v1/admin/pilot/outcomes                      CSV of confirmed outcomes
 GET  /v1/admin/pilot/comparison?days=90&format=json|md   both systems at the same alert volume

@@ -554,7 +554,7 @@ def _set_account_status(session: Session, account_id: str, status: AccountStatus
 
 
 async def _core_restriction(account_id: str, reason: str, lift: bool) -> Dict[str, Any]:
-    """Mirror a freeze in core banking (Post-No-Debit). A core outage never blocks the SentinelNG freeze."""
+    """Mirror a freeze in core banking (a debit restriction, Post-No-Debit in Nigeria). A core outage never blocks the SentinelNG freeze."""
     from .integrations import CircuitOpenError, ProviderError, core_banking
 
     try:
@@ -1019,23 +1019,34 @@ async def authorize_user(user_id: str):
 @app.post("/v1/identity/onboard", response_model=OnboardingResponse, dependencies=[Depends(get_api_key)],
           tags=["Identity"])
 async def onboard_identity(reg: RegistrationRequest, session: Session = Depends(get_session)):
-    """Score a new registration: synthetic identity (BVN, e-mail, IP) and mule-farm patterns (the same BVN,
+    """Score a new registration: synthetic identity (national ID, e-mail, IP) and mule-farm patterns (the same ID,
     device or phone behind several openings; devices and phones other banks reported). Pass account_id once
     the account exists, so its opening risk counts when money starts arriving."""
-    from . import onboarding_intel
+    from . import national_ids, onboarding_intel
 
-    score, flags, bvn_verified = await identity_scorer.score_onboarding(
-        bvn=reg.bvn,
+    id_type = (reg.id_type or ("NG_BVN" if reg.bvn else "")).upper()
+    id_number = reg.id_number or reg.bvn or ""
+    if not id_type or not id_number:
+        raise HTTPException(422, "Send id_type and id_number (or bvn for a Nigerian BVN)")
+    try:
+        _, id_number, id_country = national_ids.validate(id_type, id_number, reg.id_country)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+    score, flags, verified = await identity_scorer.score_onboarding(
+        bvn=id_number,
         email=reg.email,
         phone=reg.phone,
         device_id=reg.device_id,
         ip_address=reg.ip_address,
+        id_type=id_type,
+        id_country=id_country,
     )
 
     def reuse():
-        points, reuse_flags = onboarding_intel.assess(session, reg.bvn, reg.phone, reg.device_id)
+        points, reuse_flags = onboarding_intel.assess(session, id_type, id_number, reg.phone, reg.device_id)
         total = min(100.0, score + points)
-        onboarding_intel.record(session, reg.bvn, reg.phone, reg.device_id, reg.ip_address, total,
+        onboarding_intel.record(session, id_type, id_number, reg.phone, reg.device_id, reg.ip_address, total,
                                 flags + reuse_flags, reg.account_id)
         return total, flags + reuse_flags
 
@@ -1044,8 +1055,19 @@ async def onboard_identity(reg: RegistrationRequest, session: Session = Depends(
         score=score,
         flags=flags,
         recommendation=identity_scorer.get_recommendation(score),
-        bvn_verified=bvn_verified,
+        bvn_verified=verified,
+        identity_verified=verified,
+        id_type=id_type,
     )
+
+
+@app.get("/v1/identity/id-types", dependencies=[Depends(get_api_key)], tags=["Identity"])
+async def identity_id_types():
+    """The identity numbers onboarding accepts, by country, and what is checked for each (format, check
+    digits, embedded birth date). Passing these checks means well formed; the registry check is separate."""
+    from . import national_ids
+
+    return {"id_types": national_ids.catalogue()}
 
 
 @app.post("/v1/identity/liveness/challenge", response_model=LivenessChallenge, dependencies=[Depends(get_api_key)],

@@ -11,6 +11,7 @@ pydantic==2.12.5
 pydantic_core==2.41.5
 boto3==1.44.9               # AWS: Rekognition Face Liveness, S3 backups
 pycountry==26.2.16          # ISO 4217 / 3166 numeric codes (EMV 3-D Secure)
+phonenumbers==9.0.44
 requests==2.33.0
 httpx==0.28.1
 rapidfuzz==3.14.6

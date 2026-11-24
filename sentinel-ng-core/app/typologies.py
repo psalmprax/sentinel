@@ -405,10 +405,34 @@ NARRATIVE_POINTS = {"SAFE_ACCOUNT": 30, "AUTHORITY": 25, "INVESTMENT": 20, "ROMA
                     "BANK_DETAILS_CHANGE": 25, "CONFIDENTIAL_URGENT": 15, "RECOVERY": 25, "CHARITY": 5, "LOAN": 20}
 
 
+UNSEGMENTED_RANGES = ((0x0E00, 0x0EFF), (0x1000, 0x109F), (0x1780, 0x17FF), (0x3040, 0x30FF), (0x3400, 0x4DBF),
+                      (0x4E00, 0x9FFF), (0xAC00, 0xD7AF))   # Thai, Lao, Myanmar, Khmer, kana, CJK, Hangul syllables
+
+
+def unsegmented(text: str) -> bool:
+    """True when the text is mostly in a script written without spaces between words (Thai, Chinese...),
+    so word boundaries cannot be used to find a phrase in it."""
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return False
+    hits = sum(1 for ch in letters if any(lo <= ord(ch) <= hi for lo, hi in UNSEGMENTED_RANGES))
+    return hits * 2 >= len(letters)
+
+
 def _fold(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text.casefold())
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    return re.sub(r"[^\w]+", " ", text).strip()
+    """Lower case; accents dropped from Latin letters ("déblocage" = "deblocage"); everything that is not
+    a letter, digit or mark becomes a space. Marks on other scripts are part of the word (Devanagari and
+    Thai vowel signs, Arabic hamza) and are kept."""
+    out, latin = [], False
+    for ch in unicodedata.normalize("NFKD", text.casefold()):
+        cat = unicodedata.category(ch)
+        if cat.startswith("M"):
+            if not latin:
+                out.append(ch)
+            continue
+        latin = ord(ch) < 0x250
+        out.append(ch if cat[0] in "LN" or ch == "_" else " ")
+    return " ".join(unicodedata.normalize("NFC", "".join(out)).split())
 
 
 @lru_cache(maxsize=1)
@@ -431,7 +455,10 @@ def _compiled() -> Dict[str, re.Pattern]:
     out = {}
     for family, langs in lexicon.items():
         terms = sorted({_fold(w) for words in langs.values() for w in words if _fold(w)}, key=len, reverse=True)
-        out[family] = re.compile(r"(?<!\w)(" + "|".join(re.escape(t) for t in terms) + r")(?!\w)")
+        spaced = [re.escape(t) for t in terms if not unsegmented(t)]
+        unspaced = [re.escape(t) for t in terms if unsegmented(t)]        # matched anywhere: no word breaks
+        parts = ([r"(?<!\w)(?:" + "|".join(spaced) + r")(?!\w)"] if spaced else []) + unspaced
+        out[family] = re.compile("(" + "|".join(parts or [r"(?!)"]) + ")")
     return out
 
 

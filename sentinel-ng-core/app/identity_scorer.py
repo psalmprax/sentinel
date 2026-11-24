@@ -37,33 +37,48 @@ class IdentityScorer:
         email: str, 
         phone: str, 
         device_id: str, 
-        ip_address: str
+        ip_address: str,
+        id_type: str = "NG_BVN",
+        id_country: str = "NG",
     ) -> Tuple[float, List[str], bool]:
         """
-        Evaluate the risk of a new registration/onboarding attempt.
+        Evaluate the risk of a new registration/onboarding attempt. ``bvn`` is the identity number (already
+        normalised); for any id_type other than NG_BVN the active jurisdiction pack's identity provider checks
+        it, when the ID is from one of the pack's countries.
         """
         score = 0.0
         flags = []
 
-        # 1. NIBSS BVN Watchlist Check
-        bvn_res = await self.bvn_verifier.verify(bvn, phone=phone)
-        if not getattr(bvn_res, "available", True):
-            # NIBSS could not answer: say so, and hold the onboarding for review rather than
-            # calling the customer's BVN "failed" (or waving it through as clean).
-            score += 20
-            flags.append(f"BVN_VERIFICATION_UNAVAILABLE:{bvn_res.error or 'UNKNOWN'}")
-        elif bvn_res.is_verified:
-            details = bvn_res.bvn_details
-            if details and details.watch_listed:
-                score += 80
-                flags.append("NIBSS_WATCHLIST_HIT")
-            if details and details.risk_score > 50:
-                score += 30
-                flags.append("NIBSS_HIGH_RISK_BVN")
+        if id_type != "NG_BVN":
+            verified, id_score, id_flags = await self._verify_other_identity(bvn, id_type, id_country)
+            score += id_score
+            flags += id_flags
+            bvn_res = None
         else:
-            score += 20
-            flags.append("BVN_VERIFICATION_FAILED")
+            bvn_res = await self.bvn_verifier.verify(bvn, phone=phone)
+        score = await self._score_common(score, flags, email, ip_address)
+        if bvn_res is None:
+            return min(score, 100), flags, verified
+        return await self._score_bvn(bvn_res, score, flags)
 
+    async def _verify_other_identity(self, id_number: str, id_type: str, id_country: str):
+        """(verified, points, flags) from the jurisdiction pack's identity provider."""
+        from .jurisdictions import get_jurisdiction
+
+        pack = get_jurisdiction()
+        provider = getattr(pack, "identity", None)
+        if id_country not in (pack.countries or ()) or not hasattr(provider, "verify_identity"):
+            # A foreign passport, say: nothing here can check it. Recorded, not scored.
+            return False, 0.0, [f"IDENTITY_NOT_VERIFIABLE_HERE:{id_type}"]
+        res = await provider.verify_identity(id_number)
+        if not getattr(res, "available", True):
+            return False, 20.0, [f"IDENTITY_VERIFICATION_UNAVAILABLE:{res.error or 'UNKNOWN'}"]
+        if not res.is_verified:
+            return False, 20.0, ["IDENTITY_VERIFICATION_FAILED"]
+        return True, 0.0, []
+
+    async def _score_common(self, score: float, flags: List[str], email: str, ip_address: str) -> float:
+        """E-mail, IP and burst heuristics (any country); appends to flags, returns the new score."""
         # 2. Synthetic Identity Heuristics
         # Throwaway email domains (operator-extendable list)
         throwaway_domains = [
@@ -90,6 +105,27 @@ class IdentityScorer:
             score += 30
             flags.append("ONBOARDING_VELOCITY_BURST")
 
+        return score
+
+    async def _score_bvn(self, bvn_res, score: float, flags: List[str]):
+        """NIBSS watch-list, verification and BVN age."""
+        if not getattr(bvn_res, "available", True):
+            # NIBSS could not answer: say so, and hold the onboarding for review rather than
+            # calling the customer's BVN "failed" (or waving it through as clean).
+            score += 20
+            flags.append(f"BVN_VERIFICATION_UNAVAILABLE:{bvn_res.error or 'UNKNOWN'}")
+        elif bvn_res.is_verified:
+            details = bvn_res.bvn_details
+            if details and details.watch_listed:
+                score += 80
+                flags.append("NIBSS_WATCHLIST_HIT")
+            if details and details.risk_score > 50:
+                score += 30
+                flags.append("NIBSS_HIGH_RISK_BVN")
+        else:
+            score += 20
+            flags.append("BVN_VERIFICATION_FAILED")
+
         # 4. Age Heuristics (BVN Registration Date)
         if bvn_res.is_verified and bvn_res.bvn_details:
             reg_date_str = bvn_res.bvn_details.registration_date
@@ -102,9 +138,7 @@ class IdentityScorer:
             except (TypeError, ValueError):
                 flags.append("BVN_REGISTRATION_DATE_UNREADABLE")
 
-        # Cap score at 100
-        score = min(score, 100)
-        return score, flags, bvn_res.is_verified
+        return min(score, 100), flags, bvn_res.is_verified
 
     async def _check_ip_intel(self, ip_address: str) -> dict:
         """

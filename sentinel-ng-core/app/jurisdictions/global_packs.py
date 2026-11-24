@@ -138,3 +138,60 @@ def build_ke() -> JurisdictionPack:
         regulator="Central Bank of Kenya; Financial Reporting Centre (goAML)",
         notes="Send the customer's MSISDN as sender_phone for the operator SIM-swap check. The large-transaction "
               "threshold is about USD 10,000: confirm with compliance.")
+
+
+def build_gh() -> JurisdictionPack:
+    from ..reporting_formats import GoAMLReporter
+
+    return JurisdictionPack(
+        code="gh", name="Ghana", default_currency="GHS",
+        identity=HTTPIdentity("GH_ID", "NIA (Ghana Card)"), name_inquiry=HTTPNameCheck("GH_NAME_CHECK", "NAME_CHECK"),
+        regulatory=GoAMLReporter(),
+        rule_defaults=_defaults(100_000, 30_000, 500, 5_000),
+        sanctions_lists=("UN", "CUSTOM"), large_transaction_threshold=50_000, data_region="GH", countries=("GH",),
+        payment_schemes=("GhIPSS Instant Pay (GIP)", "Mobile Money Interoperability", "GhIPSS ACH", "RTGS"),
+        timezone="Africa/Accra",
+        regulator="Bank of Ghana; Financial Intelligence Centre (STRs within 24 hours and CTRs via goAML)",
+        notes="CTR threshold for banks is GH¢50,000 (Act 1044; FIC sets it by sector). Identity is the Ghana Card "
+              "(id_type GH_GHANA_CARD). Send the GIP or mobile-money transaction reference as session_id for "
+              "recalls. Rule thresholds are starting values: confirm with compliance.")
+
+
+def build_za() -> JurisdictionPack:
+    from ..reporting_formats import GoAMLReporter
+
+    return JurisdictionPack(
+        code="za", name="South Africa", default_currency="ZAR",
+        identity=HTTPIdentity("ZA_ID", "DHA identity (via a verification bureau)"),
+        name_inquiry=HTTPNameCheck("ZA_NAME_CHECK", "AVS (account verification)"),
+        regulatory=GoAMLReporter(),
+        rule_defaults=_defaults(150_000, 50_000, 1_000, 10_000),
+        sanctions_lists=("UN", "CUSTOM"), large_transaction_threshold=49_999.99, data_region="ZA", countries=("ZA",),
+        payment_schemes=("PayShap", "RTC", "EFT", "SAMOS"), timezone="Africa/Johannesburg",
+        regulator="SARB Prudential Authority; Financial Intelligence Centre (STRs, CTRs, TPRs, IFTRs via goAML)",
+        notes="Cash threshold reports are for cash above R49,999.99 (FICA s28); international funds transfer "
+              "reports apply from R20,000 per transfer. Identity is the 13-digit SA ID (id_type ZA_ID, Luhn-checked). "
+              "Targeted financial sanctions follow the UNSC lists the FIC publishes. Send the PayShap/RTC end-to-end "
+              "reference as session_id for recalls. Rule thresholds are starting values: confirm with compliance.")
+
+
+def build_uemoa() -> JurisdictionPack:
+    from ..reporting_formats import STRWorksheetReporter
+
+    return JurisdictionPack(
+        code="uemoa", name="UEMOA (Francophone West Africa)", default_currency="XOF",
+        identity=HTTPIdentity("UEMOA_ID", "National ID / KYC provider"),
+        name_inquiry=HTTPNameCheck("UEMOA_NAME_CHECK", "NAME_CHECK"),
+        regulatory=STRWorksheetReporter("CENTIF (national FIU)"),
+        rule_defaults=_defaults(5_000_000, 1_500_000, 25_000, 250_000),
+        sanctions_lists=("UN", "CUSTOM"), large_transaction_threshold=15_000_000, data_region="UEMOA",
+        countries=("SN", "CI", "BJ", "BF", "ML", "NE", "TG", "GW"),
+        payment_schemes=("PI-SPI", "STAR-UEMOA", "SICA-UEMOA", "mobile money"), timezone="Africa/Abidjan",
+        regulator="BCEAO and Commission Bancaire de l'UMOA; the CENTIF of each member state",
+        notes="One pack for the eight UMOA states (one currency, one central bank, one uniform AML law). Set "
+              "BANK_COUNTRY to the bank's own state so local phone numbers parse correctly. Cash transaction "
+              "declarations to the CENTIF are from 15 million FCFA (BCEAO instruction 010-09-2017): confirm the "
+              "current figure with compliance, since the 2024 law brought new instructions. Benin and Niger are on "
+              "UTC+1; the timezone here is the other six states' UTC. National ID cards differ by state: use "
+              "NATIONAL_ID_OTHER with id_country. Send the PI-SPI transaction reference as session_id for recalls. "
+              "Warnings in French are drafts until reviewed.")
