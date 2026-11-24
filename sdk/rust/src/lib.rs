@@ -152,6 +152,8 @@ impl SentinelClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             http_client: HttpClient::builder()
                 .default_headers(headers)
+                // A whole-request limit, like the other SDKs: a payment flow must not hang on us.
+                .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .unwrap(),
         }
