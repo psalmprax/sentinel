@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/ansrivas/fiberprometheus/v2 v2.18.0
-	github.com/gofiber/fiber/v2 v2.52.14
+	github.com/gofiber/fiber/v2 v2.52.16
 	github.com/joho/godotenv v1.5.1
 	github.com/nats-io/nats.go v1.56.0
 	github.com/redis/go-redis/v9 v9.23.0
