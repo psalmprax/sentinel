@@ -55,6 +55,7 @@ REASON_TEXT = {
     "SIM_SWAP_DETECTED": "SIM swap detected during the USSD session",
     "SANCTIONED_WALLET_MATCH": "Destination wallet linked to a sanctioned entity",
     "CONSORTIUM_REPORTED": "Party was reported for fraud by other banks in the consortium",
+    "RISKY_OPENING_RECEIVING": "Money is arriving at a new account whose opening showed mule-farm signs",
     "RAPID_PASS_THROUGH": "Money just received from others is being sent straight on (mule layering)",
     "CREDIT_TO_FROZEN_ACCOUNT": "Money is arriving at an account that is frozen",
     "INFLOW_SPIKE_VS_PROFILE": "Incoming amount is far above what this account normally receives",
@@ -747,8 +748,15 @@ def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, A
         .where(Transaction.receiver_id == account, Transaction.scored_at < day,
                Transaction.sender_id.in_(list(distinct))).distinct()).all())
     new_payers = distinct - known
+    from .onboarding_intel import RISKY_OPENING_SCORE, opening_risk
+
     pref = session.get(PaymentPreference, account)
     young = bool(pref and pref.opened_at and pref.opened_at >= _cutoff(90 * 24))
+    opening = opening_risk(session, account) if young else None
+    if opening and opening["score"] >= RISKY_OPENING_SCORE:
+        out.append(_reason("RISKY_OPENING_RECEIVING", 20, detail=(
+            f"Money is arriving at an account opened {opening['opened_at'][:10]} whose opening was flagged "
+            f"({', '.join(opening['flags'][:3]) or 'high risk'})")))
     received = sum(a for _, a in payers) + txn.amount
     if young and len(new_payers) >= 3 and received >= float(rules.get("pass_through_min_amount", 0) or 0):
         out.append(_reason("NEW_ACCOUNT_COLLECTING", 25, detail=f"An account opened in the last 90 days has received "
@@ -860,10 +868,15 @@ class DecisionEngine:
                 if hit["role"] == "receiver" and receiver_allowed:
                     continue
                 n_banks = len(hit["reporters"])
+                # Network score 0-100 (confidence, category, age, reporter track record) -> up to 40 points
+                points = round(40 * hit["score"] / 100)
+                if points < 5:
+                    continue                                   # old or discredited reports alone add nothing
                 reasons.append(_reason(
-                    "CONSORTIUM_REPORTED", min(40, 20 + 10 * (n_banks - 1)),
+                    "CONSORTIUM_REPORTED", points,
                     detail=f"{hit['role'].capitalize()} reported as {' / '.join(c.replace('_', ' ') for c in hit['categories'])} "
-                           f"by {n_banks} other bank{'s' if n_banks != 1 else ''} (latest {hit['latest'][:10]})"))
+                           f"by {n_banks} other bank{'s' if n_banks != 1 else ''} (latest {hit['latest'][:10]}; "
+                           f"network score {hit['score']}/100)"))
 
         # 6c. Scam typology signals (each needs data the bank may or may not send; skipped when absent)
         if rules.get("scam_signals_enabled", True):
@@ -927,7 +940,10 @@ class DecisionEngine:
 
             pref = session.get(PaymentPreference, txn.sender_id)
             language = (pref.language if pref and pref.language else None) or (signals or {}).get("language")
-            decision.customer_warning = customer_warning(decision.reasons, decision.action.value, language)
+            from .warning_lab import assign
+
+            decision.customer_warning = assign(customer_warning(decision.reasons, decision.action.value, language),
+                                               txn.sender_id)
 
         # 8b. Shadow: thresholds-only candidates are replayed; anything touching signal logic is re-run in full.
         if shadow_rules and needs_full_rerun(rules, shadow_rules):

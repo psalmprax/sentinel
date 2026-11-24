@@ -154,7 +154,8 @@ class TestConsortium:
 
         r = score(receiver_id="mule_77")
         hit = next(rc for rc in r["reason_codes"] if rc["code"] == "CONSORTIUM_REPORTED")
-        assert hit["points"] == 20 and "1 other bank" in hit["description"]
+        # one confident, recent mule report: network score ~85-90 -> ~35 of the 40 points (decays with age)
+        assert 25 <= hit["points"] <= 40 and "1 other bank" in hit["description"] and "network score" in hit["description"]
         assert r["customer_warning"]["code"] == "REPORTED_RECEIVER"
 
         status = client.get("/v1/admin/consortium", headers=MASTER).json()

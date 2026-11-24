@@ -64,11 +64,16 @@ def _strict_models():
     from .models import VoiceEnrollment
     from .payment_hold import PaymentHold
     from .shadow_replay import ShadowReplayRun
+    from .onboarding_intel import OnboardingRecord
+    from .recall import RecallRequest
+    from .warning_lab import ScamReport
+    from .pilot import IncumbentDecision, PilotOutcome
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
             DeviceBinding, PaymentPreference, SessionSignal,
             PaymentHold, EntityLink, BehaviorProfile, GraphEdge, BulkJob, VoiceEnrollment,
-            GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun]
+            GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun, OnboardingRecord, RecallRequest, ScamReport,
+            IncumbentDecision, PilotOutcome]
 
 
 def _shared_models():

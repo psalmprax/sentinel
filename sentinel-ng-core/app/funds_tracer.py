@@ -213,14 +213,33 @@ class FundsTracer:
             "traced_at": datetime.now(timezone.utc).isoformat(),
         }
 
+    def external_accounts(self, trace_result: Dict) -> Set[str]:
+        """Accounts the traced money reached at another bank (receiver_bank_code is not this bank's
+        BANK_CODE / CONSORTIUM_MEMBER_ID). They cannot be held here: recall them instead (recall.py)."""
+        from .models import Transaction
+
+        own = os.getenv("BANK_CODE") or os.getenv("CONSORTIUM_MEMBER_ID") or ""
+        if not own:
+            return set()
+        external: Set[str] = set()
+        with Session(self.engine) as session:
+            for path in trace_result.get("layering_paths", []):
+                if not path.get("txn_ids"):
+                    continue
+                txn = session.get(Transaction, path["txn_ids"][-1])
+                if txn and txn.receiver_bank_code and txn.receiver_bank_code.strip() != own:
+                    external.add(path["path"][-1])
+        return external
+
     def hold_traced_amounts(self, trace_result: Dict, case_reference: str = "", actor: Optional[str] = None,
                             days: Optional[float] = None, exclude: Set[str] = frozenset()) -> List[Dict]:
         """Block the traced money still in each account, for ``days`` (RECOVERY_HOLD_DAYS, default
         11, the MED 2.0 limit). Safer than freezing: a merchant or bystander paid with traced money
-        keeps using the rest of their account."""
+        keeps using the rest of their account. Accounts at other banks are skipped."""
         days = float(days if days is not None else os.getenv("RECOVERY_HOLD_DAYS", "11"))
         expires = (datetime.now(timezone.utc) + timedelta(days=max(days, 0.01))).isoformat()
         placed: List[Dict] = []
+        exclude = set(exclude) | self.external_accounts(trace_result)
         with Session(self.engine) as session:
             for entry in trace_result.get("still_held", [])[:50]:
                 if entry["account"] in exclude or entry["retained"] <= 0:

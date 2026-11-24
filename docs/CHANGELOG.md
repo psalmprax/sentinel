@@ -4,6 +4,73 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.7.3] - 2026-11-24
+
+The strategy for competing where global vendors are thin: an African fraud network, the receiving side of
+scams, getting money back, warnings people understand, and a way to prove it on a bank's own traffic.
+
+### Consortium network
+- **Graded network score (0–100).** Each report is weighted by confidence, category, age (half-life 90 days)
+  and the reporter's track record. One stale or discredited report alone no longer adds points.
+  `POST /v1/consortium/network-score` exposes the score to the bank's own systems.
+- **Retraction.** Members now pull a full feed daily, which replaces everything that member reported, and
+  incremental feeds list withdrawn reports. Before this, a wrongly reported account stayed flagged at every
+  bank for up to 180 days.
+- **Disputes.** A bank can dispute reports about its own customer. They stop counting there at once, and the
+  reporter sees which of its accounts the dispute concerns, then upholds or retracts it. Reporters whose
+  reports are shown wrong count for less.
+
+### Mule defences
+- **Account opening:** detects the same BVN opening repeatedly, one device or phone behind several
+  identities, bursts of openings from one device, and devices or phones reported by other banks. BVNs and
+  phone numbers are stored only as keyed hashes.
+- **Incoming money:** a risky opening that starts receiving money raises `RISKY_OPENING_RECEIVING`. With the
+  optional rule `inbound_restrict_enabled`, an account receiving money like a mule is restricted
+  (Post-No-Debit), so the money stays recoverable.
+
+### Recovery
+- **Inter-bank recall.**
+  - A confirmed scam payment, or every transfer a trace found going to another member bank, becomes a signed
+    recall to that bank.
+  - The receiving bank matches the payment (NIP session ID first), holds what is still there (never more
+    than asked), forwards the recall if the money moved on, and reports back: held, gone, returned.
+- **Recovery metrics:** confirmed losses against money returned, locally and by recall, per bank.
+- **Funds tracer fix:** it no longer places holds on accounts at other banks, which it cannot hold.
+
+### Warnings
+- **New languages:** Nigerian Pidgin, Yoruba, Hausa and Igbo, for all 11 warnings. They ship as drafts, and
+  production uses a language only once a native speaker marks it reviewed.
+- **SMS and USSD forms** for every warning, within one GSM-7 SMS and the 182-character USSD screen.
+- **Wording experiments:** stable per customer, measured by cancel rate and by fraud among customers who went
+  ahead, with a significance test.
+- **Scam intelligence:** recurring phrases in victims' reports that are rare in ordinary payment references
+  are suggested to analysts. Approved phrases join the narrative lexicon within a minute.
+
+### Labels and integration
+- **Case outcomes:** a case cannot be resolved or closed without an outcome (fraud confirmed, legitimate or
+  inconclusive). The outcome becomes the payment's label for training, the consortium feed and recovery
+  metrics. The console asks for it.
+- **New label source:** recalls of payments into this bank, the best evidence for mule detection.
+- **Label coverage:** `GET /v1/admin/models/labels` reports labels by source and how many alerts are still
+  waiting for a conclusion.
+- **Core-banking mapping:** each operation maps onto the bank's own API or middleware through a JSON file,
+  with a validator and a read-only live test. The template is annotated and uses placeholder field names, not
+  any vendor's API.
+
+### Pilot kit
+- **History import:** 90 days of payments, so profiles work from day one.
+- **Incumbent comparison:** imports the current system's decisions and the bank's outcomes, then compares
+  both systems at the same alert volume: fraud and value caught, precision, false alerts per fraud,
+  catches unique to each, McNemar test, and latency. Each decision's latency is now recorded.
+- **Readiness check** for a silent shadow pilot.
+- **Documents:** a runbook and a one-page pitch (`docs/pilot/`).
+
+### Verification
+- 657 tests on SQLite and 659 on PostgreSQL. API fuzzing passes on all 216 operations on both databases.
+- Route-wide security and tenancy tests cover the new endpoints. Bandit is clean at medium severity.
+
+---
+
 ## [2.7.2] - 2026-11-23
 
 Making the 2.7.1 review's "not real yet" items real: live provider integrations instead of simulations, complete regulatory filings, bank-to-bank federation, model deployment, and testing across every route.

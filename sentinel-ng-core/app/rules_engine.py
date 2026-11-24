@@ -71,6 +71,12 @@ RULE_SPECS: Dict[str, RuleSpec] = {
         RuleSpec("auto_freeze_enabled", False, bool,
                  "Automatically freeze the sender profile when a transaction reaches the freeze threshold",
                  "scoring"),
+        RuleSpec("inbound_restrict_enabled", False, bool,
+                 "Restrict debits (Post-No-Debit) on an account receiving money like a mule, so the funds stay "
+                 "recoverable while it is investigated", "scoring"),
+        RuleSpec("inbound_restrict_score", 60, float,
+                 "Score of an incoming payment, with mule signals, at or above which its receiver is restricted",
+                 "scoring", 0, 100, "pts"),
         RuleSpec("alert_publish_score", 20, float,
                  "Score above which a risk event is published to the streaming bus", "scoring", 0, 100, "pts"),
         RuleSpec("velocity_window_hours", 24, int,

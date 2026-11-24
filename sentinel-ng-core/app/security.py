@@ -312,7 +312,7 @@ def authenticate(api_key: Optional[str] = None, bearer: Optional[str] = None) ->
 SCORE_PREFIXES = (
     "/v1/score", "/v1/3ds/", "/v1/ussd/", "/v1/voice/", "/v1/cross-border/", "/v1/crypto/",
     "/v1/auth/session-check", "/v1/identity/", "/v1/authorize/", "/v1/session/", "/v1/channel/",
-    "/v1/sanctions/screen",
+    "/v1/sanctions/screen", "/v1/consortium/network-score",
 )
 ADMIN_PREFIXES = (
     "/v1/admin/api-keys", "/v1/admin/rules/reset", "/v1/admin/rules/shadow/promote", "/v1/admin/chaos",

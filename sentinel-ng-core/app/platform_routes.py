@@ -200,6 +200,7 @@ async def trace_funds(
     hold_amounts: bool = False,
     hold_days: Optional[float] = Query(None, gt=0, le=365),
     min_share: float = Query(0.1, gt=0, le=1),
+    recall_other_banks: bool = False,
 ):
     """
     Trace the money outward from a confirmed-fraud transaction (time-ordered, splits followed,
@@ -230,6 +231,20 @@ async def trace_funds(
                              resource_id=str(hold["id"]), details={**hold, "origin": transaction_id,
                                                                    "case_reference": case_reference})
         response["recovery_holds"] = holds
+    if recall_other_banks and trace_result.get("status") == "TRACED":
+        # Money that reached other consortium members: ask each to hold it (recall.py)
+        from sqlmodel import Session as _Session
+
+        from .database import engine as _engine
+        from .recall import deliver, recalls_for_trace
+
+        with _Session(_engine) as session:
+            recalls = recalls_for_trace(session, trace_result, f"Funds traced from {transaction_id}",
+                                        case_reference or None)
+            for r in recalls:
+                await deliver(r)
+            response["recalls"] = [{"message_id": r.message_id, "member": r.counterpart, "account": r.account_id,
+                                    "amount": r.amount} for r in recalls]
     if auto_freeze and trace_result.get("status") == "TRACED":
         # Same semantics as POST /v1/account/{id}/freeze: Post-No-Debit in the core, audited
         # against the operator, so every freeze from a trace can be accounted for and lifted.
@@ -574,4 +589,9 @@ async def close_recovery_hold(hold_id: int, request: Request, outcome: str, note
     audit_logger.log(AuditAction.HOLD_DECIDED, actor_id=actor, resource_type="recovery_hold",
                      resource_id=str(hold_id), details={"outcome": outcome, "amount": hold.amount,
                                                         "account_id": hold.account_id})
+    from .recall import hold_closed, report_status
+
+    recall = hold_closed(session, hold)
+    if recall is not None:                     # the hold answered another bank's recall: tell it
+        await report_status(recall)
     return hold.model_dump()

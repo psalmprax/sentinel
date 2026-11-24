@@ -634,6 +634,92 @@ countries). Countries are stored as ISO-2 codes so they can be compared with the
 
 ---
 
+### Consortium network
+
+```http
+POST /v1/consortium/network-score              {"entity_type": "account", "value": "..."} -> {score 0-100, reporters}
+POST /v1/admin/consortium/disputes             dispute other banks' reports about your own customer
+GET  /v1/admin/consortium/disputes?direction=incoming|outgoing&status=
+POST /v1/admin/consortium/disputes/{id}/resolve   {"action": "uphold" | "retract"}
+POST /v1/consortium/disputes                   peer-to-peer, signed (X-Consortium-Signature)
+```
+Reports are weighted by confidence, category, age (half-life 90 days) and the reporter's track record. A
+disputed report stops counting at the disputing bank at once; a retracted one leaves every member's data at
+their next sync.
+
+---
+
+### Inter-bank recall and recovery
+
+```http
+POST /v1/admin/recalls                {"transaction_id", "reason", "follow_trace": false}
+GET  /v1/admin/recalls?direction=&status=
+GET  /v1/admin/recovery/metrics?days=90   confirmed losses, returned (locally and by recall), recovery rate
+POST /v1/admin/trace-funds?...&recall_other_banks=true
+POST /v1/consortium/recalls           peer-to-peer, signed: hold what is left of a payment that arrived here
+POST /v1/consortium/recalls/{message_id}/status   peer-to-peer, signed: what happened to our recall
+```
+Recall statuses: SENT, DELIVERY_FAILED, RECEIVED, HELD, PARTIALLY_HELD, FUNDS_GONE, NOT_FOUND, RETURNED,
+RELEASED. The receiving bank matches the payment by `session_id` (NIP session ID), otherwise by account,
+amount and time; holds never exceed the amount asked for.
+
+---
+
+### Account opening
+
+`POST /v1/identity/onboard` also checks for mule-farm patterns (the same BVN opening repeatedly; one device or
+phone behind several identities; devices or phones other banks reported). Pass `account_id` once the account
+exists: a risky opening that starts receiving money from strangers raises `RISKY_OPENING_RECEIVING`, and with
+the rule `inbound_restrict_enabled` the account is restricted (Post-No-Debit) so the money stays recoverable.
+
+---
+
+### Warnings and scam intelligence
+
+```http
+GET  /v1/admin/warnings/templates?language=yo     warnings with their SMS and USSD forms
+POST /v1/admin/warnings/experiments               {"name", "warning_code", "variants": [{"name": "control"}, {...}]}
+GET  /v1/admin/warnings/experiments/{id}/results  cancel rate per wording, fraud after proceeding, p-value
+POST /v1/admin/warnings/experiments/{id}/stop
+POST /v1/admin/scam-intel/reports                 {"reports": ["what the victim said", ...]}
+GET  /v1/admin/scam-intel/emerging?days=30        candidate scam phrases for an analyst
+POST /v1/admin/scam-intel/phrases                 {"phrase", "family", "language"}: joins the narrative lexicon
+```
+`customer_warning` in the score response now carries `sms` and `ussd` texts and, during an experiment,
+`variant`. Languages: en, pcm, yo, ha, ig (the last four are drafts until a native speaker marks them reviewed).
+
+---
+
+### Core banking mapping
+
+```http
+GET  /v1/admin/integrations/core-banking/mapping   operations covered and problems in CORE_BANKING_MAPPING
+POST /v1/admin/integrations/core-banking/test      {"operation": "profile" | "contact", "account_id"}
+```
+
+---
+
+### Case outcomes and labels
+
+`PATCH /v1/cases/{case_id}` needs `outcome` (`fraud_confirmed`, `legitimate`, `inconclusive`) to resolve or
+close a case; it becomes the linked payment's label. `GET /v1/admin/models/labels` shows labels by source and
+the label debt (alerts nobody has concluded on).
+
+---
+
+### Pilot
+
+```http
+GET  /v1/admin/pilot/readiness                     settings that would reach customers during a shadow pilot
+POST /v1/admin/pilot/history                       CSV of past payments (stored, never scored)
+POST /v1/admin/pilot/incumbent                     CSV of the current system's decisions
+POST /v1/admin/pilot/outcomes                      CSV of confirmed outcomes
+GET  /v1/admin/pilot/comparison?days=90&format=json|md   both systems at the same alert volume
+```
+See docs/pilot/RUNBOOK.md.
+
+---
+
 ## WebSocket
 
 ### Real-time Alerts

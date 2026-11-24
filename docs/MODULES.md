@@ -58,6 +58,10 @@
 | `webhooks.py` | Signed (`t=,v1=`) event deliveries to the bank's endpoints, retried with backoff; managed under `/v1/admin/webhooks` |
 | `threeds_rba.py` | Risk decision for an issuer ACS: AReq in, `transStatus` out (`POST /v1/3ds/authentication-risk`) |
 | `liveness_service.py`, `resemble_detect.py` | Face liveness (AWS Rekognition, `LIVENESS_PROVIDER`) and voice/video deepfake detection (Resemble Detect, `RESEMBLE_API_KEY`); fail closed to manual review |
+| `onboarding_intel.py` | Mule-farm signs at account opening; opening risk feeds inbound scoring |
+| `recall.py` | Inter-bank recall over the consortium: hold traced money at member banks, report recovery |
+| `warning_lab.py` | Warning wording experiments; scam phrases from victims' reports, approved into the lexicon |
+| `pilot.py` | Shadow-pilot kit: history import, incumbent comparison at equal alert volume |
 | `customer_profiles.py`, `fincen_preflight.py`, `goaml.py` | KYC details for filings, sealed with AES-256-GCM (`CUSTOMER_DATA_KEYS`); FinCEN business-rule checks; goAML reports with per-FIU lookups |
 | `cbn_reporter.py`, `sar_generator.py`, `regulatory_reporter.py` | Produce report files; filing is done by the bank |
 

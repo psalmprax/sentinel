@@ -56,6 +56,7 @@ from .crypto_monitor import crypto_scorer  # noqa: E402
 from .database import check_db, engine, get_session, init_db  # noqa: E402
 from .deepfake_video_detector import video_detector  # noqa: E402
 from .identity_scorer import identity_scorer  # noqa: E402
+from . import onboarding_intel  # noqa: E402,F401  (registers its table)
 from .investigator import SentinelFederation, SentinelInvestigator  # noqa: E402
 from .ip_allowlist import ip_allowlist_middleware  # noqa: E402
 from .liveness_service import LivenessChallenge, liveness_service  # noqa: E402
@@ -433,6 +434,16 @@ async def health_check():
 # ─────────────────────────────── Routers ───────────────────────────────
 
 # Insights first: its static paths (/rules/shadow, /rules/simulate) must win over /rules/{rule_key}.
+from .pilot import router as pilot_router  # noqa: E402
+
+app.include_router(pilot_router)
+from .warning_lab import router as warning_lab_router  # noqa: E402
+
+app.include_router(warning_lab_router)
+from .recall import admin_router as recall_admin_router, peer_router as recall_peer_router  # noqa: E402
+
+app.include_router(recall_peer_router)
+app.include_router(recall_admin_router)
 app.include_router(insights_router)
 from .threeds_rba import router as threeds_router  # noqa: E402
 app.include_router(threeds_router)
@@ -524,6 +535,11 @@ async def dashboard_socket(websocket: WebSocket, key: Optional[str] = None, toke
 
 
 # ─────────────────────────────── Accounts ───────────────────────────────
+
+# Inbound signals that make a receiving account look like a mule (inbound_restrict_enabled acts on these)
+MULE_SIGNALS = {"NEW_ACCOUNT_COLLECTING", "RISKY_OPENING_RECEIVING", "RAPID_PASS_THROUGH", "CONSORTIUM_REPORTED",
+                "INBOUND_FAN_IN"}
+
 
 def _set_account_status(session: Session, account_id: str, status: AccountStatus) -> AccountProfile:
     profile = session.get(AccountProfile, account_id)
@@ -719,6 +735,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     Retries are safe: the same transaction sent again (same ID, parties and amount) returns the
     original decision with ``Idempotent-Replayed: true``. Reusing an ID for a different payment is 409.
     """
+    started = time.perf_counter()
     txn = Transaction(**payload.model_dump())
     for field in ("sender_id", "receiver_id", "location", "description", "sender_name", "receiver_name"):
         setattr(txn, field, _sanitize(getattr(txn, field)))
@@ -760,6 +777,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
 
         txn.scored_at = now_iso()
         assessment = RiskAssessment(
+            latency_ms=round((time.perf_counter() - started) * 1000, 2),
             created_at=txn.scored_at,
             transaction_id=txn.transaction_id,
             risk_score=decision.score,
@@ -772,6 +790,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
             shadow_score=decision.shadow["score"] if decision.shadow else None,
             shadow_level=decision.shadow["level"] if decision.shadow else None,
             customer_warning=decision.customer_warning["code"] if decision.customer_warning else None,
+            warning_variant=(decision.customer_warning or {}).get("variant"),
         )
         # The transaction and its assessment are written in one database transaction. The
         # transaction row is flushed first so the assessment's foreign key is satisfied.
@@ -793,6 +812,17 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         assessment_data = assessment.model_dump()
         session.commit()
 
+        codes = {r["code"] for r in decision.reasons}
+        if (rules.get("inbound_restrict_enabled") and txn.direction == "inflow"
+                and decision.score >= float(rules.get("inbound_restrict_score", 60))
+                and codes & MULE_SIGNALS):
+            # Receiving bank: keep the money where it can be returned. Credit arrives, debits are blocked.
+            _set_account_status(session, txn.receiver_id, AccountStatus.FROZEN)
+            restricted.append(txn.receiver_id)
+            audit_logger.log(AuditAction.FREEZE_ACCOUNT, actor_id="risk-engine", resource_type="account",
+                             resource_id=txn.receiver_id, details={
+                                 "transaction_id": txn.transaction_id, "score": decision.score,
+                                 "reason": "inbound mule signals", "signals": sorted(codes & MULE_SIGNALS)})
         if decision.action == Action.FREEZE and rules["auto_freeze_enabled"] and "ACCOUNT_LOCKED" not in flags:
             _set_account_status(session, txn.sender_id, AccountStatus.FROZEN)
             froze.append(txn_id)
@@ -812,6 +842,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         return decision, rules, txn_data, assessment_data, investigation_id, hold_data
 
     froze: List[str] = []
+    restricted: List[str] = []
     result = await run_in_threadpool(_decide_and_store)
     if isinstance(result, ScoreResponse):  # idempotent replay
         response.headers["Idempotent-Replayed"] = "true"
@@ -823,6 +854,8 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     base_amount = float(txn_amount if base_amount is None else base_amount)
     if froze:
         asyncio.create_task(_core_restriction(sender_id, f"SentinelNG auto-freeze on {txn_id}", lift=False))
+    for account in restricted:
+        asyncio.create_task(_core_restriction(account, f"SentinelNG: suspected mule receiving {txn_id}", lift=False))
 
     event = {
         **{k: v for k, v in assessment_data.items() if k not in ("reasons", "warning_response")},
@@ -985,8 +1018,12 @@ async def authorize_user(user_id: str):
 
 @app.post("/v1/identity/onboard", response_model=OnboardingResponse, dependencies=[Depends(get_api_key)],
           tags=["Identity"])
-async def onboard_identity(reg: RegistrationRequest):
-    """Score a new registration attempt for synthetic identity risk."""
+async def onboard_identity(reg: RegistrationRequest, session: Session = Depends(get_session)):
+    """Score a new registration: synthetic identity (BVN, e-mail, IP) and mule-farm patterns (the same BVN,
+    device or phone behind several openings; devices and phones other banks reported). Pass account_id once
+    the account exists, so its opening risk counts when money starts arriving."""
+    from . import onboarding_intel
+
     score, flags, bvn_verified = await identity_scorer.score_onboarding(
         bvn=reg.bvn,
         email=reg.email,
@@ -994,6 +1031,15 @@ async def onboard_identity(reg: RegistrationRequest):
         device_id=reg.device_id,
         ip_address=reg.ip_address,
     )
+
+    def reuse():
+        points, reuse_flags = onboarding_intel.assess(session, reg.bvn, reg.phone, reg.device_id)
+        total = min(100.0, score + points)
+        onboarding_intel.record(session, reg.bvn, reg.phone, reg.device_id, reg.ip_address, total,
+                                flags + reuse_flags, reg.account_id)
+        return total, flags + reuse_flags
+
+    score, flags = await run_in_threadpool(reuse)
     return OnboardingResponse(
         score=score,
         flags=flags,

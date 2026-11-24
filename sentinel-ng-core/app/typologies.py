@@ -414,6 +414,11 @@ def _fold(text: str) -> str:
 @lru_cache(maxsize=1)
 def _compiled() -> Dict[str, re.Pattern]:
     lexicon = {family: {lang: list(words) for lang, words in langs.items()} for family, langs in LEXICON.items()}
+    from .warning_lab import _lexicon_cache
+
+    for family, langs in _lexicon_cache["phrases"].items():      # analyst-approved phrases (warning_lab.py)
+        for lang, words in langs.items():
+            lexicon.setdefault(family, {}).setdefault(lang, []).extend(words)
     path = os.getenv("SCAM_LEXICON_PATH", "").strip()
     if path:
         try:
@@ -434,6 +439,9 @@ def narration_signals(text: Optional[str]) -> List[Tuple[str, str]]:
     """(family, matched words) for each scam family whose wording appears in ``text``."""
     if not text:
         return []
+    from .warning_lab import approved_phrases
+
+    approved_phrases()                     # refreshes the compiled lexicon when analysts change phrases
     folded = _fold(text)
     hits = []
     for family, pattern in _compiled().items():

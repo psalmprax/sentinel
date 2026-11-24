@@ -105,7 +105,7 @@ def _outcome_labels(session: Session, txn_ids: Optional[set] = None):
 
     labels: Dict[str, int] = {}
     sources = {"analyst_fraud": 0, "analyst_legit": 0, "audit_sample_fraud": 0, "audit_sample_legit": 0,
-               "dispute_fraud": 0, "dispute_legit": 0, "unreviewed_legit": 0}
+               "dispute_fraud": 0, "dispute_legit": 0, "recall_inbound_fraud": 0, "unreviewed_legit": 0}
 
     for txn_id, status, kind in session.exec(select(InvestigationReport.transaction_id, InvestigationReport.status,
                                                     InvestigationReport.liability_assignment)).all():
@@ -123,6 +123,16 @@ def _outcome_labels(session: Session, txn_ids: Optional[set] = None):
         elif status == "DENIED":
             labels.setdefault(txn_id, 0)
             sources["dispute_legit"] += 1
+    # A member bank recalled a payment that arrived here and the money was found: a confirmed scam receipt,
+    # the label mule detection most needs (recall.py)
+    from .recall import RecallRequest
+
+    for txn_id, in_status in session.exec(select(RecallRequest.transaction_id, RecallRequest.status).where(
+            RecallRequest.direction == "incoming", RecallRequest.transaction_id.is_not(None),
+            RecallRequest.status.in_(["HELD", "PARTIALLY_HELD", "RETURNED"]))).all():
+        if labels.get(txn_id) != 1:
+            labels[txn_id] = 1
+            sources["recall_inbound_fraud"] += 1
     if txn_ids is not None:
         labels = {k: v for k, v in labels.items() if k in txn_ids}
     return labels, sources

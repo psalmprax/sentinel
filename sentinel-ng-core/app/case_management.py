@@ -25,6 +25,28 @@ class CasePriority(str, Enum):
     URGENT = "urgent"
 
 
+OUTCOMES = {"fraud_confirmed", "legitimate", "inconclusive"}
+
+
+def _label_transaction(session: Session, transaction_id: str, outcome: str, note: Optional[str],
+                       analyst: Optional[str]) -> None:
+    """Carry a case's outcome to its payment's investigation record, where training, the consortium feed and
+    the recovery metrics read it. Inconclusive cases leave the record as it is."""
+    from .models import InvestigationReport, Transaction
+
+    if outcome == "inconclusive" or session.get(Transaction, transaction_id) is None:
+        return
+    status = "REVERSED_BY_ANALYST" if outcome == "fraud_confirmed" else "DISMISSED_BY_ANALYST"
+    now = datetime.now(timezone.utc).isoformat()
+    report = session.exec(select(InvestigationReport).where(InvestigationReport.transaction_id == transaction_id)
+                          .order_by(InvestigationReport.id.desc())).first()
+    if report is None:
+        report = InvestigationReport(transaction_id=transaction_id, narrative=(note or "Concluded in a fraud case")[:4000],
+                                     liability_assignment="CASE", status=status)
+    report.status, report.resolved_at = status, now
+    session.add(report)
+
+
 class FraudCase(SQLModel, table=True):
     __tablename__ = "fraud_case"
     
@@ -45,6 +67,9 @@ class FraudCase(SQLModel, table=True):
     related_account_id: Optional[str] = None
     
     resolution: Optional[str] = None
+    # What the analyst concluded: fraud_confirmed | legitimate | inconclusive. Required to resolve or close a
+    # case, because it is the label the models, consortium feed and recovery metrics learn from.
+    outcome: Optional[str] = Field(default=None, max_length=20)
     resolved_by: Optional[str] = None
     resolved_at: Optional[str] = None
     
@@ -99,6 +124,7 @@ class CaseManagementService:
             "related_transaction_id": case.related_transaction_id,
             "related_account_id": case.related_account_id,
             "resolution": case.resolution,
+            "outcome": case.outcome,
             "resolved_by": case.resolved_by,
             "resolved_at": case.resolved_at,
             "created_at": case.created_at,
@@ -187,11 +213,22 @@ class CaseManagementService:
         assigned_to: Optional[str] = None,
         resolution: Optional[str] = None,
         resolved_by: Optional[str] = None,
+        outcome: Optional[str] = None,
     ) -> bool:
+        if outcome is not None and outcome not in OUTCOMES:
+            raise ValueError(f"outcome must be one of {sorted(OUTCOMES)}")
         with Session(engine) as session:
             case = session.exec(select(FraudCase).where(FraudCase.case_id == case_id)).first()
             if not case:
                 return False
+            closing = (status is not None and status.value in self.RESOLVED_STATES) or bool(resolution)
+            if closing and not (outcome or case.outcome):
+                raise ValueError("Choose the outcome (fraud_confirmed, legitimate or inconclusive) to resolve the case")
+            if outcome:
+                case.outcome = outcome
+                if case.related_transaction_id:
+                    _label_transaction(session, case.related_transaction_id, outcome, resolution or case.resolution,
+                                       resolved_by or case.resolved_by)
             if status:
                 case.status = status.value
             if priority:

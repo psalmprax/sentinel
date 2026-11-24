@@ -215,7 +215,10 @@ class TestCaseManagement:
         patched = client.patch(f"/v1/cases/{case_id}", params={"status": "in_progress", "assigned_to": "ana"},
                                headers=H).json()["case"]
         assert patched["status"] == "in_progress" and patched["assigned_to"] == "ana"
-        resolved = client.patch(f"/v1/cases/{case_id}", params={"resolution": "Closed ring"}, headers=H).json()
+        unlabelled = client.patch(f"/v1/cases/{case_id}", params={"resolution": "Closed ring"}, headers=H)
+        assert unlabelled.status_code == 422                       # an outcome is required to resolve
+        resolved = client.patch(f"/v1/cases/{case_id}", params={"resolution": "Closed ring",
+                                                                "outcome": "fraud_confirmed"}, headers=H).json()
         assert resolved["case"]["status"] == "resolved"
         detail = client.get(f"/v1/cases/{case_id}", headers=H).json()
         assert detail["comments"][0]["content"] == "Looking"

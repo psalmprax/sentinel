@@ -87,6 +87,9 @@ ADDITIVE_COLUMNS = [
     ("transaction", "payee_account_type", "VARCHAR(10)"),
     ("transaction", "payee_risk_score", "FLOAT"),
     ("transaction", "scored_at", "VARCHAR(40)"),
+    ("riskassessment", "warning_variant", "VARCHAR(64)"),
+    ("riskassessment", "latency_ms", "FLOAT"),
+    ("fraud_case", "outcome", "VARCHAR(20)"),
     # Tenant scoping for the platform tables merged from stage
     ("entity_link", "tenant_id", "VARCHAR(64)"),
     ("behavior_profile", "tenant_id", "VARCHAR(64)"),

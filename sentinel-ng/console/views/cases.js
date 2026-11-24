@@ -153,16 +153,27 @@ async function caseDrawer(caseId, ctx, onChange) {
       }
     }));
 
-    const resolution = h('textarea', { class: 'textarea', placeholder: 'Outcome and evidence', 'aria-label': 'Resolution' });
+    const resolution = h('textarea', { class: 'textarea', placeholder: 'Evidence and reasoning', 'aria-label': 'Resolution' });
+    // The outcome is the label models, the consortium feed and recovery figures learn from
+    const outcomeSel = h('select', { class: 'select', 'aria-label': 'Outcome' },
+      h('option', { value: '' }, 'Choose the outcome'),
+      h('option', { value: 'fraud_confirmed' }, 'Fraud confirmed'),
+      h('option', { value: 'legitimate' }, 'Legitimate'),
+      h('option', { value: 'inconclusive' }, 'Inconclusive'));
     const resolveBtn = h('button', { class: 'btn sm', type: 'button' }, 'Resolve case');
     resolveBtn.addEventListener('click', () => busy(resolveBtn, async () => {
+      if (!outcomeSel.value) {
+        toast('Choose the outcome before resolving', { error: true });
+        return;
+      }
       if (!resolution.value.trim()) {
-        toast('Write the outcome before resolving', { error: true });
+        toast('Write the evidence before resolving', { error: true });
         return;
       }
       try {
         await api(`/v1/cases/${encodeURIComponent(caseId)}`, {
-          method: 'PATCH', query: { resolution: resolution.value.trim(), resolved_by: ctx.analyst },
+          method: 'PATCH',
+          query: { resolution: resolution.value.trim(), resolved_by: ctx.analyst, outcome: outcomeSel.value },
         });
         toast('Case resolved');
         onChange?.();
@@ -198,8 +209,10 @@ async function caseDrawer(caseId, ctx, onChange) {
           h('div', { class: 'wide' }, field('Assigned to', assignee))),
         h('div', { style: { marginTop: '12px' } }, save)),
       resolved
-        ? h('div', { class: 'section' }, h('h3', {}, 'Resolution'), h('p', { class: 'narrative' }, c.resolution || '—'))
-        : h('div', { class: 'section decision' }, h('h3', {}, 'Resolve'), resolution, h('div', {}, resolveBtn)),
+        ? h('div', { class: 'section' }, h('h3', {}, 'Resolution'),
+          h('p', {}, h('strong', {}, { fraud_confirmed: 'Fraud confirmed', legitimate: 'Legitimate', inconclusive: 'Inconclusive' }[c.outcome] || 'No outcome recorded')),
+          h('p', { class: 'narrative' }, c.resolution || '—'))
+        : h('div', { class: 'section decision' }, h('h3', {}, 'Resolve'), field('Outcome', outcomeSel), resolution, h('div', {}, resolveBtn)),
       attachmentsSection(c),
       state.can('admin') ? exportSection(c) : null,
       h('div', { class: 'section' }, h('h3', {}, `Notes (${c.comments.length})`),

@@ -105,15 +105,21 @@ async def update_case(
     assigned_to: Optional[str] = None,
     resolution: Optional[str] = Query(None, max_length=5000),
     resolved_by: Optional[str] = None,
+    outcome: Optional[str] = Query(None, pattern="^(fraud_confirmed|legitimate|inconclusive)$"),
 ):
-    success = case_service.update_case(
-        case_id=case_id,
-        status=_status(status),
-        priority=_priority(priority),
-        assigned_to=assigned_to,
-        resolution=resolution,
-        resolved_by=resolved_by,
-    )
+    """Update a case. Resolving or closing it needs the outcome: it becomes the payment's label."""
+    try:
+        success = case_service.update_case(
+            case_id=case_id,
+            status=_status(status),
+            priority=_priority(priority),
+            assigned_to=assigned_to,
+            resolution=resolution,
+            resolved_by=resolved_by,
+            outcome=outcome,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
     if not success:
         raise HTTPException(404, f"Case '{case_id}' not found")
     return {"success": True, "case": case_service.get_case(case_id)}

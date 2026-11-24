@@ -295,6 +295,8 @@ class RiskAssessment(SQLModel, table=True):
     shadow_level: Optional[str] = None
     # Scam warning returned to the bank's app, and the customer's answer (cancelled / proceeded)
     customer_warning: Optional[str] = None
+    warning_variant: Optional[str] = Field(default=None, max_length=64, index=True)   # "<experiment id>:<variant>"
+    latency_ms: Optional[float] = None      # request received to decision, inside SentinelNG
     warning_response: Optional[str] = None
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
@@ -346,11 +348,13 @@ class AuthResponse(SQLModel):
     otp_used: bool
 
 class RegistrationRequest(SQLModel):
-    bvn: str
-    email: str
-    phone: str
-    device_id: str
-    ip_address: str
+    bvn: str = Field(min_length=11, max_length=11)
+    email: str = Field(max_length=254)
+    phone: str = Field(max_length=20)
+    device_id: str = Field(max_length=256)
+    ip_address: str = Field(max_length=64)
+    # The new account, once opened: its opening risk then counts when money starts arriving
+    account_id: Optional[str] = Field(default=None, max_length=128)
 
 class OnboardingResponse(SQLModel):
     score: float

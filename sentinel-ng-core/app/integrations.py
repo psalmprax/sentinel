@@ -17,12 +17,13 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import logging
 import os
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 
@@ -389,6 +390,122 @@ class EmailGateway:
 
 # ─────────────────────────────── Core banking ───────────────────────────────
 
+class CoreMapping:
+    """Maps SentinelNG's core-banking operations onto the bank's own API (or its middleware).
+
+    CORE_BANKING_MAPPING names a JSON file (docs/core-banking/mapping.template.json):
+
+        {"headers": {"X-Channel": "SENTINEL"},
+         "operations": {
+           "restrict": {"method": "POST", "path": "/accounts/{account_id}/lien",
+                        "body": {"account": "{account_id}", "code": "PND", "narration": "{reason}"},
+                        "response": {"reference": "data.referenceId"}},
+           "profile":  {"method": "GET", "path": "/customers/{account_id}",
+                        "response": {"holder.first_name": "result.firstName", "holder.address.city": "result.addr.city"}}}}
+
+    Operations: reverse, restrict, lift_restriction, contact, profile. Placeholders: {account_id}, {reason},
+    {transaction_id}; in paths they are URL-encoded. "response" maps SentinelNG's fields (dotted) to paths in the
+    bank's reply (dotted, list items by number: "items.0.phone"). Operations the file leaves out use the default
+    contract above.
+    """
+
+    OPERATIONS = {"reverse": ("transaction_id", "reason"), "restrict": ("account_id", "reason"),
+                  "lift_restriction": ("account_id",), "contact": ("account_id",), "profile": ("account_id",)}
+    READ_ONLY = ("contact", "profile")
+
+    def __init__(self) -> None:
+        self._cache: Dict[str, Any] = {"key": None, "data": None}
+
+    def _data(self) -> Optional[Dict[str, Any]]:
+        path = os.getenv("CORE_BANKING_MAPPING", "").strip()
+        if not path:
+            return None
+        try:
+            key = (path, os.path.getmtime(path))
+        except OSError:
+            raise NotConfiguredError(f"CORE_BANKING_MAPPING file not found: {path}")
+        if self._cache["key"] != key:
+            with open(path, encoding="utf-8") as fh:
+                self._cache.update(key=key, data=json.load(fh))
+        return self._cache["data"]
+
+    def operation(self, name: str) -> Optional[Dict[str, Any]]:
+        data = self._data()
+        return (data or {}).get("operations", {}).get(name)
+
+    def errors(self) -> List[str]:
+        """Problems in the mapping file, for the admin check."""
+        try:
+            data = self._data()
+        except (NotConfiguredError, ValueError) as exc:
+            return [str(exc)]
+        if data is None:
+            return []
+        problems = []
+        for name, spec in (data.get("operations") or {}).items():
+            if name not in self.OPERATIONS:
+                problems.append(f"{name}: unknown operation (one of {sorted(self.OPERATIONS)})")
+                continue
+            if str(spec.get("method", "")).upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                problems.append(f"{name}: method must be GET, POST, PUT, PATCH or DELETE")
+            if not str(spec.get("path", "")).startswith("/"):
+                problems.append(f"{name}: path must start with /")
+            used = set(re.findall(r"\{(\w+)\}", json.dumps([spec.get("path"), spec.get("body")])))
+            unknown = used - set(self.OPERATIONS[name])
+            if unknown:
+                problems.append(f"{name}: unknown placeholders {sorted(unknown)}")
+            if name == "profile" and not spec.get("response"):
+                problems.append("profile: needs a response mapping onto the customer profile fields")
+        return problems
+
+    def request(self, name: str, base: str, values: Dict[str, str]):
+        from urllib.parse import quote
+
+        spec = self.operation(name)
+        data = self._data() or {}
+        path = re.sub(r"\{(\w+)\}", lambda m: quote(str(values.get(m.group(1), "")), safe=""), spec["path"])
+
+        def fill(node):
+            if isinstance(node, str):
+                return re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1), "")), node)
+            if isinstance(node, dict):
+                return {k: fill(v) for k, v in node.items()}
+            if isinstance(node, list):
+                return [fill(v) for v in node]
+            return node
+
+        body = fill(spec["body"]) if spec.get("body") is not None else None
+        headers = {str(k): str(v) for k, v in (data.get("headers") or {}).items()}
+        return str(spec.get("method", "GET")).upper(), base + path, body, headers
+
+    @staticmethod
+    def _get(node: Any, dotted: str) -> Any:
+        for part in dotted.split("."):
+            if isinstance(node, list) and part.isdigit() and int(part) < len(node):
+                node = node[int(part)]
+            elif isinstance(node, dict):
+                node = node.get(part)
+            else:
+                return None
+        return node
+
+    def extract(self, name: str, reply: Any) -> Dict[str, Any]:
+        """The bank's reply mapped onto SentinelNG's fields (nested by the dotted keys)."""
+        mapping = (self.operation(name) or {}).get("response") or {}
+        out: Dict[str, Any] = {}
+        for ours, theirs in mapping.items():
+            value = self._get(reply, theirs)
+            if value is None:
+                continue
+            node = out
+            parts = ours.split(".")
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+            node[parts[-1]] = value
+        return out
+
+
+
 class CoreBankingClient:
     """The bank's core (Finacle, T24, Flexcube…) behind a small REST facade the bank exposes.
 
@@ -402,7 +519,7 @@ class CoreBankingClient:
     Outside production an unconnected core is simulated and every result says so. In production
     nothing is simulated: reversals and restrictions raise NotConfiguredError.
 
-    Contract (see docs/INTEGRATIONS.md):
+    Contract (see docs/INTEGRATIONS.md), unless CORE_BANKING_MAPPING names a mapping file (see CoreMapping):
       POST   /reversals                            {transaction_id, reason}           -> {reference}
       POST   /accounts/{id}/restrictions           {type: "PND", reason}              -> {reference}
       DELETE /accounts/{id}/restrictions/PND                                          -> {reference}
@@ -412,10 +529,23 @@ class CoreBankingClient:
 
     def __init__(self) -> None:
         self._client: Optional[ResilientClient] = None
+        self.mapping = CoreMapping()
 
     @property
     def base(self) -> str:
         return os.getenv("CORE_BANKING_URL", "").rstrip("/")
+
+    async def _mapped(self, operation: str, values: Dict[str, str], expected=()) -> Optional[Any]:
+        """Run ``operation`` from the mapping file; None when the file does not define it."""
+        spec = self.mapping.operation(operation)
+        if spec is None:
+            return None
+        method, url, body, headers = self.mapping.request(operation, self.base, values)
+        resp = await self.client.request(method, url, json_body=body, headers={**self._headers(), **headers},
+                                         expected=tuple(expected),
+                                         idempotency_key=(f"{operation}-{values.get('transaction_id') or values.get('account_id')}"
+                                                          f"-{uuid.uuid4().hex[:8]}" if method != "GET" else None))
+        return resp
 
     @property
     def live(self) -> bool:
@@ -449,6 +579,11 @@ class CoreBankingClient:
             logger.info("[CORE simulated] reverse %s: %s", transaction_id, reason)
             return {"status": "success", "simulated": True, "core_reference_id": f"SIM-REV-{transaction_id[-6:]}",
                     "message": "Simulated: no core banking system is connected, so no funds moved."}
+        mapped = await self._mapped("reverse", {"transaction_id": transaction_id, "reason": reason})
+        if mapped is not None:
+            return {"status": "success", "simulated": False,
+                    "core_reference_id": self.mapping.extract("reverse", mapped.json()).get("reference"),
+                    "message": "Reversal accepted by core banking"}
         resp = await self.client.request("POST", f"{self.base}/reversals",
                                          json_body={"transaction_id": transaction_id, "reason": reason},
                                          headers=self._headers(), idempotency_key=f"reverse-{transaction_id}")
@@ -461,6 +596,10 @@ class CoreBankingClient:
         if not self.live:
             self._refuse_simulation("the Post-No-Debit restriction")
             return {"status": "success", "simulated": True, "restriction": "PND"}
+        mapped = await self._mapped("restrict", {"account_id": account_id, "reason": reason})
+        if mapped is not None:
+            return {"status": "success", "simulated": False, "restriction": "PND",
+                    "reference": self.mapping.extract("restrict", mapped.json()).get("reference")}
         resp = await self.client.request("POST", f"{self.base}/accounts/{account_id}/restrictions",
                                          json_body={"type": "PND", "reason": reason}, headers=self._headers(),
                                          idempotency_key=f"pnd-{account_id}-{uuid.uuid4().hex[:8]}")
@@ -470,6 +609,10 @@ class CoreBankingClient:
         if not self.live:
             self._refuse_simulation("lifting the restriction")
             return {"status": "success", "simulated": True}
+        mapped = await self._mapped("lift_restriction", {"account_id": account_id})
+        if mapped is not None:
+            return {"status": "success", "simulated": False,
+                    "reference": self.mapping.extract("lift_restriction", mapped.json()).get("reference")}
         resp = await self.client.request("DELETE", f"{self.base}/accounts/{account_id}/restrictions/PND",
                                          headers=self._headers())
         return {"status": "success", "simulated": False, "reference": resp.json().get("reference")}
@@ -483,6 +626,11 @@ class CoreBankingClient:
         from .customer_profiles import parse_core_profile
 
         try:
+            mapped = await self._mapped("profile", {"account_id": account_id}, expected=(404,))
+            if mapped is not None:
+                if mapped.status_code == 404:
+                    return None
+                return parse_core_profile(self.mapping.extract("profile", mapped.json()))
             resp = await self.client.request("GET", f"{self.base}/customers/{quote(account_id, safe='')}/profile",
                                              headers=self._headers(), expected=(404,))
         except (ProviderError, CircuitOpenError) as exc:
@@ -496,6 +644,9 @@ class CoreBankingClient:
         if not self.live:
             return None
         try:
+            mapped = await self._mapped("contact", {"account_id": account_id})
+            if mapped is not None:
+                return self.mapping.extract("contact", mapped.json())
             resp = await self.client.request("GET", f"{self.base}/customers/{account_id}/contact",
                                              headers=self._headers())
             return resp.json()
