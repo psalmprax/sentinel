@@ -240,14 +240,20 @@ class FundsTracer:
         expires = (datetime.now(timezone.utc) + timedelta(days=max(days, 0.01))).isoformat()
         placed: List[Dict] = []
         exclude = set(exclude) | self.external_accounts(trace_result)
+        from .models import Transaction
+        from .tenancy import current_tenant
+
         with Session(self.engine) as session:
+            # The hold belongs to the bank whose payment was traced, also when another bank's recall placed it
+            origin = session.get(Transaction, trace_result["origin_transaction_id"])
+            tenant = current_tenant() or (origin.tenant_id if origin else None)
             for entry in trace_result.get("still_held", [])[:50]:
                 if entry["account"] in exclude or entry["retained"] <= 0:
                     continue
                 hold = RecoveryHold(account_id=entry["account"], amount=entry["retained"],
                                     origin_transaction_id=trace_result["origin_transaction_id"],
                                     case_reference=case_reference or None, hop=entry["hop"], expires_at=expires,
-                                    created_by=actor)
+                                    created_by=actor, tenant_id=tenant)
                 session.add(hold)
                 session.flush()
                 placed.append({"id": hold.id, "account_id": hold.account_id, "amount": hold.amount,

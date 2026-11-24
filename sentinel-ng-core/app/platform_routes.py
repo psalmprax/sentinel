@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
+from .tenancy import current_tenant
 from .database import get_session
 from .security import verify_api_key
 
@@ -449,7 +450,7 @@ async def upload_customer_profiles(request: Request, profiles: List[Dict[str, An
     if errors:
         raise HTTPException(status_code=422, detail={"invalid_profiles": errors[:50]})
     try:
-        count = store(session, parsed, tenant_id=getattr(request.state, "tenant_id", None))
+        count = store(session, parsed, tenant_id=current_tenant())
     except ProfileKeyError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="customer_profile",
@@ -513,7 +514,7 @@ async def register_webhook(body: WebhookRegistration, request: Request):
 
     try:
         created = await run_in_threadpool(webhook_service.register, body.name, body.url, body.events,
-                                          getattr(request.state, "tenant_id", None), body.retry_count,
+                                          current_tenant(), body.retry_count,
                                           body.timeout_seconds)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))

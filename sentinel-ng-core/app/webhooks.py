@@ -134,7 +134,10 @@ class WebhookService:
         if self._cache is None or time.monotonic() - self._loaded_at > 30:
             try:
                 with Session(self._engine()) as session:
-                    self._cache = list(session.exec(select(Webhook).where(Webhook.is_active == True)).all())  # noqa: E712
+                    # Every bank's webhooks: dispatch picks by the event's tenant, whichever request loads the cache
+                    query = select(Webhook).where(Webhook.is_active == True).execution_options(  # noqa: E712
+                        skip_tenant_scope=True)
+                    self._cache = list(session.exec(query).all())
             except Exception as exc:  # noqa: BLE001 - e.g. tables not created yet
                 logger.warning("Webhooks not loaded: %s", exc)
                 self._cache = []
