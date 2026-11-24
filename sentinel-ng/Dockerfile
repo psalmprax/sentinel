@@ -1,5 +1,5 @@
 # ---- Build ------------------------------------------------------------------
-FROM node:22-alpine AS build-stage
+FROM node:26-alpine AS build-stage
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --no-audit --no-fund
@@ -7,7 +7,7 @@ COPY . .
 RUN npm run build
 
 # ---- Serve (non-root nginx on 8080) -----------------------------------------
-FROM nginx:1.27-alpine AS production-stage
+FROM nginx:1.29-alpine AS production-stage
 RUN mkdir -p /tmp/client_body_temp /tmp/proxy_temp \
     && chown -R nginx:nginx /tmp /var/cache/nginx /var/log/nginx /etc/nginx
 COPY --from=build-stage /app/dist /usr/share/nginx/html
