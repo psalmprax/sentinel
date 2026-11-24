@@ -68,6 +68,16 @@ spec:
                 secretKeyRef:
                   name: {{ include "sentinel-ng.fullname" . }}-secrets
                   key: jwt-secret
+            - name: ONBOARDING_HASH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ng.fullname" . }}-secrets
+                  key: onboarding-hash-key
+            - name: ENTITY_LINK_PEPPER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ng.fullname" . }}-secrets
+                  key: entity-link-pepper
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

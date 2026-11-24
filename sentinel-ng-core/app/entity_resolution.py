@@ -57,8 +57,9 @@ class EntityResolutionService:
             # PII minimization: only the keyed hash is persisted for direct
             # identifiers; devices fingerprints are already opaque.
             import hashlib
-            from .security import get_sentinel_api_key
-            pepper = __import__("os").getenv("ENTITY_LINK_PEPPER", "") or (get_sentinel_api_key() or "sentinel-entity-pepper")
+
+            from .config import hashing_key
+            pepper = hashing_key("ENTITY_LINK_PEPPER").decode()
             return hashlib.sha256(f"{identifier_type}:{pepper}:{value}".encode()).hexdigest()
         return value
 

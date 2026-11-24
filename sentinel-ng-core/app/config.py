@@ -41,6 +41,37 @@ def _required(name: str) -> str:
     return value
 
 
+# Keys for the keyed hashes that pseudonymise personal data (national IDs, phones, e-mails, IPs). Each must be a
+# secret of its own: national IDs have few digits, so with a known key a stolen database gives every ID back by
+# trying them all. These used to fall back to SENTINEL_API_KEY and then to a fixed string, which also tied the
+# hashes to the API key's rotation.
+HASHING_KEYS = {
+    "ONBOARDING_HASH_KEY": "identity numbers and phones in onboarding records",
+    "ENTITY_LINK_PEPPER": "phones, e-mails and IPs in entity links",
+}
+_warned_keys: set = set()
+
+
+def hashing_key(name: str) -> bytes:
+    """The named hashing key. In production it must be set (checked at start-up too); elsewhere a missing key
+    falls back to the old behaviour with a warning, so existing development data keeps matching."""
+    value = os.getenv(name, "").strip()
+    if value:
+        return value.encode()
+    if os.getenv("ENV", "development").strip().lower() == "production":
+        raise ConfigurationError(f"{name} must be set in production ({HASHING_KEYS.get(name, 'keyed hashes')})")
+    if name not in _warned_keys:
+        _warned_keys.add(name)
+        import logging
+
+        logging.getLogger(__name__).warning("%s is not set; using a development fallback (not for production)", name)
+    if name == "ENTITY_LINK_PEPPER":                    # exactly the previous fallbacks, so dev data still matches
+        from .security import get_sentinel_api_key
+
+        return (get_sentinel_api_key() or "sentinel-entity-pepper").encode()
+    return (os.getenv("SENTINEL_API_KEY") or "sentinel-onboarding").encode()
+
+
 def _require_url(name: str, allowed_schemes: Iterable[str]) -> str:
     value = _required(name)
     scheme = urlparse(value).scheme
@@ -127,6 +158,11 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
         problems = federation_errors()
         if problems:
             raise ConfigurationError("Federation is half-configured: " + "; ".join(problems))
+    for name, purpose in HASHING_KEYS.items():
+        if len(os.getenv(name, "").strip()) < 32:
+            raise ConfigurationError(
+                f"{name} must be set to a secret of at least 32 characters in production ({purpose}). Upgrading a "
+                f"deployment that ran without it: set it to the current SENTINEL_API_KEY so existing hashes match.")
     # 3-D Secure risk decisions tokenise card numbers with this key; without it the endpoint answers 503.
     pan_key = os.getenv("THREEDS_PAN_KEY", "")
     if pan_key and len(pan_key) < 32:

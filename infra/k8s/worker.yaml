@@ -54,6 +54,16 @@ spec:
             secretKeyRef:
               name: sentinel-secrets
               key: jwt-secret
+        - name: ONBOARDING_HASH_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: onboarding-hash-key
+        - name: ENTITY_LINK_PEPPER
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: entity-link-pepper
         - name: REDIS_URL
           valueFrom:
             secretKeyRef:

@@ -87,6 +87,8 @@ class TestStartupGateParsesFile:
         monkeypatch.setenv("REDIS_URL", "rediss://:pass@redis:6379/0")
         monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://bank.example")
         monkeypatch.setenv("SENTINEL_LLM_PROVIDER", "none")
+        monkeypatch.setenv("ONBOARDING_HASH_KEY", "o" * 32)
+        monkeypatch.setenv("ENTITY_LINK_PEPPER", "e" * 32)
         if file_content is None:
             monkeypatch.delenv("KYC_WATCHLIST_PATH", raising=False)
         else:

@@ -6,6 +6,9 @@ Required keys:
 
 - `sentinel-api-key`
 - `jwt-secret` (at least 32 characters)
+- `onboarding-hash-key` and `entity-link-pepper` (each at least 32 characters, separate from the API key).
+  They key the hashes of national IDs, phones, e-mails and IPs; changing one stops old records matching. When
+  upgrading a deployment that ran without them, set both to the current `sentinel-api-key` value.
 - `gemini-api-key` when `SENTINEL_LLM_PROVIDER=google`
 - `database-url` (PostgreSQL URL with `sslmode=verify-full`; point it at `pgbouncer:6432` when `pgbouncer.yaml` is deployed)
 - `database-direct-url` (PostgreSQL URL that bypasses PgBouncer, used by the `sentinel-migrate` Job)
@@ -21,6 +24,8 @@ Example command using operator-supplied values:
 kubectl create secret generic sentinel-secrets \
   --from-literal=sentinel-api-key="$SENTINEL_API_KEY" \
   --from-literal=jwt-secret="$JWT_SECRET" \
+  --from-literal=onboarding-hash-key="$ONBOARDING_HASH_KEY" \
+  --from-literal=entity-link-pepper="$ENTITY_LINK_PEPPER" \
   --from-literal=gemini-api-key="$GEMINI_API_KEY" \
   --from-literal=database-url="$DATABASE_URL" \
   --from-literal=database-direct-url="$DATABASE_DIRECT_URL" \

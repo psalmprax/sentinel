@@ -177,6 +177,16 @@ spec:
                 secretKeyRef:
                   name: sentinel-dr-secrets
                   key: jwt-secret
+            - name: ONBOARDING_HASH_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: onboarding-hash-key
+            - name: ENTITY_LINK_PEPPER
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: entity-link-pepper
             - name: ENV
               value: "standby"
             - name: READONLY_MODE
