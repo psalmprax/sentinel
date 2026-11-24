@@ -16,7 +16,8 @@ MASTER = {"X-Sentinel-Key": os.environ["SENTINEL_API_KEY"]}
 
 
 def bank_admin(tenant):
-    r = client.post("/v1/admin/api-keys/", params={"name": f"adm-{tenant}", "scopes": "admin", "tenant_id": tenant},
+    r = client.post("/v1/admin/api-keys/", params={"name": f"adm-{tenant}", "scopes": "admin,score,read,write",
+                                                   "tenant_id": tenant},
                     headers=MASTER)
     assert r.status_code == 201, r.text
     return {"X-Sentinel-Key": r.json()["key"]}
@@ -124,3 +125,61 @@ def test_banks_can_still_report_scams_and_see_candidates(banks):
     assert client.post("/v1/admin/scam-intel/reports", headers=key_a,
                        json={"reports": ["they asked me to pay an unlock fee"], "language": "en"}).status_code == 201
     assert client.get("/v1/admin/scam-intel/emerging", headers=key_a).status_code == 200
+
+
+def test_a_banks_scored_alert_reaches_its_own_webhook_only(banks):
+    """End to end: the scoring event must carry the bank, or a bank's webhook never fires."""
+    from app.webhooks import WebhookDelivery
+
+    (a, key_a), (b, key_b) = banks
+    hook_a = client.post("/v1/admin/webhooks", headers=key_a, json={
+        "name": "a", "url": "https://hooks.example.com/a", "events": ["risk.alert"]}).json()["id"]
+    hook_b = client.post("/v1/admin/webhooks", headers=key_b, json={
+        "name": "b", "url": "https://hooks.example.com/b", "events": ["risk.alert"]}).json()["id"]
+    from app.webhooks import webhook_service
+    webhook_service.invalidate()
+    try:
+        r = client.post("/v1/score", headers=key_a, json={
+            "transaction_id": f"TXA{uuid.uuid4().hex[:8]}", "sender_id": f"SA{uuid.uuid4().hex[:6]}",
+            "receiver_id": f"RA{uuid.uuid4().hex[:6]}", "amount": 9_500_000, "channel": "MOBILE",
+            "description": "urgent: pay the unlock fee for your loan", "location": "Lagos",
+            "timestamp": "2026-01-01T10:00:00Z"})
+        assert r.status_code == 200, r.text
+        assert r.json()["risk_score"] > 20
+        with Session(engine) as s:
+            got = {d.webhook_id for d in s.exec(select(WebhookDelivery).where(
+                WebhookDelivery.webhook_id.in_([hook_a, hook_b]))).all()}
+        assert got == {hook_a}, got
+    finally:
+        client.delete(f"/v1/admin/webhooks/{hook_a}", headers=key_a)
+        client.delete(f"/v1/admin/webhooks/{hook_b}", headers=key_b)
+
+
+def test_live_feeds_carry_only_the_banks_own_events(banks):
+    """The analyst console feed and per-account alert sockets filter by the subscriber's bank."""
+    import base64
+
+    (a, key_a), (b, key_b) = banks
+    proto = lambda key: ["sentinel.v1", "key." + base64.urlsafe_b64encode(key.encode()).decode().rstrip("=")]
+    payment = {"transaction_id": f"TXW{uuid.uuid4().hex[:8]}", "sender_id": f"SW{uuid.uuid4().hex[:6]}",
+               "receiver_id": f"RW{uuid.uuid4().hex[:6]}", "amount": 12_000, "channel": "MOBILE",
+               "location": "Lagos", "timestamp": "2026-01-01T10:00:00Z"}
+    with client.websocket_connect("/ws/dashboard", subprotocols=proto(key_b["X-Sentinel-Key"])) as feed_b, \
+            client.websocket_connect("/ws/dashboard", subprotocols=proto(key_a["X-Sentinel-Key"])) as feed_a:
+        assert feed_a.accepted_subprotocol == "sentinel.v1"
+        assert client.post("/v1/score", headers=key_a, json=payment).status_code == 200
+        event = feed_a.receive_json()
+        assert event["type"] == "TRANSACTION_SCORED" and event["transaction_id"] == payment["transaction_id"]
+        feed_b.send_text("ping")                      # B's next message must be the pong, not A's payment
+        assert feed_b.receive_text() == "pong"
+
+
+def test_socket_refuses_a_bad_key_in_the_subprotocol():
+    import base64
+
+    from starlette.websockets import WebSocketDisconnect
+
+    bad = ["sentinel.v1", "key." + base64.urlsafe_b64encode(b"nope").decode().rstrip("=")]
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws/dashboard", subprotocols=bad) as ws:
+            ws.receive_text()

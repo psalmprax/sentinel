@@ -107,11 +107,30 @@ from .tenant_api import router as tenant_router  # noqa: E402
 from .ussd_adapter import ussd_adapter  # noqa: E402
 from .voice_biometrics import voice_scorer  # noqa: E402
 from .websockets import DASHBOARD_CHANNEL, notifier  # noqa: E402
+from .tenancy import current_tenant  # noqa: E402
 
 SERVICE_SOURCE = "sentinel-ng-core"
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("sentinel.api")
+
+
+class _RedactCredentials(logging.Filter):
+    """Access logs record the request path with its query string; a WebSocket client authenticating with
+    ?key= or ?token= would otherwise write its credential into the logs."""
+
+    _pattern = re.compile(r"([?&](?:key|token|api_key|access_token)=)[^&\s]+", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._pattern.sub(r"\1[redacted]", a) if isinstance(a, str) else a
+                                for a in record.args)
+        elif isinstance(record.msg, str):
+            record.msg = self._pattern.sub(r"\1[redacted]", record.msg)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactCredentials())
 
 # Components
 scorer = Scorer()
@@ -495,17 +514,43 @@ def whoami(request: Request):
 
 # ─────────────────────────────── WebSockets ───────────────────────────────
 
-async def _authorize_socket(websocket: WebSocket, key: Optional[str], token: Optional[str] = None) -> bool:
-    supplied = key or websocket.headers.get("x-sentinel-key")
+SOCKET_PROTOCOL = "sentinel.v1"
+
+
+def _socket_credentials(websocket: WebSocket, key: Optional[str], token: Optional[str]):
+    """Browsers cannot set headers on a WebSocket, so the console offers its credential as a subprotocol:
+    ["sentinel.v1", "key.<base64url key>"] (or "token.<...>"). Unlike ?key=, that is not in the URL, so it is
+    not written to access logs. ?key= and X-Sentinel-Key still work for other clients."""
+    import base64
+
+    offered = list(websocket.scope.get("subprotocols") or [])
+    for item in offered:
+        kind, _, value = item.partition(".")
+        if kind in ("key", "token") and value:
+            try:
+                decoded = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode()
+            except Exception:
+                continue
+            if kind == "key":
+                key = decoded
+            else:
+                token = decoded
+    return key or websocket.headers.get("x-sentinel-key"), token, (SOCKET_PROTOCOL if SOCKET_PROTOCOL in offered else None)
+
+
+async def _authorize_socket(websocket: WebSocket, key: Optional[str], token: Optional[str] = None):
+    """The principal, or None after closing the socket."""
+    supplied, token, _ = _socket_credentials(websocket, key, token)
     principal = authenticate(supplied, token)
     if principal and (has_scope(principal, "read") or has_scope(principal, "score")):
-        return True
+        return principal
     await websocket.close(code=4401, reason="Unauthorized")
-    return False
+    return None
 
 
-async def _hold_socket(channel: str, websocket: WebSocket) -> None:
-    await notifier.connect(channel, websocket)
+async def _hold_socket(channel: str, websocket: WebSocket, principal: Dict[str, Any]) -> None:
+    _, _, subprotocol = _socket_credentials(websocket, None, None)
+    await notifier.connect(channel, websocket, tenant=principal.get("tenant_id"), subprotocol=subprotocol)
     try:
         while True:
             message = await websocket.receive_text()
@@ -522,16 +567,19 @@ async def _hold_socket(channel: str, websocket: WebSocket) -> None:
 @app.websocket("/ws/alerts/{account_id}")
 async def websocket_endpoint(websocket: WebSocket, account_id: str, key: Optional[str] = None,
                              token: Optional[str] = None):
-    """Real-time alerts for one account (mobile app / customer channel). Auth: ?key=, ?token= or X-Sentinel-Key."""
-    if await _authorize_socket(websocket, key, token):
-        await _hold_socket(account_id, websocket)
+    """Real-time alerts for one account (mobile app / customer channel). Auth: the sentinel.v1 subprotocol with
+    key.<base64url> / token.<base64url>, X-Sentinel-Key, or ?key= / ?token= (logged by proxies: avoid)."""
+    principal = await _authorize_socket(websocket, key, token)
+    if principal:
+        await _hold_socket(account_id, websocket, principal)
 
 
 @app.websocket("/ws/dashboard")
 async def dashboard_socket(websocket: WebSocket, key: Optional[str] = None, token: Optional[str] = None):
-    """Live risk feed for the analyst console."""
-    if await _authorize_socket(websocket, key, token):
-        await _hold_socket(DASHBOARD_CHANNEL, websocket)
+    """Live risk feed for the analyst console (each bank sees its own payments; platform credentials see all)."""
+    principal = await _authorize_socket(websocket, key, token)
+    if principal:
+        await _hold_socket(DASHBOARD_CHANNEL, websocket, principal)
 
 
 # ─────────────────────────────── Accounts ───────────────────────────────
@@ -580,7 +628,8 @@ async def freeze_account(
                      actor_ip=request.client.host if request.client else None,
                      resource_type="account", resource_id=account_id, details={"reason": reason, "core_banking": core})
     await notifier.broadcast_to_account(
-        DASHBOARD_CHANNEL, {"type": "ACCOUNT_FROZEN", "account_id": account_id, "reason": reason}
+        DASHBOARD_CHANNEL, {"type": "ACCOUNT_FROZEN", "account_id": account_id, "reason": reason,
+                            "tenant_id": current_tenant()}
     )
     return {"status": "success", "account_id": account_id, "state": "FROZEN", "reason": reason, "core_banking": core}
 
@@ -987,7 +1036,8 @@ async def investigate_transaction(
 
     await kafka_adapter.publish_investigation(str(report.id or report.transaction_id), report.model_dump())
     await notifier.broadcast_to_account(
-        DASHBOARD_CHANNEL, {"type": "INVESTIGATION_COMPLETED", "transaction_id": txn_id, "investigation_id": report.id}
+        DASHBOARD_CHANNEL, {"type": "INVESTIGATION_COMPLETED", "transaction_id": txn_id, "investigation_id": report.id,
+                            "tenant_id": report.tenant_id}
     )
     return report
 

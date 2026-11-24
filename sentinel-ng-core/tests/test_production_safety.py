@@ -172,3 +172,15 @@ def test_hashing_keys_are_not_the_api_key_in_production(monkeypatch, tmp_path):
     monkeypatch.setenv("SENTINEL_API_KEY", "rotated-master-key-0123456789abcdef")
     assert pseudonym("NG_BVN", "22211133344") == before          # rotating the API key keeps identities matching
     assert hashing_key("ONBOARDING_HASH_KEY") == b"o" * 32
+
+
+def test_access_logs_do_not_record_credentials_from_the_query_string():
+    import logging
+
+    from app.main import _RedactCredentials
+
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                               ("10.0.0.1:5", "GET", "/ws/dashboard?key=sk_live_secret&x=1", "1.1", 101), None)
+    _RedactCredentials().filter(record)
+    line = record.getMessage()
+    assert "sk_live_secret" not in line and "key=[redacted]&x=1" in line

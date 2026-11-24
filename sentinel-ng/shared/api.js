@@ -153,14 +153,20 @@ export async function api(path, opts = {}) {
   return parsed;
 }
 
-/** WebSocket URL for a path, carrying the key as a query parameter. */
+/** WebSocket URL for a path. The credential is not in it: URLs end up in proxy access logs. */
 export function socketUrl(path) {
   const base = credentials.base || window.location.origin;
   const url = new URL(base + path, window.location.origin);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-  if (credentials.token) url.searchParams.set('token', credentials.token);
-  else url.searchParams.set('key', credentials.key);
   return url.toString();
+}
+
+const base64url = (text) =>
+  btoa(String.fromCharCode(...new TextEncoder().encode(text))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+/** Browsers cannot set headers on a WebSocket: the credential travels as a subprotocol instead. */
+export function socketProtocols() {
+  return ['sentinel.v1', credentials.token ? `token.${base64url(credentials.token)}` : `key.${base64url(credentials.key)}`];
 }
 
 /**
@@ -175,7 +181,7 @@ export function liveSocket(path, { onMessage, onStatus }) {
 
   const connect = () => {
     if (closed || !credentials.signedIn) return;
-    ws = new WebSocket(socketUrl(path));
+    ws = new WebSocket(socketUrl(path), socketProtocols());
     ws.onopen = () => {
       attempt = 0;
       onStatus?.('open');
