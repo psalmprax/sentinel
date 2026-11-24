@@ -572,21 +572,6 @@ def retrain_status():
     from .realtime_trainer import realtime_trainer
     return realtime_trainer.get_status()
 
-# ──────────────────────── API Gateway Metrics ────────────────────────
-
-@router.get("/gateway/metrics")
-def gateway_metrics():
-    """Returns API gateway performance stats."""
-    from .api_gateway import gateway
-    return gateway.get_metrics()
-
-@router.post("/gateway/token")
-def create_jwt_token(bank_code: str, role: str = "analyst", tier: str = "STANDARD"):
-    """Generate a JWT token for API access."""
-    from .api_gateway import jwt_manager
-    token = jwt_manager.create_token(bank_id=0, bank_code=bank_code, role=role, tier=tier)
-    return {"token": token, "bank_code": bank_code, "role": role, "tier": tier}
-
 # ──────────────────────── LSTM Sequence Analysis ────────────────────────
 
 @router.post("/ml/lstm/score")

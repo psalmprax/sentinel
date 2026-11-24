@@ -23,7 +23,6 @@ MOCK_PROVIDER_NAMES = {"mock", "demo", "test", "fake", "stub", "simulated"}
 class RuntimeConfig:
     env: str
     api_key: str | None
-    jwt_secret: str | None
     database_url: str
     nats_url: str
     redis_url: str
@@ -93,7 +92,6 @@ def load_runtime_config(*, validate: bool = True) -> RuntimeConfig:
     config = RuntimeConfig(
         env=env,
         api_key=os.getenv("SENTINEL_API_KEY"),
-        jwt_secret=os.getenv("JWT_SECRET"),
         database_url=database_url,
         nats_url=nats_url,
         redis_url=redis_url,
@@ -115,9 +113,6 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
         previous = os.getenv("SENTINEL_API_KEY_PREVIOUS", "").strip()
         if previous and not os.getenv("SENTINEL_API_KEY_PREVIOUS_UNTIL", "").strip():
             raise ConfigurationError("SENTINEL_API_KEY_PREVIOUS needs SENTINEL_API_KEY_PREVIOUS_UNTIL (when it stops working)")
-    jwt_secret = _required("JWT_SECRET")
-    if len(jwt_secret) < 32:
-        raise ConfigurationError("JWT_SECRET must contain at least 32 characters")
     if config.database_url.startswith("sqlite"):
         raise ConfigurationError("DATABASE_URL must use PostgreSQL in production")
     if "sslmode=verify-full" not in config.database_url and os.getenv("PGSSLMODE", "").strip() != "verify-full":

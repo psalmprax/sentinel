@@ -498,20 +498,6 @@ POST /v1/admin/biometrics/face/verify?account_id=ACC001
 
 ---
 
-### API Gateway
-
-#### Gateway Metrics
-```http
-GET /v1/admin/gateway/metrics
-```
-
-#### Generate JWT Token
-```http
-POST /v1/admin/gateway/token?bank_code=zenith&role=analyst&tier=premium
-```
-
----
-
 ### Bank Management
 
 #### Register Bank

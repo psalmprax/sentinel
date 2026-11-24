@@ -88,7 +88,7 @@ class MobileSDKService:
             "websocket_url": "/ws/alerts",
             "features": {
                 "biometric_auth": True,
-                "device_fingerprint_v2": True,
+                "device_fingerprint_v2": False,   # not implemented server-side
                 "push_notifications": True,
                 "transaction_signing": True,
                 "offline_mode": False,

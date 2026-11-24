@@ -5,7 +5,6 @@ The manifests intentionally do not include deployable `Secret` objects. Create `
 Required keys:
 
 - `sentinel-api-key`
-- `jwt-secret` (at least 32 characters)
 - `onboarding-hash-key` and `entity-link-pepper` (each at least 32 characters, separate from the API key).
   They key the hashes of national IDs, phones, e-mails and IPs; changing one stops old records matching. When
   upgrading a deployment that ran without them, set both to the current `sentinel-api-key` value.
@@ -26,7 +25,6 @@ Example command using operator-supplied values:
 ```bash
 kubectl create secret generic sentinel-secrets \
   --from-literal=sentinel-api-key="$SENTINEL_API_KEY" \
-  --from-literal=jwt-secret="$JWT_SECRET" \
   --from-literal=onboarding-hash-key="$ONBOARDING_HASH_KEY" \
   --from-literal=entity-link-pepper="$ENTITY_LINK_PEPPER" \
   --from-literal=model-signing-key="$MODEL_SIGNING_KEY" \

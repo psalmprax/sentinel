@@ -63,11 +63,6 @@ spec:
                 secretKeyRef:
                   name: {{ include "sentinel-ng.fullname" . }}-secrets
                   key: sentinel-api-key
-            - name: JWT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "sentinel-ng.fullname" . }}-secrets
-                  key: jwt-secret
             - name: ONBOARDING_HASH_KEY
               valueFrom:
                 secretKeyRef:

@@ -49,11 +49,6 @@ spec:
             secretKeyRef:
               name: sentinel-secrets
               key: sentinel-api-key
-        - name: JWT_SECRET
-          valueFrom:
-            secretKeyRef:
-              name: sentinel-secrets
-              key: jwt-secret
         - name: ONBOARDING_HASH_KEY
           valueFrom:
             secretKeyRef:

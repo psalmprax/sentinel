@@ -179,12 +179,6 @@ class TestAPIGateway:
             response = await client.get("/v1/score", headers={"X-Sentinel-Key": "test-only-api-key"})
             assert response.status_code == 405
     
-    @pytest.mark.asyncio
-    async def test_gateway_metrics(self):
-        async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.get("/v1/admin/gateway/metrics", headers={"X-Sentinel-Key": "test-only-api-key"})
-            assert response.status_code == 200
-            assert isinstance(response.json(), dict)
 
 class TestGraphNetwork:
     """Test graph network operations."""

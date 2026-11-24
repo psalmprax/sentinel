@@ -15,7 +15,6 @@ secrets:
   databaseUrl: ""
   redisUrl: ""
   sentinelApiKey: ""
-  jwtSecret: ""
   onboardingHashKey: ""     # 32+ chars; hashes national IDs and phones (keep it when upgrading, or hashes stop matching)
   entityLinkPepper: ""      # 32+ chars; hashes phones, e-mails and IPs in entity links
   modelSigningKey: ""       # 32+ chars; signs trained models (app/artifact_signing.py)

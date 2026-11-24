@@ -53,7 +53,7 @@
 | `integrations.py` | Core banking (`CORE_BANKING_URL`), SMS (`SMS_PROVIDER`), SMTP, Play Integrity |
 | `notifications.py`, `core_banking_adapter.py` | Thin wrappers over `integrations.py` |
 | `nibss_adapter.py` | NIBSS keys are set (requires NIBSS onboarding); endpoints answer 503 rather than a made-up result when it isn't |
-| `federation_peer.py`, `federation_psi.py` | ECDH private-set-intersection lookups (X25519) with configured peer banks, signed requests (`FEDERATION_PEERS`) |
+| `federation_psi.py` | ECDH private-set-intersection lookups (X25519) with configured peer banks, signed requests (`FEDERATION_PEERS`) |
 | `kafka_adapter.py` | Every decision is published to Kafka with an idempotent producer (`KAFKA_ENABLED`, `KAFKA_BROKERS`); CI tests it against a real broker |
 | `webhooks.py` | Signed (`t=,v1=`) event deliveries to the bank's endpoints, retried with backoff; managed under `/v1/admin/webhooks` |
 | `threeds_rba.py` | Risk decision for an issuer ACS: AReq in, `transStatus` out (`POST /v1/3ds/authentication-risk`) |
@@ -84,8 +84,8 @@
 | `federation_service.py` | Simulated peer mesh; the consortium (`consortium.py`) is the real exchange |
 | `mobile_sdk.py` | In-memory sessions; the session SDK (`session_intel.py`) replaces it |
 
-## Not wired
+## Removed in 2.8
 
-`alert_routing.py`, `backup_restore.py` (SQLite only; use `infra/backup/`), `device_fingerprint_v2.py`, `graphql_schema.py`, `tenant_rate_limiter.py` (limits now live in `shared_state.py`).
-
-`api_gateway.py`, `audit_export.py` and `chargeback.py` are imported by a few admin endpoints but have not been reviewed; none is reachable from scoring.
+`alert_routing.py`, `backup_restore.py` (use `infra/backup/`), `device_fingerprint_v2.py`, `graphql_schema.py`,
+`tenant_rate_limiter.py` (limits live in `shared_state.py`), `federation_peer.py` and `api_gateway.py` were never
+connected to the running service; they are deleted. `audit_export.py` and `chargeback.py` back admin endpoints.

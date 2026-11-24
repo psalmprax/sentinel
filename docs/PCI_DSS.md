@@ -55,24 +55,21 @@ Firewalls and network segmentation to protect cardholder data.
 Primary Account Numbers (PANs) must be rendered unreadable.
 
 ### SentinelNG Implementation
-- **PANs are NEVER stored** — only SHA-256 hashes
-- **BVN numbers** used only for verification, not stored raw
-- **API keys** hashed before database storage
-- **Device IDs** hashed with SHA-256
+- **PANs are never stored.** The 3-D Secure endpoint replaces the card number with a keyed token
+  (HMAC-SHA256 with `THREEDS_PAN_KEY`) before anything is scored or stored; without the key in production it
+  answers 503 rather than handle PANs.
+- **National IDs and phone numbers** (BVN, NIN, Ghana Card, SA ID...) are stored only as keyed hashes
+  (`ONBOARDING_HASH_KEY`); phones, e-mails and IPs in entity links likewise (`ENTITY_LINK_PEPPER`). Both keys
+  are required in production and are separate from API keys.
+- **Customer profiles** used for regulatory filings are encrypted with AES-256-GCM (`CUSTOMER_DATA_KEYS`).
+- **API keys** are stored as SHA-256 hashes and compared in constant time.
+- Device IDs are opaque identifiers chosen by the bank's app; SentinelNG does not derive them from hardware.
 
 ### Files
-- `app/security.py` — API key validation
-- `app/biometric_adapter.py` — BVN hash handling
-- `app/device_fingerprint_v2.py` — Device hash generation
-
-### Evidence
-```python
-# API keys are hashed (security.py)
-key_hash = hashlib.sha256(api_key.encode()).hexdigest()
-
-# Device IDs are hashed (device_fingerprint_v2.py)
-composite = hashlib.sha256(raw.encode()).hexdigest()
-```
+- `app/threeds_rba.py` — `pan_token()`
+- `app/onboarding_intel.py`, `app/entity_resolution.py`, `app/config.py` (`hashing_key`) — keyed hashes
+- `app/customer_profiles.py` — profile encryption
+- `app/api_key_manager.py`, `app/security.py` — key hashing and validation
 
 ---
 
@@ -82,15 +79,16 @@ composite = hashlib.sha256(raw.encode()).hexdigest()
 Limit access to system components and cardholder data by business need-to-know.
 
 ### SentinelNG Implementation
-- **API Key authentication** on all endpoints
-- **JWT tokens** with role-based claims (analyst, admin)
-- **Rate limiting** per client tier (Free/Standard/Premium/Unlimited)
-- **Multi-tenant isolation** (bank_id scoping)
+- **API keys with scopes** (`read`, `write`, `admin`, `score`) on every endpoint; analysts can sign in with
+  OIDC (asymmetric tokens only).
+- **Rate limiting** per API key, shared across replicas through Redis.
+- **Multi-tenant isolation**: every query made with a bank's credential is filtered to that bank's rows, new
+  rows are stamped with it, and deployment-wide settings need a platform credential.
 
 ### Files
-- `app/security.py` — Auth middleware
-- `app/api_gateway.py` — JWT + rate limiting
-- `app/tenant_service.py` — Tenant context isolation
+- `app/security.py` — authentication, scopes, OIDC verification
+- `app/shared_state.py`, `app/main.py` — rate limiting
+- `app/tenancy.py` — row-level tenant isolation and platform-only routes
 
 ---
 

@@ -10,7 +10,6 @@ import pytest
 
 from app.config import ConfigurationError, validate_production_config
 from app.security import _master_key_candidates, verify_api_key  # noqa: F401
-from app.api_gateway import JWTManager
 
 
 class TestMasterKeyRotation:
@@ -33,68 +32,6 @@ class TestMasterKeyRotation:
         monkeypatch.delenv("SENTINEL_API_KEY_PREVIOUS", raising=False)
         monkeypatch.setenv("SENTINEL_API_KEY", "only-key")
         assert _master_key_candidates() == ["only-key"]
-
-
-class TestJWTRotation:
-    def _token(self, secret: str, kid: str | None) -> str:
-        header = {"alg": "HS256", "typ": "JWT"}
-        if kid is not None:
-            header["kid"] = kid
-        payload = {"sub": "1", "bank_code": "T", "exp": 4102444800}
-        h = base64.urlsafe_b64encode(json.dumps(header).encode()).rstrip(b"=").decode()
-        p = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
-        sig = base64.urlsafe_b64encode(
-            hmac.new(secret.encode(), f"{h}.{p}".encode(), hashlib.sha256).digest()
-        ).rstrip(b"=").decode()
-        return f"{h}.{p}.{sig}"
-
-    def test_current_key_token_verifies(self, monkeypatch):
-        monkeypatch.setenv("JWT_SECRET", "current-secret-32-characters-long!!")
-        monkeypatch.delenv("JWT_SECRET_PREVIOUS", raising=False)
-        mgr = JWTManager()
-        token = self._token("current-secret-32-characters-long!!", None)
-        assert mgr.verify_token(token) is not None
-
-    def test_kid_routed_to_previous_secret(self, monkeypatch):
-        monkeypatch.setenv("JWT_SECRET", "current-secret-32-characters-long!!")
-        monkeypatch.setenv("JWT_SECRET_PREVIOUS", "previous-secret-32-chars-old!!!!")
-        mgr = JWTManager()
-        old_token = self._token("previous-secret-32-chars-old!!!!", "jwt-v1")
-        payload = mgr.verify_token(old_token)
-        assert payload is not None and payload["bank_code"] == "T"
-
-    def test_retired_kid_rejected_without_overlap(self, monkeypatch):
-        monkeypatch.setenv("JWT_SECRET", "current-secret-32-characters-long!!")
-        monkeypatch.delenv("JWT_SECRET_PREVIOUS", raising=False)
-        mgr = JWTManager()
-        stale = self._token("whatever", "jwt-v1")
-        assert mgr.verify_token(stale) is None
-
-    def test_wrong_signature_always_rejected(self, monkeypatch):
-        monkeypatch.setenv("JWT_SECRET", "current-secret-32-characters-long!!")
-        monkeypatch.setenv("JWT_SECRET_PREVIOUS", "previous-secret-32-chars-old!!!!")
-        mgr = JWTManager()
-        forged = self._token("attacker-secret-32-characters-long!", "jwt-v2")
-        assert mgr.verify_token(forged) is None
-
-    def test_created_tokens_carry_kid(self):
-        mgr = JWTManager()
-        mgr.secret = "x" * 40
-        token = mgr.create_token(bank_id=1, bank_code="TB")
-        header_b64 = token.split(".")[0]
-        header = json.loads(base64.urlsafe_b64decode(header_b64 + "=" * (-len(header_b64) % 4)))
-        assert header.get("kid") == "jwt-v2"
-
-    def test_short_previous_secret_rejected_in_production(self, monkeypatch):
-        from app import api_gateway as ag
-        monkeypatch.setenv("ENV", "production")
-        monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
-        monkeypatch.setenv("ATTACHMENT_DIR", "/var/lib/sentinel/attachments")
-        monkeypatch.setenv("MODEL_DIR", "/var/lib/sentinel/models")
-        monkeypatch.setenv("JWT_SECRET", "current-secret-32-characters-long!!")
-        monkeypatch.setenv("JWT_SECRET_PREVIOUS", "short")
-        with pytest.raises(ValueError, match="JWT_SECRET_PREVIOUS"):
-            ag.JWTManager()
 
 
 def _pair(tmp_path, name="client", days=365):
