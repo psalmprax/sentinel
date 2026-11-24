@@ -6,14 +6,37 @@ Checks per document:
 - Parses as YAML; has apiVersion, kind, metadata.name
 - Deployment/StatefulSet: selector.matchLabels matches template labels;
   containers declare probes referencing declared ports; images are pinned
-  (no :latest)
+  (no :latest); application images carry the release version (APP_VERSION); every container
+  has resource limits
+- Helm values/Chart and the Go edge's version match APP_VERSION
 - Service: selector matches at least one workload's labels in the same file
 Exits non-zero on any failure so CI can gate on it.
 """
+import re
 import sys
 from pathlib import Path
 
 import yaml
+
+# The release the manifests must deploy: the core's APP_VERSION. Every application image carries it.
+APP_VERSION = re.search(r'APP_VERSION = "([^"]+)"', (Path(__file__).resolve().parent.parent
+                                                      / "sentinel-ng-core/app/config.py").read_text()).group(1)
+APP_IMAGES = {"backend", "worker", "gateway", "frontend", "go-ingestion"}
+
+
+class _NoDuplicateKeys(yaml.SafeLoader):
+    """YAML keeps the last of two equal keys without a word; in a manifest that silently drops settings."""
+
+
+def _mapping(loader, node, deep=False):
+    keys = [loader.construct_object(k, deep=deep) for k, _ in node.value]
+    dupes = sorted({str(k) for k in keys if keys.count(k) > 1})
+    if dupes:
+        raise yaml.constructor.ConstructorError(None, None, f"duplicate keys {dupes}", node.start_mark)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep)
+
+
+_NoDuplicateKeys.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 
 def fail(msg: str, errors: list):
@@ -26,7 +49,7 @@ def validate_file(path: Path) -> list:
     service_selectors = []  # (service_name, selector)
 
     try:
-        docs = [d for d in yaml.safe_load_all(path.read_text()) if d]
+        docs = [d for d in yaml.load_all(path.read_text(), Loader=_NoDuplicateKeys) if d]
     except yaml.YAMLError as exc:
         return [f"{path.name}: invalid YAML: {exc}"]
 
@@ -52,6 +75,11 @@ def validate_file(path: Path) -> list:
                 image = c.get("image", "")
                 if image.endswith(":latest") or ":" not in image.split("/")[-1]:
                     fail(f"{ref}: container '{c.get('name')}' image not pinned: {image}", errors)
+                repo, _, tag = image.rpartition(":")
+                if repo.split("/")[-1] in APP_IMAGES and tag != APP_VERSION:
+                    fail(f"{ref}: {image} is not the release being shipped ({APP_VERSION})", errors)
+                if not (c.get("resources") or {}).get("limits"):
+                    fail(f"{ref}: container '{c.get('name')}' has no resource limits", errors)
                 for p in c.get("ports", []) or []:
                     ports.add(p.get("containerPort"))
                 for probe_key in ("livenessProbe", "readinessProbe"):
@@ -87,9 +115,25 @@ def validate_file(path: Path) -> list:
     return errors
 
 
+def release_errors() -> list:
+    """Helm and the Go edge must describe the same release as the core."""
+    errors = []
+    root = Path(__file__).resolve().parent.parent
+    values = yaml.safe_load((root / "infra/helm/sentinel-ng/values.yaml").read_text())
+    chart = yaml.safe_load((root / "infra/helm/sentinel-ng/Chart.yaml").read_text())
+    if str(values.get("image", {}).get("tag")) != APP_VERSION:
+        errors.append(f"helm values image.tag {values.get('image', {}).get('tag')} != {APP_VERSION}")
+    if str(chart.get("appVersion")) != APP_VERSION:
+        errors.append(f"helm Chart appVersion {chart.get('appVersion')} != {APP_VERSION}")
+    go = re.search(r'serviceVersion = "([^"]+)"', (root / "sentinel-ng-go/main.go").read_text())
+    if not go or go.group(1) != APP_VERSION:
+        errors.append(f"Go edge serviceVersion {go.group(1) if go else '?'} != {APP_VERSION}")
+    return errors
+
+
 def main() -> int:
     base = Path(__file__).parent / "k8s"
-    all_errors = []
+    all_errors = release_errors()
     files = sorted(base.glob("*.yaml")) if base.exists() else []
     if not files:
         print("No manifests found under infra/k8s")

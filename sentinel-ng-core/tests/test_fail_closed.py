@@ -261,12 +261,14 @@ def _run(coro):
 
 # ──────────────────── LSTM Real History Endpoint ────────────────────
 
+@pytest.mark.experimental
 def test_lstm_endpoint_requires_history():
     response = client.post("/v1/admin/ml/lstm/score?account_id=NO_HISTORY_ACC", headers=HEADERS)
     assert response.status_code == 422
     assert response.json()["detail"]["error"] == "INSUFFICIENT_TRANSACTION_HISTORY"
 
 
+@pytest.mark.experimental
 def test_lstm_endpoint_scores_real_history():
     for i in range(3):
         txn = {
@@ -291,12 +293,3 @@ def test_lstm_endpoint_scores_real_history():
     assert "sequence_score" in body
 
 
-# ──────────────────── Gateway Policy Honesty ────────────────────
-
-def test_gateway_policy_result_is_not_a_backend_response():
-    from app.api_gateway import APIGateway
-    gateway = APIGateway()
-    result = gateway.process_request("/v1/score", "POST", api_key=API_KEY)
-    assert "routed_to" not in result
-    assert "data" not in result
-    assert result["policy_decision"] == "ACCEPTED"

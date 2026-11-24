@@ -2,9 +2,8 @@
 
 **AI-Powered Real-Time Fraud Detection Platform for African Banking**
 
-[![Score](https://img.shields.io/badge/Platform%20Score-95%2F100-brightgreen)](docs/ARCHITECTURE.md)
 [![License](https://img.shields.io/badge/License-Proprietary-blue)](#)
-[![Go](https://img.shields.io/badge/Go-1.21-00ADD8)](sentinel-ng-go/)
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8)](sentinel-ng-go/)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB)](sentinel-ng-core/)
 [![Kubernetes](https://img.shields.io/badge/K8s-Ready-326CE5)](infra/k8s/)
 
@@ -34,29 +33,30 @@ SentinelNG is a dual-stack fraud detection platform built for Nigerian banks and
 ## Architecture
 
 ```
-┌─────────────┐     ┌─────────────┐     ┌──────────────┐
-│  Mobile/Web  │────▶│  Go Edge    │────▶│  NATS/Kafka  │
-│   Clients    │     │  (Fiber)    │     │   Streaming  │
-└─────────────┘     │  Port 8081  │     └──────┬───────┘
-                    └──────┬──────┘            │
-                           │                   ▼
-                    ┌──────▼──────┐     ┌──────────────┐
-                    │  PostgreSQL │◀────│ Python Core  │
-                    │  Database   │     │  (FastAPI)   │
-                    └─────────────┘     │  Port 8000   │
-                                        └──────┬───────┘
-                                               │
-                              ┌────────────────┼────────────────┐
-                              ▼                ▼                ▼
-                        ┌──────────┐    ┌──────────┐    ┌──────────┐
-                        │ ML/AI    │    │ Admin    │    │ Federation│
-                        │ Scoring  │    │ Dashboard│    │ Service  │
-                        └──────────┘    └──────────┘    └──────────┘
+ Bank channels (mobile, web, USSD, branch, core banking)
+        │ POST /v1/score                       │ POST /ingest/score   (optional fast path)
+        ▼                                      ▼
+┌───────────────────────┐            ┌──────────────────┐
+│ Python Core (FastAPI) │            │ Go Edge (Fiber)  │  rules only; alerts (score ≥ 20) go to the
+│ full decision, :8000  │            │ :8081            │  core over NATS for investigation
+└──────────┬────────────┘            └────────┬─────────┘
+           │                                  │
+           ▼                                  ▼
+     PostgreSQL ◀──── NATS / Kafka ◀──── outbox events
+           │
+   ML models · cases · consortium · recall · regulatory filings · analyst console
 ```
+
+**Which entry point.** `POST /v1/score` on the core is the full decision: rules, ML, mule and inbound
+checks, consortium intelligence, scam wording, payee checks, customer warnings, holds and recall. The Go
+edge is a rules-only fast path for very high volumes (it checks amounts, velocity, freezes, lists and
+limits, in under 100 ms). It does not run the mule, consortium, scam-wording or warning checks, and only its
+alerts reach the core. Route customer payments to `/v1/score`; use the edge only for channels where that
+trade-off is acceptable. The edge has its own keys (`EDGE_API_KEYS`), never the core's master key.
 
 | Component | Technology | Purpose |
 |-----------|------------|---------|
-| **Edge Ingestion** | Go + Fiber | Sub-100ms transaction scoring |
+| **Edge Ingestion** | Go + Fiber | Optional rules-only fast path (sub-100 ms) |
 | **Core API** | Python + FastAPI | AI investigation, admin, federation |
 | **ML Engine** | XGBoost, scikit-learn | Ensemble fraud classification |
 | **Message Broker** | NATS + Kafka | Real-time streaming & durable replay |
@@ -251,7 +251,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | PaySim Loader | `paysim_loader.py` | African mobile money data (6.3M transactions) |
 | H2O AutoML | `h2o_adapter.py` | Automatic best-model selection |
 | Real-Time Trainer | `realtime_trainer.py` | Self-improving from analyst feedback |
-| A/B Testing | `ab_testing.py` | Canary model deployments with auto-rollback |
+| Champion/challenger | `model_registry.py`, `shadow_replay.py` | Train, compare on held-out outcomes, replay history, promote or roll back |
 
 ### Analysis & Intelligence
 
@@ -273,7 +273,6 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | 3DS risk-based authentication | `threeds_rba.py` | Issuer ACS risk decision for EMV 3DS 2.2 AReqs (`POST /v1/3ds/authentication-risk`) |
 | Biometric Adapter | `biometric_adapter.py` | Face ID, fingerprint, voice, BVN verification |
 | Mobile SDK | `mobile_sdk.py` | Bank app integration, push notifications |
-| Device Fingerprint v2 | `device_fingerprint_v2.py` | Canvas/audio/WebGL fingerprinting |
 | Core Banking | `core_banking_adapter.py` | Transaction reversal integration |
 | OAuth2 Provider | `oauth2.py` | OAuth2/OIDC for bank integrations |
 | Webhooks | `webhooks.py` | External notification system |
@@ -287,11 +286,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | API Key Manager | `api_key_manager.py` | API key rotation and management |
 | Metrics Service | `metrics.py` | Dashboard fraud trends and stats |
 | Case Management | `case_management.py` | Investigation workflow system |
-| Alert Routing | `alert_routing.py` | Route alerts by severity/channel |
-| Tenant Rate Limiter | `tenant_rate_limiter.py` | Redis-based per-tenant rate limiting |
 | IP Allowlist | `ip_allowlist.py` | IP-based access control middleware |
-| Backup/Restore | `backup_restore.py` | Database backup automation |
-| GraphQL Schema | `graphql_schema.py` | GraphQL API support |
 
 ### Admin & Compliance
 
@@ -302,7 +297,6 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | Chargeback Mgmt | `chargeback.py` | MC/Visa/Verve chargeback lifecycle |
 | Audit Export | `audit_export.py` | CSV reports and executive summaries |
 | CBN Reporter | `cbn_reporter.py` | CBN-F-102 regulatory CSV export |
-| API Gateway | `api_gateway.py` | JWT auth, rate limiting, edge cache |
 | Notifications | `notifications.py` | SMS/email fraud alerts |
 | WebSockets | `websockets.py` | Real-time push alerts |
 
@@ -318,7 +312,9 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `NATS_URL` | NATS broker URL | `nats://localhost:4223` |
 | `KAFKA_BROKERS` | Kafka broker addresses | `localhost:9092` |
 | `REDIS_URL` | Redis connection URL | `redis://localhost:6380/0` |
-| `JWT_SECRET` | JWT signing secret | auto-generated |
+| `ONBOARDING_HASH_KEY` | Keys the hashes of national IDs and phones (32+ chars, required in production) | — |
+| `ENTITY_LINK_PEPPER` | Keys the hashes of phones, e-mails and IPs in entity links (32+ chars, required in production) | — |
+| `MODEL_SIGNING_KEY` | Signs trained models; unsigned ones are not loaded (32+ chars, required in production) | — |
 | `JWT_TTL_HOURS` | JWT token expiry (hours) | `24` |
 | `CORS_ALLOWED_ORIGINS` | Explicit comma-separated trusted origins (`*` refused in production) | `http://localhost:7400` |
 | `TRUSTED_PROXY_HOPS` | Reverse proxies in front of the core whose `X-Forwarded-For` entry is trusted | `0` |
@@ -392,7 +388,6 @@ sentinel/
 │       ├── federation_service.py
 │       ├── multi_tenant.py    # Multi-bank models
 │       ├── tenant_api.py      # Tenant-aware endpoints
-│       ├── api_gateway.py      # JWT + rate limiting
 │       ├── kafka_adapter.py    # Kafka streaming
 │       ├── threeds_rba.py      # 3DS 2.2 risk-based authentication (issuer ACS)
 │       ├── biometric_adapter.py
@@ -409,13 +404,9 @@ sentinel/
 │       ├── api_key_manager.py # API key rotation
 │       ├── metrics.py         # Dashboard metrics
 │       ├── case_management.py # Investigation workflow
-│       ├── alert_routing.py   # Alert routing rules
-│       ├── tenant_rate_limiter.py
 │       ├── ip_allowlist.py    # IP access control
 │       ├── oauth2.py          # OAuth2/OIDC provider
 │       ├── webhooks.py        # External notifications
-│       ├── backup_restore.py  # Database backup
-│       ├── graphql_schema.py  # GraphQL API
 │       └── migrations.py       # Schema migrations
 ├── sentinel-ng-go/            # Go high-throughput ingestion
 │   ├── main.go                # Server, auth, rate limits, shutdown

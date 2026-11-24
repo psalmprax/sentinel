@@ -35,6 +35,8 @@ import time
 from sqlalchemy import Column, LargeBinary
 from sqlmodel import Field, Session, SQLModel, select
 
+from . import artifact_signing
+
 logger = logging.getLogger("sentinel.models")
 
 REGISTRY_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models")) / "registry"  # nosec B108 - legacy location; see config.py
@@ -63,6 +65,7 @@ class ModelVersion(SQLModel, table=True):
     features: str = "[]"
     path: Optional[str] = None
     sha256: Optional[str] = None
+    signature: Optional[str] = Field(default=None, max_length=64)   # HMAC with MODEL_SIGNING_KEY (artifact_signing)
     notes: Optional[str] = None
     # The serialised model itself, so every replica loads the same bytes (a file on one pod's
     # disk is invisible to the others). ``path`` remains for models trained before 2.6.
@@ -285,6 +288,7 @@ class ModelRegistry:
                                 "top_features": importances, "holdout": "newest 25% (out-of-time)",
                                 "drift_reference": drift_reference}),
             features=json.dumps(feature_names(codes)), path=None, sha256=digest, notes=note, artifact=blob,
+            signature=artifact_signing.sign(version, blob),
         )
         session.add(mv)
         session.commit()
@@ -370,6 +374,8 @@ class ModelRegistry:
                     logger.error("Champion %s has no stored artifact; scoring without it", mv.version)
                 elif hashlib.sha256(blob).hexdigest() != mv.sha256:
                     logger.error("Model %s failed its integrity check; not loading it", mv.version)
+                elif (refused := artifact_signing.check(mv.version, blob, mv.signature)) is not None:
+                    logger.error("Model %s not loaded: %s", mv.version, refused)
                 else:
                     import joblib
 

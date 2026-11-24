@@ -56,7 +56,7 @@ class MetricsService:
         self._safe(self.redis.hincrby, minute_key, f"action:{action}", 1)
         self._safe(self.redis.expire, minute_key, 86400)
 
-        day = datetime.utcnow().strftime("%Y-%m-%d")
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self._safe(self.redis.incr, f"fraud:day:{day}:total")
         if action in ("ACCOUNT_FREEZE", "BLOCK"):
             self._safe(self.redis.incr, f"fraud:day:{day}:blocked")
@@ -177,9 +177,9 @@ class MetricsService:
         from .database import engine
         from .models import RiskAssessment
 
-        start = (datetime.utcnow() - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+        start = (datetime.now(timezone.utc) - timedelta(days=days - 1)).strftime("%Y-%m-%d")
         buckets = {
-            (datetime.utcnow() - timedelta(days=d)).strftime("%Y-%m-%d"): {"total": 0, "blocked": 0, "flagged": 0}
+            (datetime.now(timezone.utc) - timedelta(days=d)).strftime("%Y-%m-%d"): {"total": 0, "blocked": 0, "flagged": 0}
             for d in range(days)
         }
         with Session(engine) as session:

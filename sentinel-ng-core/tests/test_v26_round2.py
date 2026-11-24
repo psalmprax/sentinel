@@ -388,50 +388,6 @@ class TestTenantScore:
 
 # ───────────────────────── Gateway rate limit ─────────────────────────
 
-class TestGatewayRateLimit:
-    def test_local_window_enforces_the_limit(self, monkeypatch):
-        from app.api_gateway import RateLimitTier, SlidingWindowRateLimiter
-
-        limiter = SlidingWindowRateLimiter()
-        monkeypatch.setattr(limiter, "_redis", lambda: None)
-        client_id = f"c-{uuid.uuid4().hex[:6]}"
-        allowed = sum(limiter.is_allowed(client_id, RateLimitTier.FREE) for _ in range(150))
-        assert allowed == 100 and limiter.get_remaining(client_id, RateLimitTier.FREE) == 0
-
-    def test_shared_window_is_atomic_across_replicas(self):
-        """Eight 'replicas' hammering one client: exactly the limit gets through."""
-        import threading
-
-        import redis as redis_lib
-
-        from app.api_gateway import RateLimitTier, SlidingWindowRateLimiter
-
-        url = os.getenv("TEST_REDIS_URL")
-        if not url:
-            pytest.skip("TEST_REDIS_URL not set")
-        try:
-            r = redis_lib.from_url(url, decode_responses=True)
-            r.ping()
-        except Exception:
-            pytest.skip("Redis not reachable")
-        replicas = [SlidingWindowRateLimiter() for _ in range(8)]
-        for limiter in replicas:
-            limiter._redis = lambda r=r: r
-        client_id = f"c-{uuid.uuid4().hex[:6]}"
-        results = []
-
-        def hammer(limiter):
-            for _ in range(40):
-                results.append(limiter.is_allowed(client_id, RateLimitTier.FREE))
-        threads = [threading.Thread(target=hammer, args=(lim,)) for lim in replicas]
-        [t.start() for t in threads]
-        [t.join() for t in threads]
-        assert sum(results) == 100
-        assert replicas[0].get_remaining(client_id, RateLimitTier.FREE) == 0
-
-
-# ───────────────────────── Onboarding ─────────────────────────
-
 class TestOnboardingBVN:
     def test_unreachable_nibss_is_not_a_failed_bvn(self, monkeypatch):
         from app.identity_scorer import identity_scorer

@@ -20,6 +20,7 @@ unlabelled payments are left out, because fraud is often reported weeks later.
 from __future__ import annotations
 
 import csv
+import os
 import re
 import io
 import json
@@ -61,6 +62,16 @@ class PilotOutcome(SQLModel, table=True):
 
 TRUE = {"1", "true", "yes", "y", "alert", "alerted", "flagged", "fraud", "block", "blocked", "review", "decline"}
 MAX_ROWS = 500_000
+MAX_UPLOAD_BYTES = int(os.getenv("PILOT_MAX_UPLOAD_MB", "100")) * 1024 * 1024
+
+
+def _upload(file: UploadFile) -> bytes:
+    """The uploaded file, refused before it is all in memory if it is over the limit."""
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"File is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB: "
+                                                    "split it, or raise PILOT_MAX_UPLOAD_MB")
+    return data
 
 
 def _rows(content: bytes, mapping: Dict[str, str]) -> List[Dict[str, str]]:
@@ -278,12 +289,12 @@ router = APIRouter(prefix="/v1/admin/pilot", tags=["Pilot"], dependencies=[Depen
 
 
 @router.get("/readiness")
-async def pilot_readiness(session: Session = Depends(get_session)):
+def pilot_readiness(session: Session = Depends(get_session)):
     return readiness(session)
 
 
 @router.post("/history", status_code=201)
-async def import_history(file: UploadFile = File(...), mapping: Optional[str] = Form(None),
+def import_history(file: UploadFile = File(...), mapping: Optional[str] = Form(None),
                          default_currency: Optional[str] = Form(None, max_length=3),
                          session: Session = Depends(get_session)):
     """Past payments (CSV) so profiles work from day one. Columns default to SentinelNG's names
@@ -298,7 +309,7 @@ async def import_history(file: UploadFile = File(...), mapping: Optional[str] = 
     fields = ["transaction_id", "sender_id", "receiver_id", "amount", "currency", "channel", "timestamp",
               "direction", "description", "receiver_bank_code", "session_id"]
     try:
-        rows = _rows(await file.read(), _mapping(mapping, fields))
+        rows = _rows(_upload(file), _mapping(mapping, fields))
     except (ValueError, UnicodeDecodeError) as exc:
         raise HTTPException(422, str(exc))
     added = skipped = 0
@@ -356,12 +367,12 @@ async def import_history(file: UploadFile = File(...), mapping: Optional[str] = 
 
 
 @router.post("/incumbent", status_code=201)
-async def import_incumbent(file: UploadFile = File(...), mapping: Optional[str] = Form(None),
+def import_incumbent(file: UploadFile = File(...), mapping: Optional[str] = Form(None),
                            session: Session = Depends(get_session)):
     """The current system's decisions (CSV): transaction_id, and alerted (yes/no) or action, plus score and
     latency_ms when available."""
     try:
-        rows = _rows(await file.read(), _mapping(mapping, ["transaction_id", "alerted", "action", "score", "latency_ms"]))
+        rows = _rows(_upload(file), _mapping(mapping, ["transaction_id", "alerted", "action", "score", "latency_ms"]))
     except (ValueError, UnicodeDecodeError) as exc:
         raise HTTPException(422, str(exc))
     saved = 0
@@ -380,12 +391,12 @@ async def import_incumbent(file: UploadFile = File(...), mapping: Optional[str] 
 
 
 @router.post("/outcomes", status_code=201)
-async def import_outcomes(file: UploadFile = File(...), mapping: Optional[str] = Form(None),
+def import_outcomes(file: UploadFile = File(...), mapping: Optional[str] = Form(None),
                           session: Session = Depends(get_session)):
     """Confirmed outcomes from the bank (CSV): transaction_id, outcome (fraud / legitimate), and loss_amount,
     recovered_amount and confirmed_at when known."""
     try:
-        rows = _rows(await file.read(), _mapping(mapping, ["transaction_id", "outcome", "loss_amount",
+        rows = _rows(_upload(file), _mapping(mapping, ["transaction_id", "outcome", "loss_amount",
                                                            "recovered_amount", "confirmed_at"]))
     except (ValueError, UnicodeDecodeError) as exc:
         raise HTTPException(422, str(exc))
@@ -406,7 +417,7 @@ async def import_outcomes(file: UploadFile = File(...), mapping: Optional[str] =
 
 
 @router.get("/comparison")
-async def pilot_comparison(days: int = Query(90, ge=1, le=730), maturity_days: int = Query(30, ge=0, le=180),
+def pilot_comparison(days: int = Query(90, ge=1, le=730), maturity_days: int = Query(30, ge=0, le=180),
                            format: str = Query("json", pattern="^(json|md)$"),
                            bank: str = Query("the bank", max_length=80), session: Session = Depends(get_session)):
     result = comparison(session, days, maturity_days)

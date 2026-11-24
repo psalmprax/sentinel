@@ -26,9 +26,30 @@ spec:
                 path: tls.key
               - key: ca.crt
                 path: ca.crt
+      # redis-server is started directly (no entrypoint), so without this it ran as root. fsGroup makes the
+      # existing /data volume writable for the redis user (uid 999, group 1000 in the alpine image).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: redis
           image: redis:7.4.2-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
           command: ["redis-server"]
           args:
             - "--appendonly"

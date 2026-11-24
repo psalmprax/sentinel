@@ -93,6 +93,7 @@ async def process_risk_alert(msg):
         await broker.publish_event("sentinel.customer.alert", {
             "type": "FRAUD_ALERT",
             "account_id": account_id,
+            "tenant_id": payload.get("tenant_id"),   # sockets only deliver it to that bank (and the platform)
             "transaction_id": txn_id,
             "risk_score": score,
             "action": action_enum.value,

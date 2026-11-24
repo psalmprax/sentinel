@@ -24,7 +24,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: sentinel-go
-        image: sentinel-registry.local/go-ingestion:2.0.1
+        image: sentinel-registry.local/go-ingestion:2.8.0
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8081
@@ -42,11 +42,14 @@ spec:
             secretKeyRef:
               name: sentinel-secrets
               key: redis-url
-        - name: SENTINEL_API_KEY
+        # The edge's own key(s), comma-separated: it scores payments and nothing else. The edge no longer
+        # holds the core master key. Upgrading: set edge-api-keys to the current sentinel-api-key, move
+        # channels to a new edge key, then drop the old one.
+        - name: EDGE_API_KEYS
           valueFrom:
             secretKeyRef:
               name: sentinel-secrets
-              key: sentinel-api-key
+              key: edge-api-keys
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true

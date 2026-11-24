@@ -133,6 +133,9 @@ spec:
             requests:
               memory: "128Mi"
               cpu: "100m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
 
 ---
 
@@ -156,7 +159,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: sentinel-registry.local/backend:2.0.1
+          image: sentinel-registry.local/backend:2.8.0
           ports:
             - containerPort: 8000
           env:
@@ -172,11 +175,21 @@ spec:
                 secretKeyRef:
                   name: sentinel-dr-secrets
                   key: sentinel-api-key
-            - name: JWT_SECRET
+            - name: ONBOARDING_HASH_KEY
               valueFrom:
                 secretKeyRef:
                   name: sentinel-dr-secrets
-                  key: jwt-secret
+                  key: onboarding-hash-key
+            - name: ENTITY_LINK_PEPPER
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: entity-link-pepper
+            - name: MODEL_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: model-signing-key
             - name: ENV
               value: "standby"
             - name: READONLY_MODE

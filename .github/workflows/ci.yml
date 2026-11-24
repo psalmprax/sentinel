@@ -28,6 +28,16 @@ jobs:
           SENTINEL_LLM_PROVIDER: test
           SENTINEL_API_KEY: test-only-api-key
         run: python3 -m pytest tests/ -q
+      - name: Tests as production runs them (experimental features off)
+        # The suite above enables experimental features. This catches a real feature that is switched
+        # off in production, as /v1/identity/onboard was until 2.8.
+        working-directory: sentinel-ng-core
+        env:
+          ENV: test
+          SENTINEL_LLM_PROVIDER: test
+          SENTINEL_API_KEY: test-only-api-key
+          SENTINEL_EXPERIMENTAL: "false"
+        run: python3 -m pytest tests/ -q -m "not experimental"
 
   api-fuzz:
     # Generated requests against every operation in the OpenAPI document; any 5xx (other than a provider

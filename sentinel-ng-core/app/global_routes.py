@@ -27,7 +27,7 @@ class RatesIn(BaseModel):
 
 
 @router.put("/v1/admin/fx/rates")
-async def publish_rates(body: RatesIn, request: Request, session: Session = Depends(get_session)):
+def publish_rates(body: RatesIn, request: Request, session: Session = Depends(get_session)):
     """Publish the exchange rates every replica converts with (e.g. daily from treasury)."""
     from .audit import AuditAction, audit_logger
     from .fx import fx_service
@@ -43,7 +43,7 @@ async def publish_rates(body: RatesIn, request: Request, session: Session = Depe
 
 
 @router.get("/v1/admin/fx/rates")
-async def current_rates():
+def current_rates():
     from .fx import fx_service, reporting_currency
 
     current = fx_service.current()
@@ -56,7 +56,7 @@ async def current_rates():
 
 
 @router.get("/v1/fx/convert")
-async def convert(amount: float, currency: str, to: Optional[str] = None):
+def convert(amount: float, currency: str, to: Optional[str] = None):
     from .fx import fx_service
 
     result = fx_service.convert(amount, currency, to)
@@ -142,7 +142,7 @@ class ClearanceIn(BaseModel):
 
 
 @router.post("/v1/sanctions/clearances", status_code=201)
-async def clear_false_positive(body: ClearanceIn, request: Request, session: Session = Depends(get_session)):
+def clear_false_positive(body: ClearanceIn, request: Request, session: Session = Depends(get_session)):
     """Record that a name is not a given designation, so it isn't stopped again for it."""
     from .audit import AuditAction, audit_logger
     from .sanctions import clear
@@ -160,7 +160,7 @@ async def clear_false_positive(body: ClearanceIn, request: Request, session: Ses
 
 
 @router.get("/v1/sanctions/clearances")
-async def list_clearances(session: Session = Depends(get_session)) -> List[Dict]:
+def list_clearances(session: Session = Depends(get_session)) -> List[Dict]:
     from .sanctions import SanctionsClearance
 
     rows = session.exec(select(SanctionsClearance).order_by(SanctionsClearance.id.desc()).limit(500)).all()
@@ -170,7 +170,7 @@ async def list_clearances(session: Session = Depends(get_session)) -> List[Dict]
 # ─────────────────────────────── Typologies ───────────────────────────────
 
 @router.get("/v1/typologies")
-async def typology_catalogue():
+def typology_catalogue():
     """Every scam and fraud typology the engine knows, with its signals."""
     from dataclasses import asdict
 

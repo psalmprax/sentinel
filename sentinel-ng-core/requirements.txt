@@ -44,7 +44,6 @@ langchain-google-genai==4.5.1
 langchain-openai==1.8.4
 langchain-anthropic==1.7.11
 mcp==1.30.0  # stays on 1.x: CrewAI (requirements-agents.txt) requires mcp<2; app/mcp_server.py runs on both
-strawberry-graphql==0.341.2
 alembic>=1.20.1
 PyJWT[crypto]>=2.15.1
 python-multipart>=0.0.34

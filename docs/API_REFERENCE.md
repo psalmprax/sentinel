@@ -396,30 +396,6 @@ GET /v1/admin/features/{entity_type}/{entity_id}
 
 ---
 
-### A/B Testing
-
-#### Create Experiment
-```http
-POST /v1/admin/ab/create?experiment_id=lstm_v1&challenger_traffic_pct=10
-```
-
-#### Experiment Status
-```http
-GET /v1/admin/ab/{experiment_id}
-```
-
-#### Conclude Experiment
-```http
-POST /v1/admin/ab/{experiment_id}/conclude
-```
-
-#### List All Experiments
-```http
-GET /v1/admin/ab
-```
-
----
-
 ### Audit & Reporting
 
 #### Executive Summary
@@ -453,10 +429,19 @@ POST /v1/admin/chargebacks?transaction_id=TXN_123&card_scheme=mastercard&reason_
 GET /v1/admin/chargebacks?status=FIRST_CHARGEBACK
 ```
 
+#### One chargeback, and the acquirer's representment
+```http
+GET  /v1/admin/chargebacks/{chargeback_id}
+POST /v1/admin/chargebacks/{chargeback_id}/representment   {"evidence": {...}, "representment_amount": 50000}
+```
+
 #### Resolve Chargeback
 ```http
 POST /v1/admin/chargebacks/{chargeback_id}/resolve?winner=ISSUER&notes=Customer refunded
 ```
+`winner`: ISSUER (customer refunded), ACQUIRER, or ACCEPTED (merchant accepts). Chargebacks are stored per
+bank. Unknown id: 404. Resolving one that is already resolved, or a representment after the first stage: 409.
+Unknown scheme or winner: 422.
 
 ---
 
@@ -494,20 +479,6 @@ POST /v1/admin/biometrics/fingerprint/verify?account_id=ACC001
 #### Verify Face ID
 ```http
 POST /v1/admin/biometrics/face/verify?account_id=ACC001
-```
-
----
-
-### API Gateway
-
-#### Gateway Metrics
-```http
-GET /v1/admin/gateway/metrics
-```
-
-#### Generate JWT Token
-```http
-POST /v1/admin/gateway/token?bank_code=zenith&role=analyst&tier=premium
 ```
 
 ---

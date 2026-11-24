@@ -759,7 +759,10 @@ def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, A
             f"({', '.join(opening['flags'][:3]) or 'high risk'})")))
     received = sum(a for _, a in payers) + txn.amount
     if young and len(new_payers) >= 3 and received >= float(rules.get("pass_through_min_amount", 0) or 0):
-        out.append(_reason("NEW_ACCOUNT_COLLECTING", 25, detail=f"An account opened in the last 90 days has received "
+        # Enough on its own for review (30 at three new payers, the default review threshold), more with each
+        # further stranger. At a flat 25 it reached review only with another signal on top.
+        points = min(45, 30 + 5 * (len(new_payers) - 3))
+        out.append(_reason("NEW_ACCOUNT_COLLECTING", points, detail=f"An account opened in the last 90 days has received "
                            f"money from {len(new_payers)} new payers today: the shape of a mule account"))
     elif len(new_payers) >= 5:
         out.append(_reason("INBOUND_FAN_IN", 15, detail=f"Money from {len(new_payers)} new payers in 24 hours"))

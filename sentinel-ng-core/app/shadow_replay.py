@@ -109,6 +109,11 @@ class ShadowReplayService:
 
         if blob is None or hashlib.sha256(blob).hexdigest() != mv.sha256:
             raise RuntimeError(f"Model {mv.version} has no intact stored artifact")
+        from . import artifact_signing
+
+        refused = artifact_signing.check(mv.version, blob, mv.signature)
+        if refused is not None:
+            raise RuntimeError(f"Model {mv.version} is not loaded: {refused}")
         import joblib
 
         bundle = joblib.load(io.BytesIO(blob))

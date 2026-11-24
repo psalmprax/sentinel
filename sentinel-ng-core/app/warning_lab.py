@@ -319,7 +319,7 @@ router = APIRouter(prefix="/v1/admin", tags=["Warnings and scam intelligence"], 
 
 
 @router.get("/warnings/templates")
-async def warning_templates(language: str = Query("en", max_length=16)):
+def warning_templates(language: str = Query("en", max_length=16)):
     """The warnings customers see in one language, with their SMS and USSD forms, and whether the language
     file has been reviewed."""
     from .session_intel import _templates, ussd_text
@@ -350,7 +350,7 @@ class ExperimentIn(BaseModel):
 
 
 @router.post("/warnings/experiments", status_code=201)
-async def create_experiment(body: ExperimentIn, request: Request, session: Session = Depends(get_session)):
+def create_experiment(body: ExperimentIn, request: Request, session: Session = Depends(get_session)):
     """Start an experiment. The first variant is the control (usually with no overrides: today's wording)."""
     from .session_intel import DEFAULT_WARNINGS
 
@@ -374,13 +374,13 @@ async def create_experiment(body: ExperimentIn, request: Request, session: Sessi
 
 
 @router.get("/warnings/experiments")
-async def list_experiments(session: Session = Depends(get_session)):
+def list_experiments(session: Session = Depends(get_session)):
     return {"experiments": [e.model_dump() for e in session.exec(
         select(WarningExperiment).order_by(WarningExperiment.id.desc())).all()]}
 
 
 @router.get("/warnings/experiments/{experiment_id}/results")
-async def experiment_results(experiment_id: int, session: Session = Depends(get_session)):
+def experiment_results(experiment_id: int, session: Session = Depends(get_session)):
     exp = session.get(WarningExperiment, experiment_id)
     if not exp:
         raise HTTPException(404, "No such experiment")
@@ -388,7 +388,7 @@ async def experiment_results(experiment_id: int, session: Session = Depends(get_
 
 
 @router.post("/warnings/experiments/{experiment_id}/stop")
-async def stop_experiment(experiment_id: int, session: Session = Depends(get_session)):
+def stop_experiment(experiment_id: int, session: Session = Depends(get_session)):
     exp = session.get(WarningExperiment, experiment_id)
     if not exp:
         raise HTTPException(404, "No such experiment")
@@ -408,7 +408,7 @@ class ReportsIn(BaseModel):
 
 
 @router.post("/scam-intel/reports", status_code=201)
-async def submit_reports(body: ReportsIn, request: Request, session: Session = Depends(get_session)):
+def submit_reports(body: ReportsIn, request: Request, session: Session = Depends(get_session)):
     """What victims said: complaint text, call notes, scam reports. Personal details are not needed; strip
     them before sending."""
     actor = current_actor(request, None)
@@ -419,7 +419,7 @@ async def submit_reports(body: ReportsIn, request: Request, session: Session = D
 
 
 @router.get("/scam-intel/emerging")
-async def emerging_phrases(days: int = Query(30, ge=1, le=365), min_reports: int = Query(3, ge=2, le=1000),
+def emerging_phrases(days: int = Query(30, ge=1, le=365), min_reports: int = Query(3, ge=2, le=1000),
                            language: Optional[str] = Query(None, max_length=16),
                            session: Session = Depends(get_session)):
     """Candidate scam phrases for an analyst to approve or ignore, each with the language it was found in.
@@ -435,7 +435,7 @@ class PhraseIn(BaseModel):
 
 
 @router.post("/scam-intel/phrases", status_code=201)
-async def approve_phrase(body: PhraseIn, request: Request, session: Session = Depends(get_session)):
+def approve_phrase(body: PhraseIn, request: Request, session: Session = Depends(get_session)):
     """Add a phrase to the scam-narrative lexicon used on every payment."""
     from .typologies import NARRATIVE_POINTS, _fold
 
@@ -454,12 +454,12 @@ async def approve_phrase(body: PhraseIn, request: Request, session: Session = De
 
 
 @router.get("/scam-intel/phrases")
-async def list_phrases(session: Session = Depends(get_session)):
+def list_phrases(session: Session = Depends(get_session)):
     return {"phrases": [p.model_dump() for p in session.exec(select(ScamPhrase).order_by(ScamPhrase.id.desc())).all()]}
 
 
 @router.delete("/scam-intel/phrases/{phrase_id}")
-async def retire_phrase(phrase_id: int, session: Session = Depends(get_session)):
+def retire_phrase(phrase_id: int, session: Session = Depends(get_session)):
     row = session.get(ScamPhrase, phrase_id)
     if not row:
         raise HTTPException(404, "No such phrase")

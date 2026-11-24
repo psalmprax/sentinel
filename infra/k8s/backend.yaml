@@ -31,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: sentinel-backend
-        image: sentinel-registry.local/backend:2.0.1
+        image: sentinel-registry.local/backend:2.8.0
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8000
@@ -49,11 +49,21 @@ spec:
             secretKeyRef:
               name: sentinel-secrets
               key: sentinel-api-key
-        - name: JWT_SECRET
+        - name: ONBOARDING_HASH_KEY
           valueFrom:
             secretKeyRef:
               name: sentinel-secrets
-              key: jwt-secret
+              key: onboarding-hash-key
+        - name: ENTITY_LINK_PEPPER
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: entity-link-pepper
+        - name: MODEL_SIGNING_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: model-signing-key
         - name: REDIS_URL
           valueFrom:
             secretKeyRef:

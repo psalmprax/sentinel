@@ -170,7 +170,7 @@ class RedisCache:
         if self.use_redis:
             try:
                 self.stats["redis_ops"] += 1
-                return self.redis_client.setex(key, ttl, value)
+                return self.redis_client.set(key, value, ex=ttl)
             except Exception:
                 self.stats["connection_failures"] += 1
                 self._fallback_mode()

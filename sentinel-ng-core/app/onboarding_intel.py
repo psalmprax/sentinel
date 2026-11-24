@@ -61,7 +61,9 @@ RISKY_OPENING_SCORE = 50.0
 
 
 def _key() -> bytes:
-    return (os.getenv("ONBOARDING_HASH_KEY") or os.getenv("SENTINEL_API_KEY") or "sentinel-onboarding").encode()
+    from .config import hashing_key
+
+    return hashing_key("ONBOARDING_HASH_KEY")
 
 
 def pseudonym(kind: str, value: Optional[str]) -> Optional[str]:

@@ -86,7 +86,7 @@ def _with_deadline(claim: "FraudClaim") -> dict:
 
 
 @router.post("/")
-async def submit_claim(
+def submit_claim(
     transaction_id: str,
     claimant_account_id: str,
     claim_type: str,
@@ -132,7 +132,7 @@ async def submit_claim(
 
 
 @router.get("/")
-async def list_claims(status: Optional[str] = None, limit: int = Query(100, ge=1, le=1000), session: Session = Depends(get_session)):
+def list_claims(status: Optional[str] = None, limit: int = Query(100, ge=1, le=1000), session: Session = Depends(get_session)):
     """Lists fraud claims newest first, optionally filtered by status."""
     statement = select(FraudClaim)
     if status:
@@ -145,7 +145,7 @@ async def list_claims(status: Optional[str] = None, limit: int = Query(100, ge=1
 
 
 @router.get("/{claim_id}")
-async def get_claim(claim_id: int, session: Session = Depends(get_session)):
+def get_claim(claim_id: int, session: Session = Depends(get_session)):
     """Gets details of a specific fraud claim."""
     claim = session.get(FraudClaim, claim_id)
     if not claim:
@@ -154,7 +154,7 @@ async def get_claim(claim_id: int, session: Session = Depends(get_session)):
 
 
 @router.put("/{claim_id}/resolve")
-async def resolve_claim(
+def resolve_claim(
     claim_id: int,
     new_status: str,
     resolution_notes: str,

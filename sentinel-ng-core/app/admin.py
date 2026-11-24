@@ -20,6 +20,7 @@ from .audit import AuditAction, audit_logger
 from .models import AccountProfile, AccountStatus, RiskAssessment, RiskLevel
 from .decisioning import stored_reasons
 from .security import current_actor
+from . import chargeback as _chargeback_table  # noqa: F401  (registers the chargeback table)
 from .rules_engine import (
     DEFAULT_RULES,
     default_for,
@@ -55,13 +56,13 @@ def _client_ip(request: Request) -> str:
 # ──────────────────────── Console Overview & Feeds ────────────────────────
 
 @router.get("/overview")
-async def console_overview(hours: int = Query(24, ge=1, le=24 * 30), session: Session = Depends(get_session)):
+def console_overview(hours: int = Query(24, ge=1, le=24 * 30), session: Session = Depends(get_session)):
     """KPIs, risk distribution, hourly volume and top flags for the analyst console."""
     return analytics.overview(session, hours=hours)
 
 
 @router.get("/transactions")
-async def list_scored_transactions(
+def list_scored_transactions(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     risk_level: Optional[str] = None,
@@ -75,7 +76,7 @@ async def list_scored_transactions(
 
 
 @router.get("/accounts/frozen")
-async def list_frozen_accounts(session: Session = Depends(get_session)):
+def list_frozen_accounts(session: Session = Depends(get_session)):
     rows = session.exec(select(AccountProfile).where(AccountProfile.status == AccountStatus.FROZEN)).all()
     return {"accounts": [{"account_id": r.account_id, "status": r.status.value if hasattr(r.status, "value") else r.status,
                           "last_activity": r.last_activity} for r in rows]}
@@ -96,7 +97,7 @@ def _sla_state(rep: InvestigationReport, now_iso: str) -> Optional[str]:
 
 
 @router.get("/cases")
-async def get_investigation_cases(
+def get_investigation_cases(
     request: Request,
     status: Optional[str] = Query(None, description="pending | reversed | dismissed"),
     assigned: Optional[str] = Query(None, description="me | unassigned | <analyst name>"),
@@ -256,7 +257,7 @@ async def resolve_case(
     }
 
 @router.post("/cases/{investigation_id}/pause")
-async def pause_case_clock(investigation_id: int, request: Request,
+def pause_case_clock(investigation_id: int, request: Request,
                            reason: str = Query("Waiting for the customer", min_length=3, max_length=200),
                            session: Session = Depends(get_session)):
     """Stop the SLA clock while the case is waiting on someone outside the team (usually the customer)."""
@@ -276,7 +277,7 @@ async def pause_case_clock(investigation_id: int, request: Request,
 
 
 @router.post("/cases/{investigation_id}/resume")
-async def resume_case_clock(investigation_id: int, request: Request, session: Session = Depends(get_session)):
+def resume_case_clock(investigation_id: int, request: Request, session: Session = Depends(get_session)):
     """Restart the SLA clock. The deadline moves out by however long the case was paused."""
     report = session.get(InvestigationReport, investigation_id)
     if not report:
@@ -298,7 +299,7 @@ async def resume_case_clock(investigation_id: int, request: Request, session: Se
 
 
 @router.post("/cases/{investigation_id}/assign")
-async def assign_investigation(
+def assign_investigation(
     investigation_id: int,
     request: Request,
     analyst: Optional[str] = Query(None, max_length=128, description="Analyst to assign; omit to claim it yourself"),
@@ -366,7 +367,7 @@ def _rule_payload(r: SystemRule) -> Dict[str, Any]:
 
 
 @router.get("/rules")
-async def get_system_rules(session: Session = Depends(get_session)):
+def get_system_rules(session: Session = Depends(get_session)):
     """Returns all configurable system rules for the risk engine, with type metadata."""
     seed_default_rules(session)
     rules = [r for r in session.exec(select(SystemRule)).all() if r.category != "shadow"]
@@ -376,7 +377,7 @@ async def get_system_rules(session: Session = Depends(get_session)):
 
 
 @router.put("/rules/{rule_key}")
-async def update_system_rule(
+def update_system_rule(
     rule_key: str,
     request: Request,
     new_value: Optional[str] = Query(None, max_length=256),
@@ -420,7 +421,7 @@ async def update_system_rule(
 
 
 @router.post("/rules/reset")
-async def reset_system_rules(request: Request, session: Session = Depends(get_session)):
+def reset_system_rules(request: Request, session: Session = Depends(get_session)):
     """Restore every built-in rule to its default value."""
     seed_default_rules(session)
     for default in DEFAULT_RULES:
@@ -437,7 +438,7 @@ async def reset_system_rules(request: Request, session: Session = Depends(get_se
 # ──────────────────────── CBN-F-102 Regulatory Reporting ────────────────────────
 
 @router.get("/reports/cbn")
-async def generate_cbn_report(request: Request, session: Session = Depends(get_session)):
+def generate_cbn_report(request: Request, session: Session = Depends(get_session)):
     """
     Generates a CBN-F-102 Anti-Money Laundering compliance report as a downloadable CSV.
     """
@@ -452,7 +453,7 @@ async def generate_cbn_report(request: Request, session: Session = Depends(get_s
 # ──────────────────────── ML Model Management ────────────────────────
 
 @router.post("/ml/train")
-async def train_ml_model(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
+def train_ml_model(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
     """
     Triggers ML model training with synthetic data.
     In production: train on real historical transaction data from Kafka.
@@ -462,7 +463,7 @@ async def train_ml_model(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
     return {"status": "success", "metrics": metrics}
 
 @router.post("/ml/score")
-async def ml_score_transaction(
+def ml_score_transaction(
     amount: float = Query(..., ge=0, le=1e12),
     currency: str = "NGN",
     channel: str = "WEB",
@@ -491,7 +492,7 @@ async def ml_score_transaction(
     return result
 
 @router.get("/ml/status")
-async def ml_model_status():
+def ml_model_status():
     """Returns the current ML model status, provenance, and metadata."""
     from .ml_pipeline import METADATA_PATH
     from .ml_scorer import ml_scorer
@@ -512,7 +513,7 @@ async def ml_model_status():
 # ──────────────────────── Ensemble Scoring ────────────────────────
 
 @router.post("/ml/ensemble/train")
-async def train_ensemble(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
+def train_ensemble(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
     """Train the 4-model ensemble (XGBoost + RF + NN + Logistic)."""
     from .ml_pipeline import SyntheticDataGenerator
     from .ensemble_scorer import ensemble_scorer
@@ -522,7 +523,7 @@ async def train_ensemble(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
     return {"status": "success", "metrics": metrics}
 
 @router.post("/ml/ensemble/score")
-async def ensemble_score(amount: float = Query(..., ge=0, le=1e12), channel: str = Query("WEB", max_length=20),
+def ensemble_score(amount: float = Query(..., ge=0, le=1e12), channel: str = Query("WEB", max_length=20),
                          currency: str = Query("NGN", max_length=5)):
     """Score a transaction with the ensemble model and get per-model breakdown."""
     from .feature_engineering import feature_extractor
@@ -539,19 +540,19 @@ async def ensemble_score(amount: float = Query(..., ge=0, le=1e12), channel: str
 # ──────────────────────── Graph Network Analysis ────────────────────────
 
 @router.get("/graph/analyze")
-async def analyze_graph():
+def analyze_graph():
     """Run full graph pattern analysis on the in-memory transaction network."""
     from .graph_network import fraud_graph
     return fraud_graph.analyze_all_patterns()
 
 @router.get("/graph/account/{account_id}")
-async def graph_account_risk(account_id: str):
+def graph_account_risk(account_id: str):
     """Get graph-based risk assessment for a specific account."""
     from .graph_network import fraud_graph
     return fraud_graph.get_account_risk_from_graph(account_id)
 
 @router.post("/graph/ingest")
-async def ingest_to_graph(sender: str, receiver: str, amount: float, transaction_id: str, channel: str = "WEB"):
+def ingest_to_graph(sender: str, receiver: str, amount: float, transaction_id: str, channel: str = "WEB"):
     """Add a transaction to the in-memory graph for network analysis."""
     from .graph_network import fraud_graph
     from datetime import datetime, timezone
@@ -561,36 +562,21 @@ async def ingest_to_graph(sender: str, receiver: str, amount: float, transaction
 # ──────────────────────── Real-Time Retraining ────────────────────────
 
 @router.post("/ml/retrain")
-async def trigger_retrain():
+def trigger_retrain():
     """Manually trigger model retraining with buffered samples."""
     from .realtime_trainer import realtime_trainer
     return realtime_trainer.retrain(force=True)
 
 @router.get("/ml/retrain/status")
-async def retrain_status():
+def retrain_status():
     """Get the real-time retraining service status."""
     from .realtime_trainer import realtime_trainer
     return realtime_trainer.get_status()
 
-# ──────────────────────── API Gateway Metrics ────────────────────────
-
-@router.get("/gateway/metrics")
-async def gateway_metrics():
-    """Returns API gateway performance stats."""
-    from .api_gateway import gateway
-    return gateway.get_metrics()
-
-@router.post("/gateway/token")
-async def create_jwt_token(bank_code: str, role: str = "analyst", tier: str = "STANDARD"):
-    """Generate a JWT token for API access."""
-    from .api_gateway import jwt_manager
-    token = jwt_manager.create_token(bank_id=0, bank_code=bank_code, role=role, tier=tier)
-    return {"token": token, "bank_code": bank_code, "role": role, "tier": tier}
-
 # ──────────────────────── LSTM Sequence Analysis ────────────────────────
 
 @router.post("/ml/lstm/score")
-async def lstm_score_sequence(account_id: str, session: Session = Depends(get_session)):
+def lstm_score_sequence(account_id: str, session: Session = Depends(get_session)):
     """
     Score a transaction sequence using the LSTM model.
     Builds the sequence from the account's real transaction history; refuses
@@ -649,49 +635,23 @@ async def lstm_score_sequence(account_id: str, session: Session = Depends(get_se
 # ──────────────────────── Feature Store ────────────────────────
 
 @router.get("/features/registry")
-async def get_feature_registry():
+def get_feature_registry():
     """Returns all registered feature definitions."""
     from .feature_store import feature_store
     return {"features": feature_store.get_registry(), "count": len(feature_store.registry)}
 
 @router.get("/features/stats")
-async def get_feature_store_stats():
+def get_feature_store_stats():
     """Returns feature store performance metrics."""
     from .feature_store import feature_store
     return feature_store.get_stats()
 
 @router.get("/features/{entity_type}/{entity_id}")
-async def get_entity_features(entity_type: str, entity_id: str):
+def get_entity_features(entity_type: str, entity_id: str):
     """Get all features for an entity."""
     from .feature_store import feature_store
     return {"entity_type": entity_type, "entity_id": entity_id,
             "features": feature_store.get_all_entity_features(entity_type, entity_id)}
-
-# ──────────────────────── A/B Testing ────────────────────────
-
-@router.post("/ab/create")
-async def create_ab_experiment(experiment_id: str, challenger_traffic_pct: float = 10.0):
-    """Create a new A/B test experiment for model canary deployment."""
-    from .ab_testing import ab_testing
-    return ab_testing.create_experiment(experiment_id, challenger_traffic_pct=challenger_traffic_pct)
-
-@router.get("/ab/{experiment_id}")
-async def get_ab_experiment(experiment_id: str):
-    """Get experiment status and metrics."""
-    from .ab_testing import ab_testing
-    return ab_testing.get_experiment_status(experiment_id)
-
-@router.post("/ab/{experiment_id}/conclude")
-async def conclude_ab_experiment(experiment_id: str):
-    """Conclude experiment and determine winner with statistical significance."""
-    from .ab_testing import ab_testing
-    return ab_testing.conclude_experiment(experiment_id)
-
-@router.get("/ab")
-async def list_ab_experiments():
-    """List all A/B test experiments."""
-    from .ab_testing import ab_testing
-    return {"experiments": ab_testing.list_experiments()}
 
 # ──────────────────────── PaySim Training ────────────────────────
 
@@ -724,7 +684,7 @@ async def train_on_paysim_data(n_samples: int = Query(50000, ge=1000, le=2_000_0
     }
 
 @router.get("/ml/train/status/{request_id}")
-async def get_training_status(request_id: str):
+def get_training_status(request_id: str):
     """Check the status of a background ML training request."""
     status_data = cache.get_json(f"ml_train:{request_id}")
     if not status_data:
@@ -734,7 +694,7 @@ async def get_training_status(request_id: str):
 # ──────────────────────── H2O AutoML ────────────────────────
 
 @router.post("/ml/h2o/train")
-async def train_h2o_automl(n_samples: int = Query(50000, ge=1000, le=2_000_000),
+def train_h2o_automl(n_samples: int = Query(50000, ge=1000, le=2_000_000),
                            max_runtime_secs: int = Query(300, ge=30, le=3600)):
     """Train H2O AutoML for automatic best-model selection."""
     from .h2o_adapter import h2o_adapter
@@ -744,13 +704,13 @@ async def train_h2o_automl(n_samples: int = Query(50000, ge=1000, le=2_000_000),
     return h2o_adapter.train(X, y, FEATURE_NAMES, max_runtime_secs=max_runtime_secs)
 
 @router.get("/ml/h2o/leaderboard")
-async def h2o_leaderboard():
+def h2o_leaderboard():
     """Get H2O AutoML model leaderboard."""
     from .h2o_adapter import h2o_adapter
     return {"leaderboard": h2o_adapter.get_leaderboard(), "metrics": h2o_adapter.metrics}
 
 @router.get("/ml/h2o/importance")
-async def h2o_feature_importance():
+def h2o_feature_importance():
     """Get feature importance from the best H2O model."""
     from .h2o_adapter import h2o_adapter
     return h2o_adapter.get_variable_importance()
@@ -758,7 +718,7 @@ async def h2o_feature_importance():
 # ──────────────────────── Audit Reports ────────────────────────
 
 @router.get("/audit/summary")
-async def get_audit_summary(session: Session = Depends(get_session)):
+def get_audit_summary(session: Session = Depends(get_session)):
     """Generate executive fraud summary report."""
     from .audit_export import audit_exporter
     statement = select(InvestigationReport).order_by(InvestigationReport.id.desc()).limit(100)
@@ -768,7 +728,7 @@ async def get_audit_summary(session: Session = Depends(get_session)):
     return audit_exporter.generate_executive_summary(cases, {}, {})
 
 @router.get("/audit/export/fraud-summary")
-async def export_fraud_csv(session: Session = Depends(get_session)):
+def export_fraud_csv(session: Session = Depends(get_session)):
     """Export fraud summary as CSV download."""
     from .audit_export import audit_exporter
     statement = select(InvestigationReport).order_by(InvestigationReport.id.desc()).limit(100)
@@ -781,42 +741,88 @@ async def export_fraud_csv(session: Session = Depends(get_session)):
 
 # ──────────────────────── Chargeback Management ────────────────────────
 
-@router.post("/chargebacks")
-async def file_chargeback(transaction_id: str, card_scheme: str, reason_code: str,
-                           amount: float, currency: str = "NGN"):
-    """File a new chargeback."""
-    from .chargeback import chargeback_manager
-    return chargeback_manager.file_chargeback(transaction_id, card_scheme, reason_code, amount, currency=currency)
+class RepresentmentIn(BaseModel):
+    evidence: Dict[str, Any]
+    representment_amount: Optional[float] = None
+
+
+def _chargeback_call(fn, *args, **kwargs):
+    from .chargeback import ChargebackError
+
+    try:
+        return fn(*args, **kwargs)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ChargebackError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/chargebacks", status_code=201)
+def file_chargeback(transaction_id: str = Query(..., max_length=128), card_scheme: str = Query(..., max_length=16),
+                    reason_code: str = Query(..., max_length=16), amount: float = Query(..., gt=0, le=1e12),
+                    currency: str = Query("NGN", min_length=3, max_length=3),
+                    session: Session = Depends(get_session)):
+    """File a chargeback (card_scheme: mastercard, visa or verve)."""
+    from . import chargeback
+
+    return _chargeback_call(chargeback.file_chargeback, session, transaction_id, card_scheme, reason_code, amount,
+                            currency=currency)
+
 
 @router.get("/chargebacks")
-async def list_chargebacks(status: str = None, limit: int = Query(50, ge=1, le=1000)):
-    """List chargebacks, optionally filtered by status."""
-    from .chargeback import chargeback_manager
-    return {"chargebacks": chargeback_manager.list_chargebacks(status, limit), "stats": chargeback_manager.get_stats()}
+def list_chargebacks(status: Optional[str] = Query(None, max_length=24), limit: int = Query(50, ge=1, le=1000),
+                     session: Session = Depends(get_session)):
+    """The bank's chargebacks, most recently updated first, with totals."""
+    from . import chargeback
+
+    return {"chargebacks": chargeback.list_chargebacks(session, status, limit), "stats": chargeback.get_stats(session)}
+
+
+@router.get("/chargebacks/{chargeback_id}")
+def get_chargeback(chargeback_id: str, session: Session = Depends(get_session)):
+    from . import chargeback
+
+    return _chargeback_call(chargeback.get_chargeback, session, chargeback_id)
+
+
+@router.post("/chargebacks/{chargeback_id}/representment")
+def submit_representment(chargeback_id: str, body: RepresentmentIn, session: Session = Depends(get_session)):
+    """The acquirer's answer to a first chargeback, with its evidence."""
+    from . import chargeback
+
+    return _chargeback_call(chargeback.submit_representment, session, chargeback_id, body.evidence,
+                            body.representment_amount)
+
 
 @router.post("/chargebacks/{chargeback_id}/resolve")
-async def resolve_chargeback(chargeback_id: str, winner: str, notes: str = ""):
-    """Resolve a chargeback (winner: ISSUER or ACQUIRER)."""
-    from .chargeback import chargeback_manager
-    return chargeback_manager.resolve_chargeback(chargeback_id, winner, notes=notes)
+def resolve_chargeback(chargeback_id: str, winner: str = Query(..., max_length=16),
+                       resolution_amount: Optional[float] = Query(None, ge=0, le=1e12),
+                       notes: str = Query("", max_length=1000), session: Session = Depends(get_session)):
+    """Resolve an open chargeback. winner: ISSUER (customer refunded), ACQUIRER, or ACCEPTED (merchant accepts)."""
+    from . import chargeback
+
+    return _chargeback_call(chargeback.resolve_chargeback, session, chargeback_id, winner, resolution_amount, notes)
+
 
 # ──────────────────────── Mobile SDK ────────────────────────
 
 @router.get("/mobile/config")
-async def mobile_sdk_config():
+def mobile_sdk_config():
     """Returns SDK configuration for mobile app initialization."""
     from .mobile_sdk import mobile_sdk
     return mobile_sdk.get_sdk_config()
 
 @router.post("/mobile/register")
-async def register_mobile_device(account_id: str, device_id: str,
+def register_mobile_device(account_id: str, device_id: str,
                                    push_token: str = None, os_type: str = ""):
     """Register a mobile device for push notifications and session management."""
     from .mobile_sdk import mobile_sdk
     return mobile_sdk.register_device(account_id, device_id, push_token, os_type=os_type)
 
 @router.get("/mobile/stats")
-async def mobile_stats():
+def mobile_stats():
     """Get mobile SDK service statistics."""
     from .mobile_sdk import mobile_sdk
     return mobile_sdk.get_stats()
@@ -860,27 +866,27 @@ async def verify_face(account_id: str, face_hash: str = ""):
 # ──────────────────────── Redis Cache ────────────────────────
 
 @router.get("/cache/stats")
-async def cache_stats():
+def cache_stats():
     """Get Redis/in-memory cache statistics."""
     from .redis_cache import cache
     return cache.get_stats()
 
 @router.post("/cache/flush-scores")
-async def cache_flush_scores():
+def cache_flush_scores():
     """Flush all cached ML risk scores (call after model retrain)."""
     from .redis_cache import cache
     count = cache.flush_scores()
     return {"status": "flushed", "keys_removed": count}
 
 @router.post("/cache/invalidate/{account_id}")
-async def cache_invalidate_account(account_id: str):
+def cache_invalidate_account(account_id: str):
     """Invalidate all cached data for an account (scores, graph, KYC, federation)."""
     from .redis_cache import cache
     count = cache.invalidate_account(account_id)
     return {"status": "invalidated", "account_id": account_id, "keys_removed": count}
 
 @router.post("/cache/reconnect")
-async def cache_reconnect():
+def cache_reconnect():
     """Attempt to reconnect to Redis (if previously failed over to in-memory)."""
     from .redis_cache import cache
     success = cache.reconnect()

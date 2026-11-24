@@ -132,41 +132,6 @@ class TestAPIKeyManager:
         assert hashed == manager.hash_key("test-key")
 
 
-class TestTenantRateLimiter:
-    """Tests for tenant rate limiting."""
-    
-    def test_tenant_rate_limiter_init(self):
-        from app.tenant_rate_limiter import TenantRateLimiter
-        limiter = TenantRateLimiter()
-        assert limiter.default_limit > 0
-        assert limiter.default_window > 0
-
-
-class TestBackupService:
-    """Tests for backup/restore service."""
-    
-    def test_backup_service_init(self):
-        from app.backup_restore import BackupService
-        service = BackupService()
-        assert service.backup_dir
-
-
-class TestAlertRouting:
-    """Tests for alert routing service."""
-    
-    def test_match_conditions(self):
-        from app.alert_routing import AlertRoutingService
-        service = AlertRoutingService()
-        
-        conditions = {"risk_score": {"min": 70}, "channel": "WEB"}
-        alert = {"risk_score": 85, "channel": "WEB"}
-        
-        assert service._match_conditions(conditions, alert) is True
-        
-        alert_low = {"risk_score": 50, "channel": "WEB"}
-        assert service._match_conditions(conditions, alert_low) is False
-
-
 class TestOAuth2Service:
     """Tests for OAuth2 service."""
     

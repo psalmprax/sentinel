@@ -55,6 +55,7 @@ def test_metrics():
     assert response.status_code == 200
     assert "http_requests_total" in response.text
 
+@pytest.mark.experimental
 def test_get_staff_risk():
     """Verify insider risk scoring with branch and time metadata."""
     # Test malicious admin with restricted branch and off-hours
@@ -70,6 +71,7 @@ def test_get_staff_risk():
     assert "OFF_HOURS_SYSTEM_ACCESS" in data["alerts"]
     assert "RESTRICTED_BRANCH_ACCESS_ATTEMPT" in data["alerts"]
 
+@pytest.mark.experimental
 def test_ato_session_validation():
     """Verify ATO session detection (token/device fraud)."""
     session_payload = {

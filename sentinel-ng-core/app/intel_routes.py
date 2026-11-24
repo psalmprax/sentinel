@@ -57,7 +57,7 @@ class WarningResponse(BaseModel):
 
 
 @session_router.post("/warning-response")
-async def warning_response(body: WarningResponse, session: Session = Depends(get_session)):
+def warning_response(body: WarningResponse, session: Session = Depends(get_session)):
     """Record whether the customer cancelled or went ahead after seeing the scam warning."""
     assessment = session.exec(select(RiskAssessment).where(
         RiskAssessment.transaction_id == body.transaction_id).order_by(RiskAssessment.id.desc())).first()
@@ -77,7 +77,7 @@ async def warning_response(body: WarningResponse, session: Session = Depends(get
 # ─────────────────────────────── Consortium ───────────────────────────────
 
 @consortium_router.get("/v1/consortium/feed")
-async def consortium_feed(since: Optional[str] = Query(None, max_length=40), session: Session = Depends(get_session)):
+def consortium_feed(since: Optional[str] = Query(None, max_length=40), session: Session = Depends(get_session)):
     """This bank's hashed indicators for consortium peers, signed in ``X-Consortium-Signature``."""
     if not consortium.configured:
         raise HTTPException(503, "Consortium is not configured (CONSORTIUM_MEMBER_ID and CONSORTIUM_KEY)")
@@ -88,7 +88,7 @@ async def consortium_feed(since: Optional[str] = Query(None, max_length=40), ses
 
 
 @consortium_router.get("/v1/admin/consortium")
-async def consortium_status(session: Session = Depends(get_session)):
+def consortium_status(session: Session = Depends(get_session)):
     rules = rules_provider.get(session)
     return {**consortium.status(session),
             "using_indicators": bool(rules.get("consortium_enabled")),
@@ -96,7 +96,7 @@ async def consortium_status(session: Session = Depends(get_session)):
 
 
 @consortium_router.post("/v1/admin/consortium/ingest")
-async def consortium_ingest(request: Request, body: Dict[str, Any] = Body(...),
+def consortium_ingest(request: Request, body: Dict[str, Any] = Body(...),
                             x_consortium_signature: str = Header(""),
                             session: Session = Depends(get_session)):
     """Accept a signed feed pushed by a hub or peer. The signature must match the peer's configured secret."""
@@ -126,7 +126,7 @@ class NetworkScoreIn(BaseModel):
 
 
 @consortium_router.post("/v1/consortium/network-score")
-async def consortium_network_score(body: NetworkScoreIn):
+def consortium_network_score(body: NetworkScoreIn):
     """How strongly other member banks have reported this account, device or phone (0-100), and by whom.
     POST so the identifier stays out of URLs and access logs."""
     if not consortium.configured:
@@ -170,7 +170,7 @@ async def consortium_open_dispute(request: Request, body: DisputeIn, session: Se
 
 
 @consortium_router.post("/v1/consortium/disputes", status_code=202)
-async def consortium_receive_dispute(body: Dict[str, Any] = Body(...), x_consortium_signature: str = Header(""),
+def consortium_receive_dispute(body: Dict[str, Any] = Body(...), x_consortium_signature: str = Header(""),
                                      session: Session = Depends(get_session)):
     """A member bank disputes one of this bank's reports (signed with that member's secret)."""
     try:
@@ -183,7 +183,7 @@ async def consortium_receive_dispute(body: Dict[str, Any] = Body(...), x_consort
 
 
 @consortium_router.get("/v1/admin/consortium/disputes")
-async def consortium_disputes(direction: Optional[Literal["incoming", "outgoing"]] = None,
+def consortium_disputes(direction: Optional[Literal["incoming", "outgoing"]] = None,
                               status: Optional[Literal["open", "upheld", "retracted"]] = None,
                               limit: int = Query(100, ge=1, le=1000), session: Session = Depends(get_session)):
     """Disputes this deployment sent and received. Incoming ones show which of its accounts they concern, so
@@ -208,7 +208,7 @@ class DisputeResolutionIn(BaseModel):
 
 
 @consortium_router.post("/v1/admin/consortium/disputes/{dispute_id}/resolve")
-async def consortium_resolve_dispute(dispute_id: int, body: DisputeResolutionIn, request: Request,
+def consortium_resolve_dispute(dispute_id: int, body: DisputeResolutionIn, request: Request,
                                      session: Session = Depends(get_session)):
     """Uphold a disputed report, or retract it: it leaves this bank's feed and peers drop it on their next sync."""
     actor = current_actor(request, None) or "unknown"
@@ -226,7 +226,7 @@ async def consortium_resolve_dispute(dispute_id: int, body: DisputeResolutionIn,
 # ─────────────────────────────── Integrations ───────────────────────────────
 
 @integrations_router.get("")
-async def integrations():
+def integrations():
     """Which external systems are live or simulated, and how their recent calls went."""
     from .integrations import integration_status
 
@@ -257,7 +257,7 @@ class CoreTest(BaseModel):
 
 
 @integrations_router.get("/core-banking/mapping")
-async def core_mapping_check():
+def core_mapping_check():
     """Which operations the CORE_BANKING_MAPPING file covers, and any problems in it."""
     from .integrations import CoreMapping, core_banking
 
@@ -295,7 +295,7 @@ class BindRequest(BaseModel):
 
 
 @channel_router.post("/devices/bind")
-async def bind(body: BindRequest, request: Request, session: Session = Depends(get_session)):
+def bind(body: BindRequest, request: Request, session: Session = Depends(get_session)):
     """Activate the app on a device. Any other device for the account stops being bound, and the
     new-device cool-down starts (CBN: one device at a time, NGN 20,000 for the first 24 hours)."""
     from .payment_controls import bind_device
@@ -317,14 +317,14 @@ class PaymentSettings(BaseModel):
 
 
 @channel_router.get("/customers/{account_id}/payment-settings")
-async def get_payment_settings(account_id: str, session: Session = Depends(get_session)):
+def get_payment_settings(account_id: str, session: Session = Depends(get_session)):
     from .payment_controls import PaymentPreference, preference_dict
 
     return preference_dict(session.get(PaymentPreference, account_id), account_id, rules_provider.get(session))
 
 
 @channel_router.put("/customers/{account_id}/payment-settings")
-async def put_payment_settings(account_id: str, body: PaymentSettings, request: Request,
+def put_payment_settings(account_id: str, body: PaymentSettings, request: Request,
                                session: Session = Depends(get_session)):
     """Record the customer's choices after the bank has authenticated them with MFA:
     switching instant transfers off or on, or a limit raised after enhanced due diligence."""
@@ -351,7 +351,7 @@ async def put_payment_settings(account_id: str, body: PaymentSettings, request: 
 # ─────────────────────────────── Data protection ───────────────────────────────
 
 @compliance_router.get("/retention")
-async def retention_preview(session: Session = Depends(get_session)):
+def retention_preview(session: Session = Depends(get_session)):
     """The retention policy and what a purge would remove today (nothing is deleted)."""
     from .compliance import retention_policy, run_retention
 
@@ -359,7 +359,7 @@ async def retention_preview(session: Session = Depends(get_session)):
 
 
 @compliance_router.post("/retention/run")
-async def retention_run(request: Request, dry_run: bool = Query(True),
+def retention_run(request: Request, dry_run: bool = Query(True),
                         days: Optional[int] = Query(None, ge=365, le=36500),
                         signal_days: Optional[int] = Query(None, ge=1, le=3650),
                         session: Session = Depends(get_session)):
@@ -374,7 +374,7 @@ async def retention_run(request: Request, dry_run: bool = Query(True),
 
 
 @compliance_router.get("/subject/{account_id}")
-async def subject_access(account_id: str, request: Request, session: Session = Depends(get_session)):
+def subject_access(account_id: str, request: Request, session: Session = Depends(get_session)):
     """Everything SentinelNG holds about one account (NDPA right of access). Admin only; audited."""
     from .compliance import subject_export
 

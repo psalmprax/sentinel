@@ -9,7 +9,11 @@ class SentinelClient {
   final String apiKey;
   final String baseUrl;
 
-  SentinelClient({required this.apiKey, this.baseUrl = "http://localhost:8000"});
+  /// Each call gives up after [timeout] (a payment flow must not hang on a fraud check).
+  final Duration timeout;
+
+  SentinelClient({required this.apiKey, this.baseUrl = "http://localhost:8000",
+      this.timeout = const Duration(seconds: 10)});
 
   Future<Map<String, dynamic>> scoreTransaction(Map<String, dynamic> txn) async {
     final response = await http.post(
@@ -19,7 +23,7 @@ class SentinelClient {
         "Content-Type": "application/json",
       },
       body: jsonEncode(txn),
-    );
+    ).timeout(timeout);
 
     if (response.statusCode == 200) {
       return jsonDecode(response.body);
@@ -36,7 +40,7 @@ class SentinelClient {
         "Content-Type": "application/json",
       },
       body: jsonEncode(regData),
-    );
+    ).timeout(timeout);
 
     if (response.statusCode == 200) {
       return jsonDecode(response.body);
@@ -53,7 +57,7 @@ class SentinelClient {
       headers: {
         "X-Sentinel-Key": apiKey,
       },
-    );
+    ).timeout(timeout);
 
     if (response.statusCode == 200) {
       return jsonDecode(response.body);

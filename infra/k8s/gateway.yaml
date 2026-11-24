@@ -21,7 +21,14 @@ spec:
           type: RuntimeDefault
       containers:
       - name: gateway
-        image: sentinel-registry.local/gateway:2.0.1
+        image: sentinel-registry.local/gateway:2.8.0
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: 1000m
+            memory: 256Mi
         imagePullPolicy: IfNotPresent
         env:
         - name: BACKEND_UPSTREAM

@@ -227,19 +227,6 @@ kubectl exec -it <pod> -n sentinel -- python -c "from app.security import genera
 kubectl create secret generic sentinel-secrets --from-literal=api-key=<new-key> --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-### JWT Secret Rotation
-
-```bash
-# Generate new JWT secret
-openssl rand -base64 32
-
-# Update secret
-kubectl create secret generic jwt-secret --from-literal=secret=<new-secret> --dry-run=client -o yaml | kubectl apply -f -
-
-# Rolling restart
-kubectl rollout restart deployment/sentinel-ng -n sentinel
-```
-
 ### Block Malicious IP
 
 ```bash
