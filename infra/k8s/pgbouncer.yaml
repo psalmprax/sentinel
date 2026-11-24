@@ -1,0 +1,182 @@
+# Connection pooler between the API pods and PostgreSQL (transaction pooling).
+#
+# Each API worker keeps its own SQLAlchemy pool; at 50 pods x 4 workers that is far more connections than
+# PostgreSQL should hold. PgBouncer multiplexes them onto default_pool_size server connections.
+# Transaction pooling is safe for SentinelNG: per-customer locks are pg_advisory_xact_lock (released at
+# commit), the start-up schema lock is held inside one open transaction, and psycopg2 does not use
+# server-side prepared statements. Verified: the full test suite and a 4-worker cold start pass through it.
+#
+# Point the API's database-url at pgbouncer:6432. Migrations (sentinel-migrate Job) connect directly,
+# because CREATE INDEX CONCURRENTLY and long backfills should not hold a pooled connection.
+#
+# Secrets: pgbouncer-auth (userlist.txt: "user" "SCRAM-SHA-256$...", copied from pg_authid) and
+# pgbouncer-tls (tls.crt/tls.key for clients, ca.crt to verify PostgreSQL).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pgbouncer-config
+data:
+  pgbouncer.ini: |
+    [databases]
+    * = host=postgres port=5432
+
+    [pgbouncer]
+    listen_addr = 0.0.0.0
+    listen_port = 6432
+    auth_type = scram-sha-256
+    auth_file = /etc/pgbouncer/auth/userlist.txt
+    pool_mode = transaction
+    max_client_conn = 5000
+    ; server connections per (database, user): size to PostgreSQL's cores, not to the client count
+    default_pool_size = 40
+    reserve_pool_size = 10
+    reserve_pool_timeout = 2
+    max_prepared_statements = 0
+    server_idle_timeout = 300
+    query_wait_timeout = 10
+    client_tls_sslmode = require
+    client_tls_cert_file = /etc/pgbouncer/tls/tls.crt
+    client_tls_key_file = /etc/pgbouncer/tls/tls.key
+    server_tls_sslmode = verify-full
+    server_tls_ca_file = /etc/pgbouncer/tls/ca.crt
+    ignore_startup_parameters = extra_float_digits,options
+    admin_users =
+    stats_users = pgbouncer_stats
+    logfile =
+    pidfile =
+    ; TCP only: the root filesystem is read-only, so no Unix socket in /tmp
+    unix_socket_dir =
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbouncer
+  labels:
+    app: pgbouncer
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: pgbouncer
+  template:
+    metadata:
+      labels:
+        app: pgbouncer
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: pgbouncer
+      containers:
+      - name: pgbouncer
+        image: sentinel-registry.local/pgbouncer:1.22
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 6432
+        readinessProbe:
+          tcpSocket:
+            port: 6432
+          periodSeconds: 5
+        livenessProbe:
+          tcpSocket:
+            port: 6432
+          periodSeconds: 20
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 250m
+            memory: 64Mi
+          limits:
+            cpu: "1"
+            memory: 256Mi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/pgbouncer/pgbouncer.ini
+          subPath: pgbouncer.ini
+        - name: auth
+          mountPath: /etc/pgbouncer/auth
+          readOnly: true
+        - name: tls
+          mountPath: /etc/pgbouncer/tls
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: pgbouncer-config
+      - name: auth
+        secret:
+          secretName: pgbouncer-auth
+      - name: tls
+        secret:
+          secretName: pgbouncer-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbouncer
+spec:
+  selector:
+    app: pgbouncer
+  ports:
+  - port: 6432
+    targetPort: 6432
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pgbouncer-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: pgbouncer
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pgbouncer-isolation
+spec:
+  podSelector:
+    matchLabels:
+      app: pgbouncer
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: sentinel-backend
+    - podSelector:
+        matchLabels:
+          app: sentinel-worker
+    ports:
+    - protocol: TCP
+      port: 6432
+  egress:
+  - to:
+    - podSelector:
+        matchLabels:
+          app: postgres
+    ports:
+    - protocol: TCP
+      port: 5432
+  - ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53

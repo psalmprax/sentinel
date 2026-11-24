@@ -4,6 +4,264 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.7.4] - 2026-11-24
+
+Beyond Nigeria: the 2.7.3 defences now work with other countries' identities, phone numbers, languages,
+currencies and payment rails.
+
+### Added
+- **National identities** (`app/national_ids.py`, `GET /v1/identity/id-types`). Onboarding takes `id_type`
+  and `id_number` for 21 types: Nigeria (BVN, NIN), Ghana Card, Kenya (ID, KRA PIN), South Africa (ID, Luhn
+  and birth date checked), Egypt (century, birth date, governorate), Tanzania NIDA, Rwanda, Uganda, Brazil
+  CPF and Mexico CURP (check digits), US SSN, UK NINO, India PAN, Pakistan, Indonesia, Bangladesh, passports
+  and other national IDs. Raw Aadhaar numbers are refused: send the Aadhaar Data Vault reference key. `bvn`
+  alone still works. Non-BVN IDs go to the jurisdiction pack's identity provider; foreign IDs are flagged
+  `IDENTITY_NOT_VERIFIABLE_HERE` without points.
+- **Phone numbers in E.164** (`app/phones.py`, `phonenumbers` 9.0.44): block lists, consortium indicators and
+  onboarding records compare `+<country><number>`, read in `BANK_COUNTRY` (default: the pack's first
+  country). A number reported by a bank in another country now matches. List entries stored in the old form
+  are re-normalised when the list loads.
+- **Jurisdiction packs** for Ghana (`gh`: GHS, GIP and mobile-money interoperability, CTR from GH¢50,000 via
+  goAML), South Africa (`za`: ZAR, PayShap/RTC, cash threshold reports above R49,999.99 via goAML) and the
+  eight UEMOA states (`uemoa`: XOF, PI-SPI, CENTIF cash declarations from 15 million FCFA). Thresholds are
+  starting values for compliance to confirm.
+- **Warnings in French, Portuguese, Spanish, Swahili, Arabic and Hindi** (drafts, 11 templates each).
+  SMS and USSD limits now depend on the encoding (`app/sms_text.py`): GSM-7 160/182, UCS-2 70/80; Latin
+  texts drop the accents GSM-7 lacks so they stay one SMS; the USSD form is never cut. Warnings carry
+  `sms_encoding` and `direction` (`rtl` for Arabic).
+- **Scam-phrase mining by language:** each report's own stop words (en, pcm, yo, ha, ig, fr, pt, es, sw, ar,
+  hi), and character n-grams for scripts written without spaces (Thai, Chinese, Japanese, Khmer, Lao,
+  Myanmar). `GET /v1/admin/scam-intel/emerging?language=` and a `language` on every candidate. Approved
+  phrases in those scripts match inside running text.
+- **Pilot history in any currency:** a currency per row or `default_currency`, converted to the reporting
+  currency at the current published rate; rows with no rate or no ISO code are skipped and listed.
+- The pilot runbook and one-pager are region-neutral, with a table of what to send as `session_id` on each
+  rail (NIP, GIP, M-Pesa/PesaLink, PayShap, PI-SPI, Pix, UPI, FPS, SEPA Instant, FedNow/RTP).
+
+### Changed
+- `IDENTITY_REPEAT_OPENINGS` replaces `BVN_REPEAT_OPENINGS`; `ONBOARD_IDENTITY_REPEAT_MAX` replaces
+  `ONBOARD_BVN_REPEAT_MAX` (still read). Migration 0010 renames `onboardingrecord.bvn_hash` to
+  `identity_hash` and adds `id_type`, keeping the data; BVNs hash as before, so repeat detection carries on.
+  Phone hashes change to the E.164 form, so phone-sharing checks rebuild over 30 days.
+- Text folding for scam wording keeps the vowel signs of Devanagari, Thai and other scripts (it used to strip
+  every combining mark, which broke Hindi words apart). Latin accents are still dropped.
+
+---
+
+## [2.7.3] - 2026-11-24
+
+The strategy for competing where global vendors are thin: an African fraud network, the receiving side of
+scams, getting money back, warnings people understand, and a way to prove it on a bank's own traffic.
+
+### Consortium network
+- **Graded network score (0–100).** Each report is weighted by confidence, category, age (half-life 90 days)
+  and the reporter's track record. One stale or discredited report alone no longer adds points.
+  `POST /v1/consortium/network-score` exposes the score to the bank's own systems.
+- **Retraction.** Members now pull a full feed daily, which replaces everything that member reported, and
+  incremental feeds list withdrawn reports. Before this, a wrongly reported account stayed flagged at every
+  bank for up to 180 days.
+- **Disputes.** A bank can dispute reports about its own customer. They stop counting there at once, and the
+  reporter sees which of its accounts the dispute concerns, then upholds or retracts it. Reporters whose
+  reports are shown wrong count for less.
+
+### Mule defences
+- **Account opening:** detects the same BVN opening repeatedly, one device or phone behind several
+  identities, bursts of openings from one device, and devices or phones reported by other banks. BVNs and
+  phone numbers are stored only as keyed hashes.
+- **Incoming money:** a risky opening that starts receiving money raises `RISKY_OPENING_RECEIVING`. With the
+  optional rule `inbound_restrict_enabled`, an account receiving money like a mule is restricted
+  (Post-No-Debit), so the money stays recoverable.
+
+### Recovery
+- **Inter-bank recall.**
+  - A confirmed scam payment, or every transfer a trace found going to another member bank, becomes a signed
+    recall to that bank.
+  - The receiving bank matches the payment (NIP session ID first), holds what is still there (never more
+    than asked), forwards the recall if the money moved on, and reports back: held, gone, returned.
+- **Recovery metrics:** confirmed losses against money returned, locally and by recall, per bank.
+- **Funds tracer fix:** it no longer places holds on accounts at other banks, which it cannot hold.
+
+### Warnings
+- **New languages:** Nigerian Pidgin, Yoruba, Hausa and Igbo, for all 11 warnings. They ship as drafts, and
+  production uses a language only once a native speaker marks it reviewed.
+- **SMS and USSD forms** for every warning, within one GSM-7 SMS and the 182-character USSD screen.
+- **Wording experiments:** stable per customer, measured by cancel rate and by fraud among customers who went
+  ahead, with a significance test.
+- **Scam intelligence:** recurring phrases in victims' reports that are rare in ordinary payment references
+  are suggested to analysts. Approved phrases join the narrative lexicon within a minute.
+
+### Labels and integration
+- **Case outcomes:** a case cannot be resolved or closed without an outcome (fraud confirmed, legitimate or
+  inconclusive). The outcome becomes the payment's label for training, the consortium feed and recovery
+  metrics. The console asks for it.
+- **New label source:** recalls of payments into this bank, the best evidence for mule detection.
+- **Label coverage:** `GET /v1/admin/models/labels` reports labels by source and how many alerts are still
+  waiting for a conclusion.
+- **Core-banking mapping:** each operation maps onto the bank's own API or middleware through a JSON file,
+  with a validator and a read-only live test. The template is annotated and uses placeholder field names, not
+  any vendor's API.
+
+### Pilot kit
+- **History import:** 90 days of payments, so profiles work from day one.
+- **Incumbent comparison:** imports the current system's decisions and the bank's outcomes, then compares
+  both systems at the same alert volume: fraud and value caught, precision, false alerts per fraud,
+  catches unique to each, McNemar test, and latency. Each decision's latency is now recorded.
+- **Readiness check** for a silent shadow pilot.
+- **Documents:** a runbook and a one-page pitch (`docs/pilot/`).
+
+### Verification
+- 657 tests on SQLite and 659 on PostgreSQL. API fuzzing passes on all 216 operations on both databases.
+- Route-wide security and tenancy tests cover the new endpoints. Bandit is clean at medium severity.
+
+---
+
+## [2.7.2] - 2026-11-23
+
+Making the 2.7.1 review's "not real yet" items real: live provider integrations instead of simulations, complete regulatory filings, bank-to-bank federation, model deployment, and testing across every route.
+
+### Security
+- **Privilege escalation between banks.** A bank's own admin key could register and activate banks and suspend other banks through `/v1/tenant/banks`. It now needs a platform credential.
+- **Memory exhaustion.** Training endpoints accepted any `n_samples`; one request could exhaust the API's memory. Fifteen size, count and time-window parameters on eleven routes are now bounded, including the funds-tracing hop count.
+- **Server errors on bad input** now return 4xx: out-of-range IDs and offsets (SQLite and PostgreSQL), a list as the currency, negative amounts into ML scoring, impossible 3DS dates.
+- New CI checks:
+  - API fuzzing (Schemathesis, every operation);
+  - route-wide security tests: public routes, parameter bounds, admin and platform permissions, cross-bank data leaks;
+  - Bandit raised to medium severity.
+
+### Filings
+- **Customer profiles** for the bank's own customers: names, addresses, birth dates, tax and ID numbers. They are sealed with AES-256-GCM, keys rotatable, and fall back to core banking.
+- **goAML.**
+  - Reports are complete, with own-customer blocks and counterparty banks.
+  - Lookup codes are configured per FIU.
+  - Validation against the FIU's own XSD is optional.
+  - `MANIFEST.json` lists incomplete reports.
+  - Production refuses an export without the FIU's codes.
+- **FinCEN SAR.**
+  - Subjects who are the bank's customers are written from their profile: name, address, birth date, TIN, form of ID, e-mail.
+  - A preflight applies BSA E-Filing's business rules before export: required parties, TIN validity, transmitter TCC, dates, US ZIP and state, narrative, counts, 60 MB limit. In production a failing batch is refused with the list of problems (422).
+
+### Detection
+- **Typology ranking.** A signal shared by many scam types (a payee-name mismatch) outranked one that names a scam (an investment narrative). Indicators are now weighted by how specific they are.
+- **Sanctions on real OFAC files.**
+  - Entity names containing commas were reordered as if they were people ("S.R.O. SUEX OTC").
+  - Program lists kept OFAC's raw brackets.
+  - Worse, countries were stored as names while payments carry ISO codes, so a *matching* country lowered the score.
+  - Countries are now ISO-2 for every list, including rows already stored.
+  - `add.csv` is read for OFAC addresses.
+  - Tested against real SDN records.
+
+### Integrations
+- **3-D Secure:** an issuer ACS risk endpoint (EMV 3DS 2.2 AReq in, `transStatus` out) replaces the unused merchant-side simulation. Card numbers are tokenised with HMAC.
+- **Liveness and deepfakes.**
+  - Face liveness uses Amazon Rekognition, tested against AWS's service model.
+  - Voice and video recordings are checked by Resemble Detect.
+  - Both fail closed to manual review.
+- **Federation:** banks check accounts against each other's confirmed-fraud sets by private-set intersection over X25519.
+  - Requests are signed per peer, with a replay window.
+  - An unreachable peer is reported as unavailable, never as clear.
+- **Kafka:** every decision and investigation is published with an idempotent producer, without blocking scoring. CI tests it against a real broker.
+- **Webhooks:**
+  - timestamped HMAC signatures;
+  - delivery off the request path, with retries at 1, 5, 30 and 120 minutes;
+  - https-only targets in production.
+- **Models:** submit, approve (four-eyes in production), deploy (atomic, hot-reloaded in every worker) and retire.
+- **Fallback investigator:** the Gemini call was broken. It now sends only codes and counts.
+
+### Scale
+- **Hub accounts.**
+  - Look-back windows use a server-set `scored_at` and composite indexes.
+  - For a merchant with 2 million payments, fan-in fell from ~730 ms to ~45 ms and the 90-day profile from ~1.4 s to ~2 ms.
+- **Missing indexes.** Databases built by Alembic alone (production mode) had no index on `riskassessment.transaction_id` or `investigationreport.transaction_id`. They are added `CONCURRENTLY`, with a chunked backfill: 25 s per million rows.
+- **Deployment.**
+  - PgBouncer (transaction pooling, verified with the full suite and a 4-worker cold start).
+  - A migration Job, which the configuration already referred to but did not exist.
+  - A distributed load-test Job, whose results merge across pods.
+
+### SDKs
+- All nine SDKs (Python, JavaScript, Go, Java, .NET, Rust, PHP, Dart, C++) score a real payment against a running API in CI.
+- The C++ check now reads `SENTINEL_URL` like the others.
+
+### Still needs outside parties
+- An independent penetration test.
+- Test filings through FinCEN's BSA E-Filing sandbox and each FIU's goAML test environment.
+- Vendor credentials (AWS, Resemble, NIBSS, core banking) for live checks.
+- A run of the load kit on multi-node hardware.
+- A pilot with a bank's real traffic.
+
+---
+
+## [2.7.1] - 2026-11-23
+
+Closing the gaps from the 2.7.0 review: security scanning, regulator schemas, a review of the modules not covered before, SDKs and console, and a load test with screening.
+
+### Fixed
+- **Tipping off.** The worker sent the AI investigation narrative to the customer's app. The narrative can mention a suspicious-activity report, which must not be disclosed (e.g. UK POCA s.333A, US 31 U.S.C. 5318(g)(2)). Customers now get a neutral message; analysts read the narrative in the case queue.
+- **Voice and video providers ignored in production.** Setting `VOICE_PROVIDER_URL` or `VIDEO_PROVIDER_URL` switched production onto the development heuristics instead of calling the provider. Both now call the provider and fail closed to manual review.
+- **Federation invented its peers.** "Querying the federation" checked this bank's own list once, then reported the answer as up to seven named Nigerian banks, rating a single hit as multi-bank corroboration (CRITICAL). It now reports one source, the shared protected store, and rates a hit HIGH.
+  - The account commitment was an unkeyed hash of a guessable account number; it is now keyed.
+  - The store's commitment is the HMAC the documentation always described.
+  - The response MAC now binds the responder.
+- **Real-time retraining overwrote the approved model.** Retraining trained the live models in place and wrote to the governed model file, so a "not promoted" challenger still served, and a production restart would refuse the unapproved file.
+  - Challengers are now trained in memory and compared with the champions on the same holdout.
+  - Outside production, a better challenger is swapped in.
+  - In production it is registered as a draft for approval.
+- **FinCEN SAR XML failed FinCEN's schema.**
+  - Elements were in form order, not schema order.
+  - `NonUSFinancialInstitutionIndicator` was sent as `N`, which the schema has no value for.
+  - The account lacked its own association (code 5).
+
+  The batch now validates against `EFL_SARXBatchSchema.xsd`, checked in CI.
+- **goAML structure.** Countries could be empty, the counterparty account lacked `institution_name`, and `report_indicators` could be missing. The report now validates against a published FIU schema. Lookup codes are configurable per FIU (`GOAML_TRANSMODE_MAP`, `GOAML_FUNDS_CODES`, `GOAML_DEFAULT_INDICATOR`).
+- **Entity linking made every payment slower over time.** It loaded the whole link table twice per payment to count new rows: 93 ms of CPU per payment on a small table, more as the table grew. Links are now counted as they are made, and the enrichment runs off the event loop.
+- **Sanctions screening on OFAC-size lists** took 30–140 ms per common name; it now takes 0.01–5 ms, with identical results (see `docs/PERFORMANCE.md`).
+- **Laundering-motif detection** ran one query per neighbouring account (up to 47 per payment). It is batched now, and scatter-gather counts distinct accounts, as its alert says.
+- **SDKs:**
+  - The Java SDK failed on every response (unknown fields) and sent `"currency": null` (422).
+  - The Python and .NET SDKs defaulted the currency to NGN for every bank.
+  - The JavaScript package declared a type file that did not exist and had no named `SentinelClient` export.
+  - The C++ SDK parsed error pages as assessments.
+- **3-D Secure request.**
+  - The currency was alphabetic where the spec needs the numeric code.
+  - The exponent and purchase date were missing.
+  - The transaction ID was not a UUID.
+  - Amounts were truncated in floating point (19.99 → 1998).
+- **Kafka.** One bad message stopped the consumer. Offsets are now committed after handling, failures go to a `.dlq` topic, and TLS and SASL are supported.
+- **Crypto screening.**
+  - Wallet input reached the provider URL unvalidated.
+  - North Korea was missing from the high-risk list, which is now configurable.
+  - Malformed provider data raised.
+- **Two dependencies only arrived through the optional agents.** Making CrewAI optional exposed this, and CI caught it:
+  - webhooks imported `aiohttp`, and now use `httpx`;
+  - tracing needed the OpenTelemetry SDK, which is now pinned.
+
+  CI now imports every module with only the default install (`scripts/check_imports.py`).
+- **Console.**
+  - Amounts were always labelled naira.
+  - Future times (expiries) showed as "just now".
+  - A fresh score's warning showed as "[object Object]".
+
+### Added
+- **Security scanning in CI:**
+  - `pip-audit`, `bandit`, `govulncheck` and `npm audit`;
+  - CI also runs on `stage`;
+  - an SDK job builds all nine SDKs.
+
+  Optional agents are installed from `requirements-agents.txt`.
+- **Regulator schemas.** These are vendored under `sentinel-ng-core/tests/schemas`, with their provenance.
+- **Console.**
+  - A Recovery holds view, where analysts can close a hold as returned to the victim or released.
+  - Typologies and holds on every scored transaction.
+  - Payee name, payee country and the payee name-check result on the scoring form.
+- **SDKs.** The payee, name, country, balance, initiation and phone fields, plus typed `typologies`, `hold`, `customer_warning` and `policy_blocks`. The .NET SDK targets .NET 10 (LTS); .NET 6 and 8 are out of support.
+- **Load testing.** `loadtest/synthetic_sanctions.py` generates an OFAC-size test list, and `bench_score.py` sends party names.
+
+### Not done
+- **An independent penetration test.** See `docs/SECURITY.md`.
+- **A multi-node load test at tier-1 volume.**
+- **A pilot with a bank.**
+
+---
+
 ## [2.7.0] - 2026-11-22
 
 Global platform and scam typologies.

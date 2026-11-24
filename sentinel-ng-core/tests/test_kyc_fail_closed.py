@@ -78,6 +78,8 @@ class TestStartupGateParsesFile:
             watchlist.write_text(file_content)
         monkeypatch.setenv("ENV", "production")
         monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
+        monkeypatch.setenv("ATTACHMENT_DIR", "/var/lib/sentinel/attachments")
+        monkeypatch.setenv("MODEL_DIR", "/var/lib/sentinel/models")
         monkeypatch.setenv("SENTINEL_API_KEY", "prod-test-master-key-0123456789abcdef")
         monkeypatch.setenv("JWT_SECRET", "x" * 32)
         monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db:5432/sentinel?sslmode=verify-full")

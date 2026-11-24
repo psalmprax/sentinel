@@ -105,15 +105,21 @@ async def update_case(
     assigned_to: Optional[str] = None,
     resolution: Optional[str] = Query(None, max_length=5000),
     resolved_by: Optional[str] = None,
+    outcome: Optional[str] = Query(None, pattern="^(fraud_confirmed|legitimate|inconclusive)$"),
 ):
-    success = case_service.update_case(
-        case_id=case_id,
-        status=_status(status),
-        priority=_priority(priority),
-        assigned_to=assigned_to,
-        resolution=resolution,
-        resolved_by=resolved_by,
-    )
+    """Update a case. Resolving or closing it needs the outcome: it becomes the payment's label."""
+    try:
+        success = case_service.update_case(
+            case_id=case_id,
+            status=_status(status),
+            priority=_priority(priority),
+            assigned_to=assigned_to,
+            resolution=resolution,
+            resolved_by=resolved_by,
+            outcome=outcome,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
     if not success:
         raise HTTPException(404, f"Case '{case_id}' not found")
     return {"success": True, "case": case_service.get_case(case_id)}
@@ -138,7 +144,7 @@ async def add_comment(
 
 # ─────────────────────────────── Attachments ───────────────────────────────
 
-ATTACHMENT_DIR = Path(os.getenv("ATTACHMENT_DIR", "/tmp/sentinel_attachments"))
+ATTACHMENT_DIR = Path(os.getenv("ATTACHMENT_DIR", "/tmp/sentinel_attachments"))  # nosec B108 - development default; production config refuses /tmp (app/config.py)
 MAX_ATTACHMENT_BYTES = int(os.getenv("MAX_ATTACHMENT_MB", "10")) * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".csv", ".txt", ".eml", ".msg", ".mp3", ".wav", ".m4a",
                       ".xlsx", ".docx", ".json"}
@@ -172,7 +178,7 @@ async def upload_attachment(case_id: str, request: Request, file: UploadFile = F
     path = ATTACHMENT_DIR / key
 
     def _store() -> None:  # off the event loop: evidence files are up to MAX_ATTACHMENT_MB
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # evidence: owner-only
         path.write_bytes(data)
 
     await run_in_threadpool(_store)

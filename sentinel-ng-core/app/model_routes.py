@@ -24,6 +24,32 @@ async def list_models(session: Session = Depends(get_session)):
     return {"models": [as_dict(m) for m in rows]}
 
 
+@router.get("/labels")
+async def label_coverage(stale_days: int = Query(7, ge=1, le=90), session: Session = Depends(get_session)):
+    """Where the training labels come from, and the label debt: alerts nobody has concluded on. Models only
+    improve as fast as analysts record outcomes."""
+    from datetime import datetime, timedelta, timezone
+
+    from .case_management import FraudCase
+    from .model_registry import _outcome_labels
+    from .models import InvestigationReport
+
+    labels, sources = _outcome_labels(session)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=stale_days)).isoformat()
+    open_reports = session.exec(select(InvestigationReport.created_at).where(
+        InvestigationReport.status.not_in(["REVERSED_BY_ANALYST", "DISMISSED_BY_ANALYST"]))).all()
+    cases = session.exec(select(FraudCase.status, FraudCase.outcome)).all()
+    closed = [o for st, o in cases if st in ("resolved", "closed")]
+    return {
+        "labels": {"total": len(labels), "fraud": sum(labels.values()), "legitimate": len(labels) - sum(labels.values()),
+                   "by_source": sources},
+        "label_debt": {"open_alerts": len(open_reports),
+                       f"open_alerts_older_than_{stale_days}_days": sum(1 for c in open_reports if (c or "") < cutoff)},
+        "cases": {"closed": len(closed), "closed_with_outcome": sum(1 for o in closed if o),
+                  "by_outcome": {o: closed.count(o) for o in ("fraud_confirmed", "legitimate", "inconclusive")}},
+    }
+
+
 @router.post("/train", status_code=201)
 async def train_model(body: TrainRequest, request: Request):
     """Train a candidate on analyst and dispute outcomes and evaluate it against the rules (out-of-time)."""

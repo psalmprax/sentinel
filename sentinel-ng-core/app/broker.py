@@ -133,6 +133,12 @@ class SentinelBroker:
         - {bank_code}.transactions - Bank-specific (internal)
         - federation.query - Cross-bank queries
         """
+        try:  # the bank's own systems, by signed webhook (queued; never blocks or fails the caller)
+            from .webhooks import webhook_service
+
+            webhook_service.dispatch(subject, data)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Webhook dispatch skipped for %s: %s", subject, exc)
         if not self.is_connected():
             # Never block (or fail) the request path on the broker: reconnect in the background
             # and keep the event in the outbox, which the connector delivers once NATS is back.

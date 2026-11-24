@@ -14,7 +14,13 @@ from .database import engine
 logger = logging.getLogger("sentinel.migrations")
 
 # (table, column, SQL type)
+# Columns renamed between versions (table, old, new): renamed in place so the data is kept.
+RENAMED_COLUMNS = [
+    ("onboardingrecord", "bvn_hash", "identity_hash"),       # 2.7.4: any national identity, not only BVNs
+]
+
 ADDITIVE_COLUMNS = [
+    ("onboardingrecord", "id_type", "VARCHAR(32) NOT NULL DEFAULT 'NG_BVN'"),
     ("transaction", "branch_id", "VARCHAR(20)"),
     ("transaction", "branch_city", "VARCHAR(100)"),
     ("riskassessment", "created_at", "VARCHAR(40)"),
@@ -73,11 +79,23 @@ ADDITIVE_COLUMNS = [
     ("transaction", "receiver_country", "VARCHAR(2)"),
     ("transaction", "payee_name_verdict", "VARCHAR(16)"),
     ("transaction", "sender_balance", "FLOAT"),
+    # 2.7.2: counterparty banks for regulatory filings
+    ("transaction", "sender_bank_code", "VARCHAR(35)"),
+    ("transaction", "sender_bank_name", "VARCHAR(140)"),
+    ("transaction", "receiver_bank_code", "VARCHAR(35)"),
+    ("transaction", "receiver_bank_name", "VARCHAR(140)"),
+    ("model_record", "deployed_at", "VARCHAR(40)"),
+    ("model_record", "deployed_by", "VARCHAR(128)"),
+    ("webhook_delivery", "next_attempt_at", "VARCHAR(40)"),
     ("transaction", "initiation", "VARCHAR(20)"),
     ("transaction", "sender_phone", "VARCHAR(20)"),
     ("transaction", "payee_check_code", "VARCHAR(8)"),
     ("transaction", "payee_account_type", "VARCHAR(10)"),
     ("transaction", "payee_risk_score", "FLOAT"),
+    ("transaction", "scored_at", "VARCHAR(40)"),
+    ("riskassessment", "warning_variant", "VARCHAR(64)"),
+    ("riskassessment", "latency_ms", "FLOAT"),
+    ("fraud_case", "outcome", "VARCHAR(20)"),
     # Tenant scoping for the platform tables merged from stage
     ("entity_link", "tenant_id", "VARCHAR(64)"),
     ("behavior_profile", "tenant_id", "VARCHAR(64)"),
@@ -90,20 +108,41 @@ ADDITIVE_COLUMNS = [
 
 # (index name, table, column) - created if missing; speeds up velocity and search.
 INDEXES = [
-    ("ix_transaction_sender_id", "transaction", "sender_id"),
-    ("ix_transaction_receiver_id", "transaction", "receiver_id"),
+    ("ix_onboardingrecord_identity_hash", "onboardingrecord", "identity_hash"),
     ("ix_riskassessment_transaction_id", "riskassessment", "transaction_id"),
     ("ix_riskassessment_created_at", "riskassessment", "created_at"),
     ("ix_listentry_value", "listentry", "value"),
     ("ix_transaction_tenant_id", "transaction", "tenant_id"),
     ("ix_riskassessment_tenant_id", "riskassessment", "tenant_id"),
+    ("ix_transaction_receiver_scored", "transaction", "receiver_id, scored_at"),
+    ("ix_transaction_sender_scored", "transaction", "sender_id, scored_at"),
+    ("ix_transaction_pair_scored", "transaction", "sender_id, receiver_id, scored_at"),
 ]
+
+# Run once, when the column is first added: existing rows take their assessment's time.
+BACKFILLS = {
+    ("transaction", "scored_at"): 'UPDATE "transaction" SET scored_at = (SELECT MIN(r.created_at) FROM riskassessment r '
+                                  'WHERE r.transaction_id = "transaction".transaction_id) WHERE scored_at IS NULL',
+}
 
 
 def run_migrations() -> None:
     """Add any missing columns listed in ``ADDITIVE_COLUMNS``."""
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
+
+    with engine.begin() as conn:
+        for table, old, new in RENAMED_COLUMNS:
+            if table not in existing_tables:
+                continue
+            columns = {c["name"] for c in inspector.get_columns(table)}
+            if old in columns and new not in columns:
+                try:
+                    conn.execute(text(f'ALTER TABLE "{table}" RENAME COLUMN {old} TO {new}'))
+                    logger.info("Migration: renamed %s.%s to %s", table, old, new)
+                except Exception as exc:  # pragma: no cover - dialect specific
+                    logger.warning("Rename of %s.%s skipped: %s", table, old, exc)
+    inspector = inspect(engine)
 
     with engine.begin() as conn:
         for table, column, sql_type in ADDITIVE_COLUMNS:
@@ -116,6 +155,8 @@ def run_migrations() -> None:
                 # "transaction" is a reserved word in several dialects, so quote it.
                 conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN {column} {sql_type}'))
                 logger.info("Migration: added %s.%s", table, column)
+                if (table, column) in BACKFILLS:
+                    conn.execute(text(BACKFILLS[(table, column)]))
             except Exception as exc:  # pragma: no cover - dialect specific
                 logger.warning("Migration for %s.%s skipped: %s", table, column, exc)
 

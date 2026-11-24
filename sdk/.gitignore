@@ -1,0 +1,12 @@
+rust/target/
+rust/Cargo.lock
+java/target/
+java/cp.txt
+php/vendor/
+php/composer.lock
+flutter/.dart_tool/
+flutter/pubspec.lock
+dotnet*/bin/
+dotnet*/obj/
+javascript/node_modules/
+javascript/package-lock.json

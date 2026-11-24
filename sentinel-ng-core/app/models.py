@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 
+from sqlalchemy import Index
 from sqlmodel import Field, SQLModel
 
 
@@ -75,6 +76,12 @@ class TransactionBase(SQLModel):
     receiver_name: Optional[str] = Field(default=None, max_length=200)
     sender_country: Optional[str] = Field(default=None, max_length=2)    # ISO 3166-1 alpha-2
     receiver_country: Optional[str] = Field(default=None, max_length=2)
+    # Each party's bank: a BIC, or the national bank/sort/routing code (ISO 20022 DbtrAgt/CdtrAgt), and its name.
+    # Regulatory filings need the counterparty's institution.
+    sender_bank_code: Optional[str] = Field(default=None, max_length=35)
+    sender_bank_name: Optional[str] = Field(default=None, max_length=140)
+    receiver_bank_code: Optional[str] = Field(default=None, max_length=35)
+    receiver_bank_name: Optional[str] = Field(default=None, max_length=140)
     # Scam signals the bank can send when it has them (each check is skipped when absent):
     # the payee-name check it ran (UK CoP, EU VoP, NIP name inquiry): MATCH | CLOSE_MATCH | NO_MATCH | UNAVAILABLE
     payee_name_verdict: Optional[str] = Field(default=None, max_length=20)
@@ -103,9 +110,17 @@ class TransactionBase(SQLModel):
 
 
 class Transaction(TransactionBase, table=True):
+    # Per-account look-back windows (fan-in, velocity, pass-through) read these, so a hub account
+    # with millions of payments costs an index range scan rather than its whole history.
+    # (sender, receiver, time) answers "has this sender paid this receiver before?" in one index probe; it
+    # and the two windows above lead with the account, so single-column account indexes are not needed.
+    __table_args__ = (Index("ix_transaction_receiver_scored", "receiver_id", "scored_at"),
+                      Index("ix_transaction_sender_scored", "sender_id", "scored_at"),
+                      Index("ix_transaction_pair_scored", "sender_id", "receiver_id", "scored_at"))
+
     transaction_id: str = Field(primary_key=True, min_length=1, max_length=128)
-    sender_id: str = Field(min_length=1, max_length=128, index=True)
-    receiver_id: str = Field(min_length=1, max_length=128, index=True)
+    sender_id: str = Field(min_length=1, max_length=128)
+    receiver_id: str = Field(min_length=1, max_length=128)
     # Set from the caller's credential, never from the request body
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
     # The amount in the deployment's reporting currency (app.fx), used by every rule, profile and
@@ -114,6 +129,9 @@ class Transaction(TransactionBase, table=True):
     base_amount: Optional[float] = Field(default=None)
     base_currency: Optional[str] = Field(default=None, max_length=5)
     fx_rate: Optional[float] = Field(default=None)
+    # When SentinelNG scored it (server clock, the same instant as its assessment's created_at).
+    # Never taken from the request: the caller's ``timestamp`` can be backdated.
+    scored_at: Optional[str] = Field(default_factory=utc_now_iso, max_length=40)
 
 
 def amount_in_reporting(txn) -> float:
@@ -137,6 +155,8 @@ class TransactionIn(TransactionBase):
     def _currency(cls, value):
         from .fx import CURRENCY_RE, normalise_code, reporting_currency
 
+        if value is not None and not isinstance(value, str):
+            raise ValueError("currency must be a string such as EUR, GBP, USD or NGN")
         code = normalise_code(value) or reporting_currency()
         if not CURRENCY_RE.match(code):
             raise ValueError("currency must be an ISO 4217 code such as EUR, GBP, USD or NGN")
@@ -259,13 +279,13 @@ class EventOutbox(SQLModel, table=True):
 
 class RiskAssessment(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
-    transaction_id: str = Field(foreign_key="transaction.transaction_id")
+    transaction_id: str = Field(foreign_key="transaction.transaction_id", index=True)
     risk_score: float = Field(..., ge=0, le=100)
     risk_level: RiskLevel
     recommended_action: Action
     flags: str  # Comma-separated for portability across SQLite/PostgreSQL
     analysis: str
-    created_at: Optional[str] = Field(default_factory=utc_now_iso)
+    created_at: Optional[str] = Field(default_factory=utc_now_iso, index=True)
     # Explainability: JSON list of {code, points, description}
     reasons: Optional[str] = None
     # Probability from the ML model (0-1) when the model is enabled
@@ -275,12 +295,14 @@ class RiskAssessment(SQLModel, table=True):
     shadow_level: Optional[str] = None
     # Scam warning returned to the bank's app, and the customer's answer (cancelled / proceeded)
     customer_warning: Optional[str] = None
+    warning_variant: Optional[str] = Field(default=None, max_length=64, index=True)   # "<experiment id>:<variant>"
+    latency_ms: Optional[float] = None      # request received to decision, inside SentinelNG
     warning_response: Optional[str] = None
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 class InvestigationReport(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
-    transaction_id: str = Field(foreign_key="transaction.transaction_id")
+    transaction_id: str = Field(foreign_key="transaction.transaction_id", index=True)
     narrative: str
     liability_assignment: str
     status: str
@@ -326,14 +348,23 @@ class AuthResponse(SQLModel):
     otp_used: bool
 
 class RegistrationRequest(SQLModel):
-    bvn: str
-    email: str
-    phone: str
-    device_id: str
-    ip_address: str
+    # The customer's identity number. id_type says which (see GET /v1/identity/id-types); bvn alone is the
+    # Nigerian form and still accepted. id_country is needed only for PASSPORT and NATIONAL_ID_OTHER.
+    id_type: Optional[str] = Field(default=None, max_length=32)
+    id_number: Optional[str] = Field(default=None, max_length=64)
+    id_country: Optional[str] = Field(default=None, max_length=2)
+    bvn: Optional[str] = Field(default=None, min_length=11, max_length=11)
+    email: str = Field(max_length=254)
+    phone: str = Field(max_length=20)
+    device_id: str = Field(max_length=256)
+    ip_address: str = Field(max_length=64)
+    # The new account, once opened: its opening risk then counts when money starts arriving
+    account_id: Optional[str] = Field(default=None, max_length=128)
 
 class OnboardingResponse(SQLModel):
     score: float
     flags: List[str]
     recommendation: str
-    bvn_verified: bool
+    bvn_verified: bool                      # kept for Nigerian integrations: same as identity_verified
+    identity_verified: bool = False
+    id_type: str = "NG_BVN"

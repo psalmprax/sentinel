@@ -71,9 +71,11 @@ async def convert(amount: float, currency: str, to: Optional[str] = None):
 @router.post("/v1/admin/sanctions/lists/{source}")
 async def load_sanctions_list(source: str, request: Request, file: UploadFile = File(...),
                               alt_file: Optional[UploadFile] = File(None),
+                              add_file: Optional[UploadFile] = File(None),
                               session: Session = Depends(get_session)):
-    """Load a publisher's file (UN XML, OFAC sdn.csv [+ alt.csv as alt_file], EU FSF XML, UK Sanctions List CSV,
-    or CUSTOM CSV). Replaces that list's previous version atomically."""
+    """Load a publisher's file (UN XML, OFAC sdn.csv [+ alt.csv as alt_file, add.csv as add_file], EU FSF XML,
+    UK Sanctions List CSV, or CUSTOM CSV). Replaces that list's previous version atomically. Countries are
+    stored as ISO-2 codes; OFAC's come from add.csv, so load it with sdn.csv."""
     from .audit import AuditAction, audit_logger
     from .sanctions import load_list
 
@@ -85,10 +87,10 @@ async def load_sanctions_list(source: str, request: Request, file: UploadFile = 
             raise HTTPException(status_code=413, detail="File is larger than 200 MB")
         return raw.decode("utf-8-sig", errors="replace")
 
-    content, extra = await read(file), await read(alt_file)
+    content, extra, addresses = await read(file), await read(alt_file), await read(add_file)
     try:
         version = await run_in_threadpool(load_list, session, source, content, extra, file.filename,
-                                          current_actor(request))
+                                          current_actor(request), addresses)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     audit_logger.log(AuditAction.RULE_UPDATE, actor_id=current_actor(request), resource_type="sanctions_list",
@@ -211,7 +213,7 @@ async def typology_coverage(session: Session = Depends(get_session)):
         "payee_check_code / payee_account_type": seen("payee_check_code") or seen("payee_account_type"),
         "payee_risk_score": seen("payee_risk_score"),
         "sanctions lists loaded": await run_in_threadpool(screener.loaded),
-        "3-D Secure results": os.getenv("THREEDS_ENABLED", "false").lower() == "true",
+        "3-D Secure results": bool(os.getenv("THREEDS_PAN_KEY")),   # the ACS calls /v1/3ds/authentication-risk
         "liveness": os.getenv("LIVENESS_ENABLED", "false").lower() == "true",
     }
     return coverage(implemented, available)

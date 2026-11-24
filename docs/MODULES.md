@@ -53,7 +53,19 @@
 | `integrations.py` | Core banking (`CORE_BANKING_URL`), SMS (`SMS_PROVIDER`), SMTP, Play Integrity |
 | `notifications.py`, `core_banking_adapter.py` | Thin wrappers over `integrations.py` |
 | `nibss_adapter.py` | NIBSS keys are set (requires NIBSS onboarding); endpoints answer 503 rather than a made-up result when it isn't |
-| `federation_peer.py` | ECDH private-set-intersection lookups with configured peer banks |
+| `federation_peer.py`, `federation_psi.py` | ECDH private-set-intersection lookups (X25519) with configured peer banks, signed requests (`FEDERATION_PEERS`) |
+| `kafka_adapter.py` | Every decision is published to Kafka with an idempotent producer (`KAFKA_ENABLED`, `KAFKA_BROKERS`); CI tests it against a real broker |
+| `webhooks.py` | Signed (`t=,v1=`) event deliveries to the bank's endpoints, retried with backoff; managed under `/v1/admin/webhooks` |
+| `threeds_rba.py` | Risk decision for an issuer ACS: AReq in, `transStatus` out (`POST /v1/3ds/authentication-risk`) |
+| `liveness_service.py`, `resemble_detect.py` | Face liveness (AWS Rekognition, `LIVENESS_PROVIDER`) and voice/video deepfake detection (Resemble Detect, `RESEMBLE_API_KEY`); fail closed to manual review |
+| `onboarding_intel.py` | Mule-farm signs at account opening; opening risk feeds inbound scoring |
+| `national_ids.py` | National identity numbers by country: format, check digits, embedded dates; Aadhaar refused raw |
+| `phones.py` | Phone numbers in E.164, read in the bank's home country |
+| `sms_text.py` | SMS and USSD limits by encoding (GSM-7, UCS-2); folding Latin text to GSM-7 |
+| `recall.py` | Inter-bank recall over the consortium: hold traced money at member banks, report recovery |
+| `warning_lab.py` | Warning wording experiments; scam phrases from victims' reports, approved into the lexicon |
+| `pilot.py` | Shadow-pilot kit: history import, incumbent comparison at equal alert volume |
+| `customer_profiles.py`, `fincen_preflight.py`, `goaml.py` | KYC details for filings, sealed with AES-256-GCM (`CUSTOMER_DATA_KEYS`); FinCEN business-rule checks; goAML reports with per-FIU lookups |
 | `cbn_reporter.py`, `sar_generator.py`, `regulatory_reporter.py` | Produce report files; filing is done by the bank |
 
 ## Experimental (off by default)
@@ -74,6 +86,6 @@
 
 ## Not wired
 
-`alert_routing.py`, `backup_restore.py` (SQLite only; use `infra/backup/`), `device_fingerprint_v2.py`, `graphql_schema.py`, `kafka_adapter.py`, `threeds_adapter.py`, `tenant_rate_limiter.py` (limits now live in `shared_state.py`), `webhooks.py`.
+`alert_routing.py`, `backup_restore.py` (SQLite only; use `infra/backup/`), `device_fingerprint_v2.py`, `graphql_schema.py`, `tenant_rate_limiter.py` (limits now live in `shared_state.py`).
 
 `api_gateway.py`, `audit_export.py` and `chargeback.py` are imported by a few admin endpoints but have not been reviewed; none is reachable from scoring.

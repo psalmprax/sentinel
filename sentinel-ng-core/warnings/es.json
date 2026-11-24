@@ -1,0 +1,102 @@
+{
+ "language": "es",
+ "name": "Spanish",
+ "status": "draft",
+ "reviewed_by": null,
+ "note": "Draft by SentinelNG. A native speaker on the bank's fraud or customer team must review it and set status to \"reviewed\" and reviewed_by before production uses it. Written in neutral Latin American Spanish (usted); adapt per market.",
+ "direction": "ltr",
+ "ussd_options": {
+  "cancel": "Cancelar",
+  "continue": "Continuar"
+ },
+ "templates": [
+  {
+   "code": "REMOTE_ACCESS",
+   "title": "Alguien puede ver o controlar su teléfono",
+   "message": "Hay una aplicación para compartir pantalla o de control remoto abierta. Su banco nunca le pedirá que la instale ni que comparta su pantalla. Ciérrela y cuelgue cualquier llamada antes de continuar.",
+   "confirm_label": "Entiendo, continuar",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: hay una app para compartir pantalla abierta en su teléfono. Nunca le pedimos instalarla. Cuelgue y ciérrela antes de pagar."
+  },
+  {
+   "code": "SAFE_ACCOUNT_CALL",
+   "title": "¿Alguien le está pidiendo que envíe este dinero?",
+   "message": "Los estafadores se hacen pasar por el banco, la policía, una oficina del gobierno o un familiar y le presionan para mover dinero rápido o a una \"cuenta segura\". Si está en una llamada, cuelgue y llame a su banco al número del reverso de su tarjeta.",
+   "confirm_label": "Nadie me lo pidió, continuar",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: ¿alguien al teléfono le pide mover dinero? Cuelgue. Nunca le pedimos pasar dinero a una 'cuenta segura'."
+  },
+  {
+   "code": "REPORTED_RECEIVER",
+   "title": "Esta cuenta fue denunciada por fraude",
+   "message": "Otros clientes o bancos denunciaron esta cuenta. Cuando el dinero llega a un estafador, es muy difícil recuperarlo. Continúe solo si conoce a la persona y verificó el número de cuenta directamente con ella.",
+   "confirm_label": "Conozco a esta persona, continuar",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: la cuenta a la que paga fue denunciada por fraude. Pague solo si conoce a la persona y verifico el numero con ella."
+  },
+  {
+   "code": "COLLECTION_ACCOUNT",
+   "title": "Muchas personas acaban de pagar a esta cuenta",
+   "message": "Esta cuenta recibió dinero de muchas personas distintas en un solo día, como hacen las cuentas de estafa. Asegúrese de saber a quién le paga antes de continuar.",
+   "confirm_label": "Sé a quién le pago",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: muchas personas pagaron a esta cuenta hoy, como las cuentas de estafa. Asegurese de saber a quién le paga."
+  },
+  {
+   "code": "SIM_SWAPPED",
+   "title": "Su SIM se cambió hace poco",
+   "message": "Si no fue usted quien cambió la SIM, alguien pudo quedarse con su número para recibir sus códigos. No continúe: llame ahora a su banco y a su operador.",
+   "confirm_label": "Yo cambié la SIM, continuar",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: su SIM se cambio hace poco. Si no fue usted, deténgase y llamenos a nosotros y a su operador ahora."
+  },
+  {
+   "code": "BANK_DETAILS_CHANGED",
+   "title": "Estos datos bancarios no son los de antes",
+   "message": "Ya le pagó a este destinatario en otra cuenta. Los delincuentes envían \"nuevos datos bancarios\" desde correos hackeados. Llame a la persona a un número que ya tenga antes de pagar.",
+   "confirm_label": "Lo confirmé por teléfono, continuar",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: los datos bancarios de este destinatario cambiaron. Llamele a un numero que ya tenga antes de pagar."
+  },
+  {
+   "code": "NAME_MISMATCH",
+   "title": "El nombre no coincide con esta cuenta",
+   "message": "El nombre del titular de la cuenta no es el que usted escribió. Muchas estafas se ven así. Verifique los datos con la persona a la que paga, por un contacto de confianza.",
+   "confirm_label": "Ya lo verifiqué, continuar",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: el nombre de la cuenta no coincide con el que escribio. Verifique con la persona antes de pagar."
+  },
+  {
+   "code": "SEND_BACK_REQUEST",
+   "title": "¿Le piden que devuelva dinero?",
+   "message": "Si le llegó dinero \"por error\", pida a su banco que lo devuelva. Nunca lo envíe a otra cuenta: puede ser dinero robado y usted podría perder el suyo.",
+   "confirm_label": "Nadie me lo pidió, continuar",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: el dinero recibido por error lo devuelve su banco. Nunca lo envie a otra cuenta."
+  },
+  {
+   "code": "APPROVE_TO_PAY",
+   "title": "Aprobar esta solicitud envía dinero",
+   "message": "Nunca necesita aprobar una solicitud, ingresar su PIN ni escanear un código para recibir dinero.",
+   "confirm_label": "Quiero pagar, continuar",
+   "cancel_label": "Rechazar la solicitud",
+   "sms": "Alerta del banco: aprobar esta solicitud ENVIA dinero. Nunca necesita aprobar ni dar su PIN para recibir dinero."
+  },
+  {
+   "code": "URGENT_REQUEST",
+   "title": "Un mensaje que le apura a pagar puede ser una estafa",
+   "message": "Los mensajes que le presionan para pagar rápido (premio, cuenta bloqueada, urgencia familiar) son el inicio de muchas estafas. Tómese un momento para confirmar con la persona por otro medio.",
+   "confirm_label": "Continuar",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: la presion para pagar rapido es una señal comun de estafa. Confirme primero con la persona por otro medio."
+  },
+  {
+   "code": "UNUSUAL_PAYMENT",
+   "title": "Este pago no es habitual para usted",
+   "message": "Es mayor que sus pagos habituales y va a un destinatario nuevo. Asegúrese de que conoce y confía en esta persona.",
+   "confirm_label": "Continuar",
+   "cancel_label": "Cancelar el pago",
+   "sms": "Alerta del banco: este pago es mayor de lo habitual y va a un destinatario nuevo. Asegurese de conocerlo y confiar en él."
+  }
+ ]
+}

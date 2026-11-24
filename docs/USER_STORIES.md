@@ -718,7 +718,7 @@ The CBN circular of 12 March 2026 applies from 1 July 2026 to every institution 
 | CHAN-03 | As a correspondent-banking desk, I want SWIFT MT103 and ISO 20022 wires scored for high-risk jurisdictions and layering, so that AML exposure is flagged. `POST /v1/cross-border/score`. | Should | Done |
 | CHAN-04 | As a compliance officer, I want crypto off-ramps checked against sanctioned wallets and VASP risk, so that we don't pay sanctioned entities. `POST /v1/crypto/verify`. | Should | Done (simulated) |
 | CHAN-05 | As a merchant-acquiring team, I want new POS terminals with abnormal volume flagged as bust-out risk, so that terminal fraud is contained. `POST /v1/admin/merchant/verify`; the edge also tracks daily merchant volume and resets it each UTC day (previously it never reset). | Should | Done |
-| CHAN-06 | As a card team, I want 3-D Secure 2 authentication hooks, so that card-not-present fraud shifts liability. `threeds_adapter.py`. | Could | Done (simulated) |
+| CHAN-06 | As a card team, I want 3-D Secure 2 risk-based authentication, so that low-risk card-not-present payments pass frictionlessly and risky ones are challenged or refused. `POST /v1/3ds/authentication-risk` (`threeds_rba.py`), called by the issuer ACS. | Could | Done |
 | CHAN-07 | As a security team, I want login sessions checked for account-takeover markers (new device, new IP), so that ATO is stopped before the first transfer. `POST /v1/auth/session-check`. | Must | Done |
 
 ---

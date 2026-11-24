@@ -89,6 +89,8 @@ class TestJWTRotation:
         from app import api_gateway as ag
         monkeypatch.setenv("ENV", "production")
         monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
+        monkeypatch.setenv("ATTACHMENT_DIR", "/var/lib/sentinel/attachments")
+        monkeypatch.setenv("MODEL_DIR", "/var/lib/sentinel/models")
         monkeypatch.setenv("JWT_SECRET", "current-secret-32-characters-long!!")
         monkeypatch.setenv("JWT_SECRET_PREVIOUS", "short")
         with pytest.raises(ValueError, match="JWT_SECRET_PREVIOUS"):
@@ -126,6 +128,8 @@ class TestMTLSStartupGate:
         watchlist.write_text(json.dumps({"sanctions": ["A-1"]}))
         monkeypatch.setenv("ENV", "production")
         monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
+        monkeypatch.setenv("ATTACHMENT_DIR", "/var/lib/sentinel/attachments")
+        monkeypatch.setenv("MODEL_DIR", "/var/lib/sentinel/models")
         monkeypatch.setenv("SENTINEL_API_KEY", "prod-test-master-key-0123456789abcdef")
         monkeypatch.setenv("JWT_SECRET", "x" * 32)
         monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db:5432/s?sslmode=verify-full")

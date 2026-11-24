@@ -38,7 +38,8 @@ async def require_platform_admin(
 
     bearer = authorization.split(" ", 1)[1] if authorization and authorization.lower().startswith("bearer ") else None
     principal = authenticate(x_sentinel_key, bearer)
-    if not principal or not has_scope(principal, "admin"):
+    # A bank's own admin key carries a tenant: it may run its bank, never register, activate or suspend banks
+    if not principal or not has_scope(principal, "admin") or principal.get("tenant_id"):
         raise HTTPException(status_code=403, detail="Platform administrator credentials required")
     request.state.principal = principal
     return principal
@@ -227,7 +228,7 @@ async def score_transaction_tenant(
 @router.get("/alerts")
 async def get_federation_alerts(
     status: str = "ACTIVE",
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=1000),
     session: Session = Depends(get_session),
     tenant: TenantContext = Depends(get_current_bank)
 ):

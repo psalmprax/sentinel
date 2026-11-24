@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import unicodedata
@@ -404,15 +405,44 @@ NARRATIVE_POINTS = {"SAFE_ACCOUNT": 30, "AUTHORITY": 25, "INVESTMENT": 20, "ROMA
                     "BANK_DETAILS_CHANGE": 25, "CONFIDENTIAL_URGENT": 15, "RECOVERY": 25, "CHARITY": 5, "LOAN": 20}
 
 
+UNSEGMENTED_RANGES = ((0x0E00, 0x0EFF), (0x1000, 0x109F), (0x1780, 0x17FF), (0x3040, 0x30FF), (0x3400, 0x4DBF),
+                      (0x4E00, 0x9FFF), (0xAC00, 0xD7AF))   # Thai, Lao, Myanmar, Khmer, kana, CJK, Hangul syllables
+
+
+def unsegmented(text: str) -> bool:
+    """True when the text is mostly in a script written without spaces between words (Thai, Chinese...),
+    so word boundaries cannot be used to find a phrase in it."""
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return False
+    hits = sum(1 for ch in letters if any(lo <= ord(ch) <= hi for lo, hi in UNSEGMENTED_RANGES))
+    return hits * 2 >= len(letters)
+
+
 def _fold(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text.casefold())
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    return re.sub(r"[^\w]+", " ", text).strip()
+    """Lower case; accents dropped from Latin letters ("déblocage" = "deblocage"); everything that is not
+    a letter, digit or mark becomes a space. Marks on other scripts are part of the word (Devanagari and
+    Thai vowel signs, Arabic hamza) and are kept."""
+    out, latin = [], False
+    for ch in unicodedata.normalize("NFKD", text.casefold()):
+        cat = unicodedata.category(ch)
+        if cat.startswith("M"):
+            if not latin:
+                out.append(ch)
+            continue
+        latin = ord(ch) < 0x250
+        out.append(ch if cat[0] in "LN" or ch == "_" else " ")
+    return " ".join(unicodedata.normalize("NFC", "".join(out)).split())
 
 
 @lru_cache(maxsize=1)
 def _compiled() -> Dict[str, re.Pattern]:
     lexicon = {family: {lang: list(words) for lang, words in langs.items()} for family, langs in LEXICON.items()}
+    from .warning_lab import _lexicon_cache
+
+    for family, langs in _lexicon_cache["phrases"].items():      # analyst-approved phrases (warning_lab.py)
+        for lang, words in langs.items():
+            lexicon.setdefault(family, {}).setdefault(lang, []).extend(words)
     path = os.getenv("SCAM_LEXICON_PATH", "").strip()
     if path:
         try:
@@ -425,7 +455,10 @@ def _compiled() -> Dict[str, re.Pattern]:
     out = {}
     for family, langs in lexicon.items():
         terms = sorted({_fold(w) for words in langs.values() for w in words if _fold(w)}, key=len, reverse=True)
-        out[family] = re.compile(r"(?<!\w)(" + "|".join(re.escape(t) for t in terms) + r")(?!\w)")
+        spaced = [re.escape(t) for t in terms if not unsegmented(t)]
+        unspaced = [re.escape(t) for t in terms if unsegmented(t)]        # matched anywhere: no word breaks
+        parts = ([r"(?<!\w)(?:" + "|".join(spaced) + r")(?!\w)"] if spaced else []) + unspaced
+        out[family] = re.compile("(" + "|".join(parts or [r"(?!)"]) + ")")
     return out
 
 
@@ -433,6 +466,9 @@ def narration_signals(text: Optional[str]) -> List[Tuple[str, str]]:
     """(family, matched words) for each scam family whose wording appears in ``text``."""
     if not text:
         return []
+    from .warning_lab import approved_phrases
+
+    approved_phrases()                     # refreshes the compiled lexicon when analysts change phrases
     folded = _fold(text)
     hits = []
     for family, pattern in _compiled().items():
@@ -444,10 +480,23 @@ def narration_signals(text: Optional[str]) -> List[Tuple[str, str]]:
 
 # ───────────────────────────── inference ─────────────────────────────
 
-@lru_cache(maxsize=1)
-def catalogue() -> Tuple[Typology, ...]:
-    items = list(CATALOGUE)
+def _extra_key() -> Tuple[str, float]:
     path = os.getenv("TYPOLOGY_EXTRA_PATH", "").strip()
+    try:
+        return path, (os.path.getmtime(path) if path else 0.0)
+    except OSError:
+        return path, -1.0
+
+
+def catalogue() -> Tuple[Typology, ...]:
+    """Built-in typologies plus any in TYPOLOGY_EXTRA_PATH (re-read when the file changes)."""
+    return _catalogue(_extra_key())
+
+
+@lru_cache(maxsize=4)
+def _catalogue(key: Tuple[str, float]) -> Tuple[Typology, ...]:
+    items = list(CATALOGUE)
+    path = key[0]
     if path:
         try:
             with open(path, encoding="utf-8") as handle:
@@ -481,6 +530,24 @@ GENERIC_SIGNALS = {"FIRST_TIME_BENEFICIARY", "AMOUNT_SPIKE_VS_PROFILE", "NEW_DEV
                    "VELOCITY_LIMIT_EXCEEDED", "NEW_CHANNEL_FOR_CUSTOMER", "SOCIAL_ENGINEERING_MARKER"}
 
 
+def _specificity() -> Dict[str, float]:
+    return _specificity_for(_extra_key())
+
+
+@lru_cache(maxsize=4)
+def _specificity_for(_key: Tuple[str, float]) -> Dict[str, float]:
+    """How much an indicator singles out a typology: 1.0 if one typology lists it, less the more share it.
+
+    A narrative naming the investment family points at one scam; a payee-name mismatch is shared by invoice
+    redirection, payroll diversion, purchase, rental and agent scams, so on its own it says less about which.
+    """
+    listed: Dict[str, int] = {}
+    for typ in catalogue():
+        for code in set(typ.indicators):
+            listed[code] = listed.get(code, 0) + 1
+    return {code: 1.0 / (1.0 + math.log(n)) for code, n in listed.items()}
+
+
 def infer(reasons: Sequence[Dict], region: Optional[str] = None, limit: int = 3) -> List[Dict]:
     """The typologies the reasons point to, most likely first.
 
@@ -498,7 +565,8 @@ def infer(reasons: Sequence[Dict], region: Optional[str] = None, limit: int = 3)
         matched = [code for code in typ.indicators if code in codes]
         if not matched or not any(code in signature for code in typ.indicators[:3]):
             continue
-        weight = sum(1.0 / (1 + typ.indicators.index(code) * 0.5) for code in matched)
+        specific = _specificity()
+        weight = sum(specific.get(code, 1.0) / (1 + typ.indicators.index(code) * 0.5) for code in matched)
         # The same yardstick for every typology (its four strongest signals), so a long, thorough
         # indicator list isn't penalised and a short one isn't favoured
         possible = sum(1.0 / (1 + i * 0.5) for i in range(4))

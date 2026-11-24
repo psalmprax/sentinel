@@ -1,5 +1,7 @@
 package com.sentinel.sdk;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import okhttp3.*;
 import java.io.IOException;
@@ -15,7 +17,11 @@ public class SentinelClient {
         this.apiKey = apiKey;
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.httpClient = new OkHttpClient();
-        this.objectMapper = new ObjectMapper();
+        // Unset fields are omitted (the API applies its defaults, e.g. the reporting currency), and response
+        // fields this SDK doesn't know yet are ignored instead of failing the call.
+        this.objectMapper = new ObjectMapper()
+                .setSerializationInclusion(JsonInclude.Include.NON_NULL)
+                .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     }
 
     public RiskAssessment scoreTransaction(Transaction txn) throws IOException {

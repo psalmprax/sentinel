@@ -155,7 +155,25 @@ async def regulatory_export(request: Request, session: Session = Depends(get_ses
     elif report_format not in (None, "", "default"):
         raise HTTPException(status_code=422, detail="format must be 'default' (the pack's return) or one of "
                                                     + ", ".join(sorted(FORMATS)))
-    content = reporter.export_regulatory_csv(session, start_date=start_date, end_date=end_date)
+    errors = reporter.configuration_errors() if hasattr(reporter, "configuration_errors") else []
+    if errors:
+        raise HTTPException(status_code=503, detail={"message": "This filing format is not configured for production",
+                                                     "missing": errors})
+    if getattr(reporter, "needs_profiles", False):
+        from .customer_profiles import profiles_for
+        from .reporting_formats import own_accounts
+
+        from .fincen_preflight import PreflightFailed
+
+        profiles = await profiles_for(session, own_accounts(session, start_date, end_date))
+        try:
+            content = reporter.export_regulatory_csv(session, start_date=start_date, end_date=end_date,
+                                                     profiles=profiles)
+        except PreflightFailed as exc:
+            raise HTTPException(status_code=422, detail={"message": "The filing would be rejected; fix these first",
+                                                         "problems": exc.problems})
+    else:
+        content = reporter.export_regulatory_csv(session, start_date=start_date, end_date=end_date)
     from fastapi.responses import Response as RawResponse
     media = getattr(reporter, "media_type", "text/csv")
     extension = getattr(reporter, "extension", "csv")

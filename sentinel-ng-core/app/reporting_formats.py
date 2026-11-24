@@ -93,91 +93,65 @@ def _sub(parent: ET.Element, tag: str, text=None) -> ET.Element:
     return el
 
 
-_TRANSMODE = {"WEB": "E", "MOBILE": "E", "USSD": "E", "BANK_TRANSFER": "E", "NIP": "E", "SWIFT": "W", "ATM": "A",
-              "POS": "P", "CARD": "C", "CASH": "K"}
+def _reason_codes(assessment: Optional[RiskAssessment]) -> List[str]:
+    return [r["code"] for r in (stored_reasons(assessment) if assessment else []) if r.get("points", 0) > 0]
 
 
-def goaml_report(report: InvestigationReport, txn: Transaction, assessment: Optional[RiskAssessment]) -> bytes:
-    from .fx import reporting_currency
-
-    root = ET.Element("report")
-    _sub(root, "rentity_id", os.getenv("GOAML_RENTITY_ID", "0"))
-    _sub(root, "submission_code", "E")                       # electronic
-    _sub(root, "report_code", "STR")
-    _sub(root, "entity_reference", f"SENTINEL-{report.id or txn.transaction_id}")
-    _sub(root, "submission_date", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"))
-    _sub(root, "currency_code_local", reporting_currency())
-    person = _sub(root, "reporting_person")
-    first, _, last = os.getenv("GOAML_REPORTING_PERSON", "Compliance Officer").partition(" ")
-    _sub(person, "first_name", first or "Compliance")
-    _sub(person, "last_name", last or "Officer")
-    typ = _typology(assessment)
-    _sub(root, "reason", (report.narrative or "")[:4000] + (f"\n\nTypology: {typ['name']}" if typ else ""))
-    _sub(root, "action", report.resolution_notes or "Payment reviewed; customer and receiving institution contacted.")
-    t = _sub(root, "transaction")
-    _sub(t, "transactionnumber", txn.transaction_id)
-    _sub(t, "transaction_location", txn.location or "")
-    _sub(t, "transaction_description", (txn.description or "")[:4000])
-    _sub(t, "date_transaction", (txn.timestamp or "")[:19])
-    _sub(t, "transmode_code", _TRANSMODE.get((txn.channel or "").upper(), "E"))
-    _sub(t, "amount_local", f"{amount_in_reporting(txn):.2f}")
-    # A bi-party transaction has exactly one side that is the reporting bank's client
-    inbound = (txn.direction or "outflow") == "inflow"
-    origin = _sub(t, "t_from" if inbound else "t_from_my_client")
-    _sub(origin, "from_funds_code", "K" if (txn.channel or "").upper() == "CASH" else "A")
-    if (txn.currency or "") != reporting_currency():
-        foreign = _sub(origin, "from_foreign_currency")
-        _sub(foreign, "foreign_currency_code", txn.currency)
-        _sub(foreign, "foreign_amount", f"{txn.amount:.2f}")
-        _sub(foreign, "foreign_exchange_rate", f"{(txn.fx_rate or 1.0):.6f}")
-    _goaml_account(_sub(origin, "from_account"), txn.sender_id, txn.sender_name, ours=not inbound)
-    _sub(origin, "from_country", txn.sender_country or "")
-    dest = _sub(t, "t_to_my_client" if inbound else "t_to")
-    _sub(dest, "to_funds_code", "A")
-    _goaml_account(_sub(dest, "to_account"), txn.receiver_id, txn.receiver_name, ours=inbound)
-    _sub(dest, "to_country", txn.receiver_country or "")
-    # Indicators are each FIU's own code list: map ours to yours with GOAML_INDICATOR_MAP (JSON)
-    mapping = _indicator_map()
-    codes = [r["code"] for r in (stored_reasons(assessment) if assessment else []) if r.get("points", 0) > 0]
-    if typ:
-        codes.insert(0, typ["code"])
-    mapped = list(dict.fromkeys(mapping[c] for c in codes if c in mapping))
-    if mapped:
-        indicators = _sub(root, "report_indicators")
-        for code in mapped[:10]:
-            _sub(indicators, "indicator", code)
-    ET.indent(root)
-    return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="utf-8")
+def own_accounts(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None) -> List[str]:
+    """The bank's own account in each confirmed case: the payer for an outflow, the payee for an inflow."""
+    return [t.receiver_id if (t.direction or "outflow") == "inflow" else t.sender_id
+            for _, t, _ in confirmed_cases(session, start_date, end_date)]
 
 
-def _indicator_map() -> Dict[str, str]:
+def goaml_report(report: InvestigationReport, txn: Transaction, assessment: Optional[RiskAssessment],
+                 profile=None) -> bytes:
+    from . import goaml
+
+    return goaml.report(report, txn, assessment, profile, _typology(assessment), _reason_codes(assessment))[0]
+
+
+def _goaml_validator():
+    """Validate each report against the FIU's own schema when GOAML_XSD_PATH points to it."""
+    path = os.getenv("GOAML_XSD_PATH", "").strip()
+    if not path:
+        return None
+    from lxml import etree
+
+    schema = etree.XMLSchema(etree.parse(path, parser=etree.XMLParser(resolve_entities=False, no_network=True)))
+
+    def validate(xml: bytes) -> List[str]:
+        doc = etree.fromstring(xml, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+        return [] if schema.validate(doc) else [f"line {e.line}: {e.message}" for e in list(schema.error_log)[:20]]
+    return validate
+
+
+def goaml_zip(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None,
+              profiles: Optional[Dict] = None) -> bytes:
+    """One STR per confirmed case, plus MANIFEST.json: which reports are complete, and what each
+    incomplete one lacks (to load the customer profile first, or finish the report in goAML Web)."""
     import json
 
-    try:
-        return json.loads(os.getenv("GOAML_INDICATOR_MAP", "{}") or "{}")
-    except ValueError:
-        return {}
+    from . import goaml
 
-
-def _goaml_account(node: ET.Element, account: str, name: Optional[str], ours: bool) -> None:
-    from .fx import reporting_currency
-
-    if ours:
-        _sub(node, "institution_name", os.getenv("GOAML_INSTITUTION_NAME", "Reporting institution"))
-        if os.getenv("GOAML_SWIFT"):
-            _sub(node, "swift", os.getenv("GOAML_SWIFT"))
-    _sub(node, "non_bank_institution", "false")
-    _sub(node, "account", account)
-    _sub(node, "currency_code", reporting_currency())
-    if name:
-        _sub(node, "account_name", name)
-
-
-def goaml_zip(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None) -> bytes:
+    profiles = profiles or {}
+    validator = _goaml_validator()
+    manifest = {"generated_at": datetime.now(timezone.utc).isoformat(),
+                "validated_against": os.getenv("GOAML_XSD_PATH") if validator else None, "reports": []}
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for report, txn, assessment in confirmed_cases(session, start_date, end_date):
-            archive.writestr(f"STR_{txn.transaction_id}.xml", goaml_report(report, txn, assessment))
+        for case, txn, assessment in confirmed_cases(session, start_date, end_date):
+            own = txn.receiver_id if (txn.direction or "outflow") == "inflow" else txn.sender_id
+            xml, missing = goaml.report(case, txn, assessment, profiles.get(own), _typology(assessment),
+                                        _reason_codes(assessment))
+            name = f"STR_{txn.transaction_id}.xml"
+            archive.writestr(name, xml)
+            entry = {"file": name, "transaction_id": txn.transaction_id, "complete": not missing, "missing": missing}
+            if validator is not None:
+                entry["schema_errors"] = validator(xml)
+                entry["complete"] = entry["complete"] and not entry["schema_errors"]
+            manifest["reports"].append(entry)
+        manifest["incomplete"] = sum(1 for r in manifest["reports"] if not r["complete"])
+        archive.writestr("MANIFEST.json", json.dumps(manifest, indent=2))
     return buffer.getvalue()
 
 
@@ -251,7 +225,105 @@ def _fincen_classes(typ: Optional[Dict], channel: str) -> List[Tuple[int, int, O
     return list(dict.fromkeys(classes))
 
 
-def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None) -> bytes:
+# EFL_SARXBatchSchema.xsd declares every element as an xs:sequence: the plain fields of a type come first,
+# in alphabetical order, then the nested blocks in this fixed order. Building in form order and sorting once
+# at the end keeps the generator readable and the output valid (tests/test_regulator_schemas.py checks it).
+_FINCEN_BLOCK_ORDER = {tag: i for i, tag in enumerate((
+    "Activity",
+    "ActivityAssociation", "ActivitySupportDocument", "Party", "SuspiciousActivity", "ActivityIPAddress",
+    "CyberEventIndicators", "Assets", "AssetsAttribute", "ActivityNarrativeInformation",
+    "PartyName", "Address", "PhoneNumber", "PartyIdentification", "OrganizationClassificationTypeSubtype",
+    "PartyOccupationBusiness", "ElectronicAddress", "PartyAssociation", "PartyAccountAssociation", "Account",
+    "SuspiciousActivityClassification",
+))}
+
+
+def _fincen_schema_order(node: ET.Element) -> None:
+    def key(child: ET.Element):
+        local = child.tag.rsplit("}", 1)[-1]
+        if len(child) == 0 and local not in _FINCEN_BLOCK_ORDER:
+            return (0, local, 0)
+        return (1, "", _FINCEN_BLOCK_ORDER.get(local, len(_FINCEN_BLOCK_ORDER)))
+    node[:] = sorted(node, key=key)   # stable: repeated blocks keep their order
+    for child in node:
+        _fincen_schema_order(child)
+
+
+
+# FinCEN form-of-identification codes (EFL_SARXBatchSchema ValidatePartyIdentificationCodeType)
+_FINCEN_ID_CODES = {"drivers_licence": "5", "passport": "6"}
+
+
+def _fincen_known_subject(activity: ET.Element, el, profile) -> ET.Element:
+    """Subject party from the bank's KYC profile: name, address, birth date, TIN and form of ID."""
+    from .customer_profiles import Person
+
+    holder = profile.holder
+    person = isinstance(holder, Person)
+    subject = el(activity, "Party", seqnum=True)
+    el(subject, "ActivityPartyTypeCode", "33")
+    if person and holder.birth_date:
+        el(subject, "IndividualBirthDateText", holder.birth_date.replace("-", "")[:8])
+    if not person:
+        el(subject, "PartyAsEntityOrganizationIndicator", "Y")
+    if person and holder.gender in ("F", "M"):
+        el(subject, "FemaleGenderIndicator" if holder.gender == "F" else "MaleGenderIndicator", "Y")
+    name = el(subject, "PartyName", seqnum=True)
+    el(name, "PartyNameTypeCode", "L")
+    if person:
+        el(name, "RawEntityIndividualLastName", holder.last_name[:150])
+        el(name, "RawIndividualFirstName", holder.first_name[:35])
+        if holder.middle_name:
+            el(name, "RawIndividualMiddleName", holder.middle_name[:35])
+    else:
+        el(name, "RawEntityIndividualLastName", holder.name[:150])
+    address = holder.address
+    a = el(subject, "Address", seqnum=True)
+    if address:
+        el(a, "RawCityText", address.city[:50])
+        el(a, "RawCountryCodeText", address.country)
+        if address.state:
+            el(a, "RawStateCodeText", address.state[:3])
+        el(a, "RawStreetAddress1Text", address.line1[:100])
+        if address.postcode:
+            el(a, "RawZIPCode", "".join(c for c in address.postcode if c.isalnum())[:9])
+    else:
+        for tag in ("CityUnknownIndicator", "CountryCodeUnknownIndicator", "StateCodeUnknownIndicator",
+                    "StreetAddressUnknownIndicator", "ZIPCodeUnknownIndicator"):
+            el(a, tag, "Y")
+    if holder.phone:
+        ph = el(subject, "PhoneNumber", seqnum=True)
+        el(ph, "PhoneNumberText", "".join(c for c in holder.phone.number if c.isdigit())[-16:])
+    tin = el(subject, "PartyIdentification", seqnum=True)
+    country = (address.country if address else "US")
+    if holder.tax_number:
+        el(tin, "PartyIdentificationNumberText", "".join(c for c in holder.tax_number if c.isalnum())[:25])
+        if country == "US":
+            el(tin, "PartyIdentificationTypeCode", "1" if person else "2")
+        else:
+            el(tin, "OtherIssuerCountryText", country)
+            el(tin, "PartyIdentificationTypeCode", "9")             # foreign TIN
+    else:
+        el(tin, "TINUnknownIndicator", "Y")
+    form = el(subject, "PartyIdentification", seqnum=True)
+    ident = holder.identification if person else None
+    if ident:
+        code = _FINCEN_ID_CODES.get(ident.type, "999")
+        el(form, "PartyIdentificationNumberText", ident.number[:25])
+        el(form, "OtherIssuerCountryText", ident.issue_country)
+        if code == "999":
+            el(form, "OtherPartyIdentificationTypeText", ident.type.replace("_", " ").title()[:50])
+        el(form, "PartyIdentificationTypeCode", code)
+    else:
+        el(form, "IdentificationPresentUnknownIndicator", "Y")
+    if holder.email:
+        mail = el(subject, "ElectronicAddress", seqnum=True)
+        el(mail, "ElectronicAddressText", holder.email[:517])
+        el(mail, "ElectronicAddressTypeCode", "E")
+    return subject
+
+def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date: Optional[str] = None,
+                   profiles: Optional[Dict] = None) -> bytes:
     """One SARX batch: an Activity per confirmed case."""
     ns = "www.fincen.gov/base"
     ET.register_namespace("fc2", ns)
@@ -341,20 +413,28 @@ def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date:
         # The subject is the receiving account either way: the scammer's payee when our customer paid,
         # or our own customer when they received the money as a mule.
         name, account = txn.receiver_name, txn.receiver_id
-        last, _, first = (name or "").rpartition(" ") if name and " " in name else (name, "", None)
-        subject = party(activity, "33", last=last or name, first=first or None, unknown_subject=True)
-        sid = el(subject, "PartyIdentification", seqnum=True)
-        el(sid, "TINUnknownIndicator", "Y")
-        form = el(subject, "PartyIdentification", seqnum=True)
-        el(form, "IdentificationPresentUnknownIndicator", "Y")
+        inbound = (txn.direction or "outflow") == "inflow"
+        profile = (profiles or {}).get(account) if inbound else None     # our own customer received the money
+        if profile is not None:
+            subject = _fincen_known_subject(activity, el, profile)
+        else:
+            last, _, first = (name or "").rpartition(" ") if name and " " in name else (name, "", None)
+            subject = party(activity, "33", last=last or name, first=first or None, unknown_subject=True)
+            sid = el(subject, "PartyIdentification", seqnum=True)
+            el(sid, "TINUnknownIndicator", "Y")
+            form = el(subject, "PartyIdentification", seqnum=True)
+            el(form, "IdentificationPresentUnknownIndicator", "Y")
         el(subject, "PayeeReceiverIndicator", "Y")
         assoc_acct = el(subject, "PartyAccountAssociation", seqnum=True)
-        el(assoc_acct, "PartyAccountAssociationTypeCode", "7")
+        el(assoc_acct, "PartyAccountAssociationTypeCode", "7")          # activity affected account
         held = el(assoc_acct, "Party", seqnum=True)
         el(held, "ActivityPartyTypeCode", "41")
-        el(held, "NonUSFinancialInstitutionIndicator", "Y" if (txn.receiver_country or "US") != "US" else "N")
+        if (txn.receiver_country or "US").upper() != "US":
+            el(held, "NonUSFinancialInstitutionIndicator", "Y")        # "Y" or absent: the schema has no "N"
         acct = el(held, "Account", seqnum=True)
         el(acct, "AccountNumberText", account)
+        held_at = el(acct, "PartyAccountAssociation", seqnum=True)
+        el(held_at, "PartyAccountAssociationTypeCode", "5")             # institution in which account is held
         subjects += 1
         sa = el(activity, "SuspiciousActivity", seqnum=True)
         day = (txn.timestamp or "")[:10].replace("-", "")
@@ -382,6 +462,7 @@ def fincen_sar_xml(session: Session, start_date: Optional[str] = None, end_date:
     root.set("PartyCount", str(subjects))
     root.set("ActivityAttachmentCount", "0")
     root.set("AttachmentCount", "0")
+    _fincen_schema_order(root)
     ET.indent(root)
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="utf-8")
 
@@ -433,16 +514,34 @@ class STRWorksheetReporter:
 
 class GoAMLReporter:
     media_type, extension = "application/zip", "zip"
+    needs_profiles = True
 
-    def export_regulatory_csv(self, session, start_date=None, end_date=None) -> bytes:  # name kept by the protocol
-        return goaml_zip(session, start_date, end_date)
+    def configuration_errors(self):
+        from .goaml import required_lookup_errors
+
+        return required_lookup_errors() if os.getenv("ENV", "development").lower() == "production" else []
+
+    def export_regulatory_csv(self, session, start_date=None, end_date=None, profiles=None) -> bytes:
+        return goaml_zip(session, start_date, end_date, profiles=profiles)
 
 
 class FinCENSARXMLReporter:
     media_type, extension = "application/xml", "xml"
+    needs_profiles = True
 
-    def export_regulatory_csv(self, session, start_date=None, end_date=None) -> bytes:
-        return fincen_sar_xml(session, start_date, end_date)
+    def configuration_errors(self):
+        from .fincen_preflight import configuration_errors
+
+        return configuration_errors() if os.getenv("ENV", "development").lower() == "production" else []
+
+    def export_regulatory_csv(self, session, start_date=None, end_date=None, profiles=None) -> bytes:
+        from .fincen_preflight import PreflightFailed, preflight
+
+        xml = fincen_sar_xml(session, start_date, end_date, profiles=profiles)
+        problems = preflight(xml)
+        if problems and os.getenv("ENV", "development").lower() == "production":
+            raise PreflightFailed(problems)       # BSA E-Filing would reject the batch: fix the data first
+        return xml
 
 
 class FinCENSARReporter:

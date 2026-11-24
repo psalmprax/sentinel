@@ -11,7 +11,8 @@ from typing import Any, Dict, List, Optional
 
 import re
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import (Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, WebSocket,
+                     WebSocketDisconnect)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -55,6 +56,7 @@ from .crypto_monitor import crypto_scorer  # noqa: E402
 from .database import check_db, engine, get_session, init_db  # noqa: E402
 from .deepfake_video_detector import video_detector  # noqa: E402
 from .identity_scorer import identity_scorer  # noqa: E402
+from . import onboarding_intel  # noqa: E402,F401  (registers its table)
 from .investigator import SentinelFederation, SentinelInvestigator  # noqa: E402
 from .ip_allowlist import ip_allowlist_middleware  # noqa: E402
 from .liveness_service import LivenessChallenge, liveness_service  # noqa: E402
@@ -78,7 +80,7 @@ from . import compliance, consortium, model_registry, payment_controls, session_
 from . import model_governance  # noqa: E402,F401
 from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
 from . import shadow_replay  # noqa: E402,F401
-from . import funds_tracer, fx, sanctions  # noqa: E402,F401  (recovery holds, shared rates, sanctions lists)
+from . import customer_profiles, funds_tracer, fx, sanctions, webhooks  # noqa: E402,F401  (filing profiles, recovery holds, rates, sanctions lists, webhooks)
 from .oauth2 import oauth2_service  # noqa: E402
 from .graph_store import graph_store as _graph_store  # noqa: E402
 from .payment_hold import payment_hold_service as _payment_hold_service  # noqa: E402
@@ -217,6 +219,14 @@ async def lifespan(app: FastAPI):
         from . import sla
 
         background.append(asyncio.create_task(sla.run_loop(int(os.getenv("SLA_MONITOR_SECONDS", "60")))))
+    from .webhooks import webhook_service
+
+    background.append(asyncio.create_task(webhook_service.run_retry_loop()))
+    from .kafka_adapter import kafka_adapter
+
+    if kafka_adapter.enabled:
+        # Durable event stream (audit replay, analytics, model training); scoring never waits on it.
+        background.append(asyncio.create_task(kafka_adapter.run_connector()))
     member = consortium.consortium
     if member.configured and member.peers():
         background.append(asyncio.create_task(member.run_sync_loop()))
@@ -237,6 +247,8 @@ async def lifespan(app: FastAPI):
     for task in background:
         task.cancel()
     await broker.disconnect()
+    if kafka_adapter.enabled:
+        await kafka_adapter.disconnect()
 
 
 def _rate_limit_key(request: Request) -> str:
@@ -267,6 +279,36 @@ app = FastAPI(
 
 # Optional IP allow/deny list (IP_ALLOWLIST / IP_DENYLIST env vars)
 app.middleware("http")(ip_allowlist_middleware)
+
+
+from sqlalchemy.exc import DataError  # noqa: E402
+
+
+@app.exception_handler(OverflowError)
+async def number_out_of_range_handler(request: Request, exc: OverflowError):
+    """An ID or offset too large for the database's integer type is the caller's error, not a server fault."""
+    return JSONResponse(status_code=422, content={"detail": "A number in the request is out of range"})
+
+
+def _out_of_range(exc: Exception) -> bool:
+    """PostgreSQL's 'integer out of range' / 'value out of range' (SQLSTATE 22003) for a bound parameter."""
+    orig = getattr(exc, "orig", None)
+    return getattr(orig, "pgcode", None) == "22003" or "out of range" in str(orig or "").lower()
+
+
+@app.exception_handler(ValueError)
+async def nul_character_handler(request: Request, exc: ValueError):
+    """PostgreSQL cannot store NUL (0x00) in text; psycopg2 refuses it. That is the caller's input, not a fault."""
+    if "NUL (0x00)" in str(exc):
+        return JSONResponse(status_code=422, content={"detail": "Text fields must not contain NUL (0x00) characters"})
+    raise exc
+
+
+@app.exception_handler(DataError)
+async def database_value_handler(request: Request, exc: DataError):
+    if _out_of_range(exc):
+        return JSONResponse(status_code=422, content={"detail": "A number in the request is out of range"})
+    return await global_exception_handler(request, exc)
 
 
 @app.exception_handler(Exception)
@@ -392,7 +434,22 @@ async def health_check():
 # ─────────────────────────────── Routers ───────────────────────────────
 
 # Insights first: its static paths (/rules/shadow, /rules/simulate) must win over /rules/{rule_key}.
+from .pilot import router as pilot_router  # noqa: E402
+
+app.include_router(pilot_router)
+from .warning_lab import router as warning_lab_router  # noqa: E402
+
+app.include_router(warning_lab_router)
+from .recall import admin_router as recall_admin_router, peer_router as recall_peer_router  # noqa: E402
+
+app.include_router(recall_peer_router)
+app.include_router(recall_admin_router)
 app.include_router(insights_router)
+from .threeds_rba import router as threeds_router  # noqa: E402
+app.include_router(threeds_router)
+from .federation_psi import check_router as federation_check_router, router as federation_psi_router  # noqa: E402
+app.include_router(federation_psi_router)      # peer-to-peer: authenticated by peer signatures, not API keys
+app.include_router(federation_check_router)
 app.include_router(admin_router)
 app.include_router(claims_router)
 app.include_router(tenant_router)
@@ -479,6 +536,11 @@ async def dashboard_socket(websocket: WebSocket, key: Optional[str] = None, toke
 
 # ─────────────────────────────── Accounts ───────────────────────────────
 
+# Inbound signals that make a receiving account look like a mule (inbound_restrict_enabled acts on these)
+MULE_SIGNALS = {"NEW_ACCOUNT_COLLECTING", "RISKY_OPENING_RECEIVING", "RAPID_PASS_THROUGH", "CONSORTIUM_REPORTED",
+                "INBOUND_FAN_IN"}
+
+
 def _set_account_status(session: Session, account_id: str, status: AccountStatus) -> AccountProfile:
     profile = session.get(AccountProfile, account_id)
     if not profile:
@@ -492,7 +554,7 @@ def _set_account_status(session: Session, account_id: str, status: AccountStatus
 
 
 async def _core_restriction(account_id: str, reason: str, lift: bool) -> Dict[str, Any]:
-    """Mirror a freeze in core banking (Post-No-Debit). A core outage never blocks the SentinelNG freeze."""
+    """Mirror a freeze in core banking (a debit restriction, Post-No-Debit in Nigeria). A core outage never blocks the SentinelNG freeze."""
     from .integrations import CircuitOpenError, ProviderError, core_banking
 
     try:
@@ -673,6 +735,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     Retries are safe: the same transaction sent again (same ID, parties and amount) returns the
     original decision with ``Idempotent-Replayed: true``. Reusing an ID for a different payment is 409.
     """
+    started = time.perf_counter()
     txn = Transaction(**payload.model_dump())
     for field in ("sender_id", "receiver_id", "location", "description", "sender_name", "receiver_name"):
         setattr(txn, field, _sanitize(getattr(txn, field)))
@@ -712,8 +775,10 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         flags = decision.flags
         from .clock import now_iso
 
+        txn.scored_at = now_iso()
         assessment = RiskAssessment(
-            created_at=now_iso(),
+            latency_ms=round((time.perf_counter() - started) * 1000, 2),
+            created_at=txn.scored_at,
             transaction_id=txn.transaction_id,
             risk_score=decision.score,
             risk_level=decision.level,
@@ -725,6 +790,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
             shadow_score=decision.shadow["score"] if decision.shadow else None,
             shadow_level=decision.shadow["level"] if decision.shadow else None,
             customer_warning=decision.customer_warning["code"] if decision.customer_warning else None,
+            warning_variant=(decision.customer_warning or {}).get("variant"),
         )
         # The transaction and its assessment are written in one database transaction. The
         # transaction row is flushed first so the assessment's foreign key is satisfied.
@@ -746,6 +812,17 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         assessment_data = assessment.model_dump()
         session.commit()
 
+        codes = {r["code"] for r in decision.reasons}
+        if (rules.get("inbound_restrict_enabled") and txn.direction == "inflow"
+                and decision.score >= float(rules.get("inbound_restrict_score", 60))
+                and codes & MULE_SIGNALS):
+            # Receiving bank: keep the money where it can be returned. Credit arrives, debits are blocked.
+            _set_account_status(session, txn.receiver_id, AccountStatus.FROZEN)
+            restricted.append(txn.receiver_id)
+            audit_logger.log(AuditAction.FREEZE_ACCOUNT, actor_id="risk-engine", resource_type="account",
+                             resource_id=txn.receiver_id, details={
+                                 "transaction_id": txn.transaction_id, "score": decision.score,
+                                 "reason": "inbound mule signals", "signals": sorted(codes & MULE_SIGNALS)})
         if decision.action == Action.FREEZE and rules["auto_freeze_enabled"] and "ACCOUNT_LOCKED" not in flags:
             _set_account_status(session, txn.sender_id, AccountStatus.FROZEN)
             froze.append(txn_id)
@@ -765,6 +842,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         return decision, rules, txn_data, assessment_data, investigation_id, hold_data
 
     froze: List[str] = []
+    restricted: List[str] = []
     result = await run_in_threadpool(_decide_and_store)
     if isinstance(result, ScoreResponse):  # idempotent replay
         response.headers["Idempotent-Replayed"] = "true"
@@ -776,6 +854,8 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     base_amount = float(txn_amount if base_amount is None else base_amount)
     if froze:
         asyncio.create_task(_core_restriction(sender_id, f"SentinelNG auto-freeze on {txn_id}", lift=False))
+    for account in restricted:
+        asyncio.create_task(_core_restriction(account, f"SentinelNG: suspected mule receiving {txn_id}", lift=False))
 
     event = {
         **{k: v for k, v in assessment_data.items() if k not in ("reasons", "warning_response")},
@@ -793,23 +873,31 @@ async def score_transaction(request: Request, response: Response, payload: Trans
     }
     if decision.score > rules["alert_publish_score"]:
         await broker.publish_event("sentinel.risk.alert", event)
+    from .kafka_adapter import kafka_adapter
+
+    await kafka_adapter.publish_scored({"transaction_id": txn_id, **event},
+                                       alert=decision.score > rules["alert_publish_score"])
     await notifier.broadcast_to_account(DASHBOARD_CHANNEL, {"type": "TRANSACTION_SCORED", **event})
 
     # Best-effort enrichment: identifier links (entity clusters) and the persistent graph edge.
-    # Never blocks or fails scoring.
-    try:
-        observed = Transaction(**txn_data)  # detached copy
-        _entity_resolution.link_from_transaction(observed)
-        scorer.record_observations(observed)
-        edge = dict(sender=sender_id, receiver=receiver_id, amount=base_amount,
-                    timestamp=txn_data.get("timestamp") or "", transaction_id=txn_id,
-                    channel=txn_data.get("channel") or "")
-        _graph_store.persist_edge(**edge)  # the funds tracer reads persisted edges
-        if experimental_enabled():
-            # The in-memory pattern graph is experimental (bounded by GRAPH_MAX_EDGES / _AGE_HOURS).
-            _get_fraud_graph().add_transaction(**edge)
-    except Exception as exc:
-        logger.warning("Enrichment hooks skipped for %s: %s", txn_id, exc)
+    # Never fails scoring, and runs in a worker thread: it is database work, and on the event loop it
+    # would stall every other request this worker is handling.
+    def _enrich() -> None:
+        try:
+            observed = Transaction(**txn_data)  # detached copy
+            _entity_resolution.link_from_transaction(observed)
+            scorer.record_observations(observed)
+            edge = dict(sender=sender_id, receiver=receiver_id, amount=base_amount,
+                        timestamp=txn_data.get("timestamp") or "", transaction_id=txn_id,
+                        channel=txn_data.get("channel") or "")
+            _graph_store.persist_edge(**edge)  # the funds tracer reads persisted edges
+            if experimental_enabled():
+                # The in-memory pattern graph is experimental (bounded by GRAPH_MAX_EDGES / _AGE_HOURS).
+                _get_fraud_graph().add_transaction(**edge)
+        except Exception as exc:
+            logger.warning("Enrichment hooks skipped for %s: %s", txn_id, exc)
+
+    await run_in_threadpool(_enrich)
 
     # Regulatory kill-switch: critical cases go to the active jurisdiction's fraud-intelligence
     # service (NIBSS for Nigeria, behind NIBSS_ENABLED). A reporting outage must not fail the
@@ -895,6 +983,9 @@ async def investigate_transaction(
     session.commit()
     session.refresh(report)
     await broker.publish_event("sentinel.investigation.completed", report.model_dump())
+    from .kafka_adapter import kafka_adapter
+
+    await kafka_adapter.publish_investigation(str(report.id or report.transaction_id), report.model_dump())
     await notifier.broadcast_to_account(
         DASHBOARD_CHANNEL, {"type": "INVESTIGATION_COMPLETED", "transaction_id": txn_id, "investigation_id": report.id}
     )
@@ -927,37 +1018,80 @@ async def authorize_user(user_id: str):
 
 @app.post("/v1/identity/onboard", response_model=OnboardingResponse, dependencies=[Depends(get_api_key)],
           tags=["Identity"])
-async def onboard_identity(reg: RegistrationRequest):
-    """Score a new registration attempt for synthetic identity risk."""
-    score, flags, bvn_verified = await identity_scorer.score_onboarding(
-        bvn=reg.bvn,
+async def onboard_identity(reg: RegistrationRequest, session: Session = Depends(get_session)):
+    """Score a new registration: synthetic identity (national ID, e-mail, IP) and mule-farm patterns (the same ID,
+    device or phone behind several openings; devices and phones other banks reported). Pass account_id once
+    the account exists, so its opening risk counts when money starts arriving."""
+    from . import national_ids, onboarding_intel
+
+    id_type = (reg.id_type or ("NG_BVN" if reg.bvn else "")).upper()
+    id_number = reg.id_number or reg.bvn or ""
+    if not id_type or not id_number:
+        raise HTTPException(422, "Send id_type and id_number (or bvn for a Nigerian BVN)")
+    try:
+        _, id_number, id_country = national_ids.validate(id_type, id_number, reg.id_country)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+    score, flags, verified = await identity_scorer.score_onboarding(
+        bvn=id_number,
         email=reg.email,
         phone=reg.phone,
         device_id=reg.device_id,
         ip_address=reg.ip_address,
+        id_type=id_type,
+        id_country=id_country,
     )
+
+    def reuse():
+        points, reuse_flags = onboarding_intel.assess(session, id_type, id_number, reg.phone, reg.device_id)
+        total = min(100.0, score + points)
+        onboarding_intel.record(session, id_type, id_number, reg.phone, reg.device_id, reg.ip_address, total,
+                                flags + reuse_flags, reg.account_id)
+        return total, flags + reuse_flags
+
+    score, flags = await run_in_threadpool(reuse)
     return OnboardingResponse(
         score=score,
         flags=flags,
         recommendation=identity_scorer.get_recommendation(score),
-        bvn_verified=bvn_verified,
+        bvn_verified=verified,
+        identity_verified=verified,
+        id_type=id_type,
     )
+
+
+@app.get("/v1/identity/id-types", dependencies=[Depends(get_api_key)], tags=["Identity"])
+async def identity_id_types():
+    """The identity numbers onboarding accepts, by country, and what is checked for each (format, check
+    digits, embedded birth date). Passing these checks means well formed; the registry check is separate."""
+    from . import national_ids
+
+    return {"id_types": national_ids.catalogue()}
 
 
 @app.post("/v1/identity/liveness/challenge", response_model=LivenessChallenge, dependencies=[Depends(get_api_key)],
           tags=["Identity"])
 async def create_liveness_challenge(account_id: str):
-    """Generate a cryptographic liveness challenge for the mobile app."""
-    return liveness_service.create_challenge(account_id)
+    """Generate a liveness challenge for the mobile app, bound to this account."""
+    try:
+        return await run_in_threadpool(liveness_service.create_challenge, account_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @app.post("/v1/identity/liveness/verify", dependencies=[Depends(get_api_key)], tags=["Identity"])
-async def verify_liveness(challenge_id: str, payload: str, signature: str):
-    """Verify the hardware-backed liveness attestation."""
-    success, message = liveness_service.verify_attestation(challenge_id, payload, signature)
-    if not success:
-        raise HTTPException(status_code=403, detail=message)
-    return {"status": "success", "message": message}
+async def verify_liveness(challenge_id: str, payload: str = "", signature: str = ""):
+    """Verify a liveness attestation signed by the liveness vendor's backend. The response names the account
+    the challenge was issued for: check it is the account you are authenticating."""
+    account_id = liveness_service.account_for(challenge_id)
+    result = await run_in_threadpool(liveness_service.verify, challenge_id, payload, signature)
+    if not result["ok"]:
+        raise HTTPException(status_code=403, detail=result["message"])
+    return {"status": "success", "message": result["message"], "account_id": account_id,
+            "confidence": result["confidence"], "provider": liveness_service.provider}
 
 
 @app.post("/v1/biometrics/voice/enroll", dependencies=[Depends(get_api_key)], tags=["Security"])
@@ -971,8 +1105,35 @@ async def enroll_voiceprint(account_id: str, voiceprint_hash: str):
 
 @app.post("/v1/identity/video/analyze", dependencies=[Depends(get_api_key)], tags=["Identity"])
 async def analyze_video_onboarding(session_id: str, video_metadata: Dict[str, Any]):
-    """Deepfake video detection for onboarding."""
-    return video_detector.analyze_video_stream(session_id, video_metadata)
+    """Deepfake video detection for onboarding, from signals your capture SDK measured."""
+    return await run_in_threadpool(video_detector.analyze_video_stream, session_id, video_metadata)
+
+
+async def _deepfake_upload(media: UploadFile, kind: str) -> Dict[str, Any]:
+    from . import resemble_detect
+
+    if not resemble_detect.configured():
+        raise HTTPException(status_code=503, detail="No deepfake detection provider is configured (RESEMBLE_API_KEY)")
+    content = await media.read(resemble_detect.MAX_BYTES[kind] + 1)
+    if len(content) > resemble_detect.MAX_BYTES[kind]:
+        raise HTTPException(status_code=413, detail="Media file too large")
+    expected = "audio/" if kind == "audio" else "video/"
+    if media.content_type and not media.content_type.startswith(expected) and media.content_type != "application/octet-stream":
+        raise HTTPException(status_code=415, detail=f"Expected {expected}* media")
+    try:
+        verdict = await resemble_detect.detect(content, media.filename or f"upload.{kind}", kind)
+    except resemble_detect.DetectUnavailable as exc:
+        return {"available": False, "recommendation": "MANUAL_REVIEW", "error": str(exc), "provider": "resemble"}
+    risk = round(verdict["probability_fake"] * 100, 1)
+    return {"available": True, **verdict, "risk_score": risk,
+            "recommendation": "BLOCK" if verdict["is_deepfake"] else "ALLOW"}
+
+
+@app.post("/v1/identity/video/deepfake-check", dependencies=[Depends(get_api_key)], tags=["Identity"])
+async def video_deepfake_check(video: UploadFile = File(...)):
+    """Onboarding video (up to 100 MB) checked for face deepfakes by the configured provider (Resemble Detect).
+    An unavailable provider returns available=false and MANUAL_REVIEW, never a pass."""
+    return await _deepfake_upload(video, "video")
 
 
 # ─────────────────────────────── Channel scorers ───────────────────────────────
@@ -985,8 +1146,15 @@ async def verify_ussd(session_data: Dict[str, Any]):
 
 @app.post("/v1/voice/analyze", dependencies=[Depends(get_api_key)], tags=["Channels"])
 async def analyze_voice(account_id: str, audio_metadata: Dict[str, Any]):
-    """Vishing and deepfake voice detection for phone banking."""
-    return voice_scorer.analyze_voice_sample(account_id, audio_metadata)
+    """Vishing and deepfake voice detection for phone banking, from signals your telephony platform measured."""
+    return await run_in_threadpool(voice_scorer.analyze_voice_sample, account_id, audio_metadata)
+
+
+@app.post("/v1/voice/deepfake-check", dependencies=[Depends(get_api_key)], tags=["Channels"])
+async def voice_deepfake_check(audio: UploadFile = File(...)):
+    """A call recording (up to 20 MB) checked for a synthetic or cloned voice by the configured provider
+    (Resemble Detect). An unavailable provider returns available=false and MANUAL_REVIEW, never a pass."""
+    return await _deepfake_upload(audio, "audio")
 
 
 @app.post("/v1/cross-border/score", dependencies=[Depends(get_api_key)], tags=["Channels"])
@@ -1177,7 +1345,7 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "app.main:app",
-        host=os.getenv("HOST", "0.0.0.0"),
+        host=os.getenv("HOST", "0.0.0.0"),  # nosec B104 - container entry point; the network policy limits access
         port=int(os.getenv("PORT", "8000")),
         proxy_headers=True,
         forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", "*"),

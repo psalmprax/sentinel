@@ -19,7 +19,7 @@ import os
 
 logger = logging.getLogger("sentinel.ml.lstm")
 
-MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))
+MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))  # nosec B108 - development default; production config refuses /tmp (app/config.py)
 LSTM_PATH = MODEL_DIR / "lstm_v1.pkl"
 
 # Sequence features: amount, hour, channel, time_delta, is_fraud_context

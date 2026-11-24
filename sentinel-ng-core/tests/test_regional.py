@@ -181,7 +181,10 @@ class TestFundTracing:
 class TestRegionalPacks:
     @pytest.mark.parametrize("code,currency,zone,scheme", [("in", "INR", "Asia/Kolkata", "UPI"),
                                                            ("br", "BRL", "America/Sao_Paulo", "Pix"),
-                                                           ("ke", "KES", "Africa/Nairobi", "M-Pesa")])
+                                                           ("ke", "KES", "Africa/Nairobi", "M-Pesa"),
+                                                           ("gh", "GHS", "Africa/Accra", "GhIPSS Instant Pay (GIP)"),
+                                                           ("za", "ZAR", "Africa/Johannesburg", "PayShap"),
+                                                           ("uemoa", "XOF", "Africa/Abidjan", "PI-SPI")])
     def test_packs(self, code, currency, zone, scheme):
         from app.jurisdictions import load_pack
 

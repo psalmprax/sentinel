@@ -7,7 +7,8 @@ Required keys:
 - `sentinel-api-key`
 - `jwt-secret` (at least 32 characters)
 - `gemini-api-key` when `SENTINEL_LLM_PROVIDER=google`
-- `database-url` (PostgreSQL URL with `sslmode=verify-full`)
+- `database-url` (PostgreSQL URL with `sslmode=verify-full`; point it at `pgbouncer:6432` when `pgbouncer.yaml` is deployed)
+- `database-direct-url` (PostgreSQL URL that bypasses PgBouncer, used by the `sentinel-migrate` Job)
 - `redis-url` (Redis URL using `rediss://`)
 - `redis-password`
 - `postgres-user`
@@ -22,6 +23,7 @@ kubectl create secret generic sentinel-secrets \
   --from-literal=jwt-secret="$JWT_SECRET" \
   --from-literal=gemini-api-key="$GEMINI_API_KEY" \
   --from-literal=database-url="$DATABASE_URL" \
+  --from-literal=database-direct-url="$DATABASE_DIRECT_URL" \
   --from-literal=redis-url="$REDIS_URL" \
   --from-literal=redis-password="$REDIS_PASSWORD" \
   --from-literal=postgres-user="$POSTGRES_USER" \
@@ -30,3 +32,12 @@ kubectl create secret generic sentinel-secrets \
 ```
 
 Build and publish immutable images before replacing the image tags in the manifests. Validate with `kubectl apply --dry-run=server` against the target cluster and run the staging acceptance tests before production.
+
+## Migrations, connection pooling and load testing
+
+- `migrate-job.yaml`: runs `alembic upgrade head` before each rollout, directly against PostgreSQL.
+- `pgbouncer.yaml`: transaction-pooling PgBouncer (2 replicas) between the API and PostgreSQL. Needs the
+  `pgbouncer-auth` Secret (`userlist.txt` with SCRAM verifiers) and `pgbouncer-tls` (`tls.crt`, `tls.key`,
+  `ca.crt`). Build the image from `infra/pgbouncer/Dockerfile`.
+- `loadtest-job.yaml`: an indexed Job of load-generator pods on separate nodes; merge their output with
+  `loadtest/aggregate.py`. For staging only. See docs/PERFORMANCE.md, "Multi-node test".

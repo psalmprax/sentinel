@@ -415,12 +415,13 @@ class TestTypologies:
         path = tmp_path / "extra.json"
         path.write_text(json.dumps([{"code": "NEW_SCAM", "name": "New scam", "indicators": ["SCAM_NARRATIVE:PRIZE"]}]))
         monkeypatch.setenv("TYPOLOGY_EXTRA_PATH", str(path))
-        typologies.catalogue.cache_clear()
-        try:
-            assert any(t.code == "NEW_SCAM" for t in typologies.catalogue())
-        finally:
-            monkeypatch.delenv("TYPOLOGY_EXTRA_PATH")
-            typologies.catalogue.cache_clear()
+        assert any(t.code == "NEW_SCAM" for t in typologies.catalogue())
+        path.write_text(json.dumps([{"code": "NEWER_SCAM", "name": "Newer", "indicators": ["SCAM_NARRATIVE:PRIZE"]}]))
+        os.utime(path, (1, 2_000_000_000))                       # a changed file is picked up
+        codes = {t.code for t in typologies.catalogue()}
+        assert "NEWER_SCAM" in codes and "NEW_SCAM" not in codes
+        monkeypatch.delenv("TYPOLOGY_EXTRA_PATH")
+        assert not any(t.code == "NEWER_SCAM" for t in typologies.catalogue())
 
 
 # ───────────────────────────── reporting ─────────────────────────────
@@ -456,6 +457,66 @@ class TestReporting:
         uk = client.get("/v1/admin/regulatory/export", headers=MASTER)
         assert uk.status_code == 200 and "daml_needed" in uk.text.splitlines()[0]
         assert client.get("/v1/admin/regulatory/export", params={"format": "pdf"}, headers=MASTER).status_code == 422
+
+
+SCHEMAS = Path(__file__).parent / "schemas"
+
+
+class TestFilingSchemas:
+    """Generated filings validate against regulators' published XSDs (vendored under tests/schemas)."""
+
+    @pytest.fixture(autouse=True)
+    def _lxml(self):
+        pytest.importorskip("lxml")
+
+    def _confirmed(self, **overrides):
+        from app.models import InvestigationReport
+
+        body = dict(sender_id=uid("ACCT"), receiver_id=uid("ACCT"), receiver_name="Mule Account Holder",
+                    sender_name="Victim Person", amount=250_000.0, description="guaranteed return investment")
+        body.update(overrides)
+        result = score(**body)
+        with Session(engine) as s:
+            s.add(InvestigationReport(transaction_id=result["transaction_id"], narrative="Scam confirmed. " * 400,
+                                      liability_assignment="customer", status="REVERSED_BY_ANALYST"))
+            s.commit()
+        return result["transaction_id"]
+
+    def test_fincen_sar_batch_is_valid_against_efl_sarx_schema(self, monkeypatch):
+        from lxml import etree
+
+        for key, value in dict(FILER_TIN="123456789", TRANSMITTER_TCC="PTCC1234", FILER_NAME="Example Bank NA",
+                               CITY="Springfield", STATE="IL", ZIP="62701", STREET="1 Main St",
+                               PHONE="2175550100").items():
+            monkeypatch.setenv(f"FINCEN_{key}", value)
+        txn_id = self._confirmed(channel="SWIFT", receiver_country="GB")
+        self._confirmed(channel="ACH", receiver_name="Cher")       # one-word name: last name only
+        r = client.get("/v1/admin/regulatory/export", params={"format": "fincen"}, headers=MASTER)
+        assert r.status_code == 200, r.text
+        schema = etree.XMLSchema(etree.parse(str(SCHEMAS / "fincen" / "EFL_SARXBatchSchema.xsd")))
+        doc = etree.fromstring(r.content)
+        assert schema.validate(doc), "\n".join(e.message for e in list(schema.error_log)[:10])
+        assert txn_id.encode() in r.content
+
+    def test_goaml_report_is_valid_against_a_published_fiu_schema(self, monkeypatch):
+        """The lookup tables are each FIU's own: configured here with this FIU's codes."""
+        from lxml import etree
+
+        monkeypatch.setenv("GOAML_RENTITY_ID", "101")
+        monkeypatch.setenv("GOAML_SWIFT", "EXBKNGLA")
+        monkeypatch.setenv("GOAML_TRANSMODE_MAP", json.dumps({"DEFAULT": "MBWL", "SWIFT": "INTR"}))
+        monkeypatch.setenv("GOAML_FUNDS_CODES", json.dumps({"ACCOUNT": "ELEC", "CASH": "CASH"}))
+        monkeypatch.setenv("GOAML_INDICATOR_MAP", json.dumps({"INVESTMENT": "A2"}))
+        monkeypatch.setenv("GOAML_DEFAULT_INDICATOR", "B1")
+        ids = [self._confirmed(channel="SWIFT", currency="USD", receiver_country="GB"),
+               self._confirmed(direction="inflow"), self._confirmed(channel="CASH")]
+        r = client.get("/v1/admin/regulatory/export", params={"format": "goaml"}, headers=MASTER)
+        archive = zipfile.ZipFile(io.BytesIO(r.content))
+        schema = etree.XMLSchema(etree.parse(str(SCHEMAS / "goaml" / "goAMLSchema-published-v2.0.xsd")))
+        for txn_id in ids:
+            doc = etree.fromstring(archive.read(f"STR_{txn_id}.xml"))
+            assert schema.validate(doc), txn_id + ": " + "\n".join(e.message for e in list(schema.error_log)[:10])
+            assert doc.findtext("report_indicators/indicator") in ("A2", "B1")
 
 
 # ───────────────────────────── benchmark ─────────────────────────────
@@ -517,3 +578,13 @@ class TestBenchmark:
         spec.loader.exec_module(module)
         rows = module.synthetic(400)
         assert sum(1 for r in rows if not r["warmup"]) == 400 and any(r["label"] for r in rows)
+
+
+def test_a_specific_signal_outranks_a_shared_one():
+    """An investment narrative names one scam; a payee-name mismatch is shared by several (C++ SDK check case)."""
+    from app.typologies import infer
+
+    narrative = {"code": "SCAM_NARRATIVE", "points": 20, "family": "INVESTMENT"}
+    mismatch = {"code": "PAYEE_NAME_MISMATCH", "points": 30}
+    assert infer([mismatch, narrative])[0]["code"] == "INVESTMENT"
+    assert infer([mismatch, {"code": "PAYEE_DETAILS_CHANGED", "points": 30}])[0]["code"] == "INVOICE_REDIRECTION"

@@ -154,7 +154,8 @@ class TestConsortium:
 
         r = score(receiver_id="mule_77")
         hit = next(rc for rc in r["reason_codes"] if rc["code"] == "CONSORTIUM_REPORTED")
-        assert hit["points"] == 20 and "1 other bank" in hit["description"]
+        # one confident, recent mule report: network score ~85-90 -> ~35 of the 40 points (decays with age)
+        assert 25 <= hit["points"] <= 40 and "1 other bank" in hit["description"] and "network score" in hit["description"]
         assert r["customer_warning"]["code"] == "REPORTED_RECEIVER"
 
         status = client.get("/v1/admin/consortium", headers=MASTER).json()
@@ -222,7 +223,7 @@ def _seed_outcomes(n=400, rule_perfect=False):
             tid = f"HIST_{i}"
             s.add(Transaction(transaction_id=tid, sender_id=f"S{i % 50}", receiver_id=f"R{i}", amount=50_000,
                               channel="WEB" if web else "MOBILE",
-                              timestamp=created.replace(hour=hour).isoformat()))
+                              timestamp=created.replace(hour=hour).isoformat(), scored_at=created.isoformat()))
             s.flush()  # parent row first: PostgreSQL enforces the foreign keys
             s.add(RiskAssessment(transaction_id=tid, risk_score=score, risk_level=RiskLevel.LOW,
                                  recommended_action=Action.APPROVE, flags="", analysis="",
@@ -507,6 +508,9 @@ class TestCompliance:
             for a in s.exec(select(RiskAssessment)).all():
                 a.created_at = old
                 s.add(a)
+            for t in s.exec(select(Transaction)).all():
+                t.scored_at = old
+                s.add(t)
             s.commit()
         preview = client.get("/v1/admin/compliance/retention", headers=MASTER).json()
         assert preview["preview"]["transactions"] == 3 and preview["preview"]["on_legal_hold"] == 1

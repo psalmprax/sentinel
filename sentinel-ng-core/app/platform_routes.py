@@ -9,7 +9,7 @@ destructive/admin surfaces live under /v1/admin.
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
@@ -75,7 +75,7 @@ async def analyze_behavior(account_id: str, telemetry: Dict[str, Any]):
 # ───────────────────── Payment Holds ─────────────────────
 
 @router.get("/v1/holds/pending")
-async def list_pending_holds(limit: int = 100):
+async def list_pending_holds(limit: int = Query(100, ge=1, le=1000)):
     from .payment_hold import payment_hold_service
     return {"holds": payment_hold_service.pending_holds(limit=limit)}
 
@@ -193,13 +193,14 @@ async def explain_decision(txn_id: str, session: Session = Depends(get_session))
 async def trace_funds(
     request: Request,
     transaction_id: str,
-    max_hops: int = 3,
-    lookback_hours: int = 72,
+    max_hops: int = Query(3, ge=1, le=6),                 # fan-out grows exponentially with hops
+    lookback_hours: int = Query(72, ge=1, le=24 * 90),
     auto_freeze: bool = False,
     case_reference: str = "",
     hold_amounts: bool = False,
-    hold_days: Optional[float] = None,
-    min_share: float = 0.1,
+    hold_days: Optional[float] = Query(None, gt=0, le=365),
+    min_share: float = Query(0.1, gt=0, le=1),
+    recall_other_banks: bool = False,
 ):
     """
     Trace the money outward from a confirmed-fraud transaction (time-ordered, splits followed,
@@ -230,6 +231,20 @@ async def trace_funds(
                              resource_id=str(hold["id"]), details={**hold, "origin": transaction_id,
                                                                    "case_reference": case_reference})
         response["recovery_holds"] = holds
+    if recall_other_banks and trace_result.get("status") == "TRACED":
+        # Money that reached other consortium members: ask each to hold it (recall.py)
+        from sqlmodel import Session as _Session
+
+        from .database import engine as _engine
+        from .recall import deliver, recalls_for_trace
+
+        with _Session(_engine) as session:
+            recalls = recalls_for_trace(session, trace_result, f"Funds traced from {transaction_id}",
+                                        case_reference or None)
+            for r in recalls:
+                await deliver(r)
+            response["recalls"] = [{"message_id": r.message_id, "member": r.counterpart, "account": r.account_id,
+                                    "amount": r.amount} for r in recalls]
     if auto_freeze and trace_result.get("status") == "TRACED":
         # Same semantics as POST /v1/account/{id}/freeze: Post-No-Debit in the core, audited
         # against the operator, so every freeze from a trace can be accounted for and lifted.
@@ -282,39 +297,64 @@ async def list_models(name: Optional[str] = None):
 
 
 class GovernanceAction(BaseModel):
-    actor: str
     notes: str = ""
-    status: str = ""     # for generic transitions: PENDING_APPROVAL | APPROVED | REJECTED | RETIRED
+    actor: Optional[str] = None      # ignored: the authenticated identity is recorded instead
+
+
+def _governance_step(record_id: int, request: Request, status_name: str, audit_action: str):
+    from .audit import AuditAction, audit_logger
+    from .model_governance import ModelStatus, model_governance
+    from .security import current_actor
+
+    actor = current_actor(request)
+    try:
+        record = model_governance.transition(record_id, ModelStatus[status_name], actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    audit_logger.log(getattr(AuditAction, audit_action, AuditAction.MODEL_PROMOTE), actor_id=actor,
+                     resource_type="model_artifact", resource_id=str(record_id), details={"status": status_name})
+    return {"status": record["status"], "model": record}
+
+
+@admin_router.post("/model-artifacts/{record_id}/submit")
+async def submit_model(record_id: int, request: Request):
+    """Draft -> pending approval (a second person approves)."""
+    return _governance_step(record_id, request, "PENDING_APPROVAL", "MODEL_PROMOTE")
 
 
 @admin_router.post("/model-artifacts/{record_id}/approve")
-async def approve_model(record_id: int, action: GovernanceAction):
-    from .model_governance import model_governance as model_registry, ModelStatus
-    try:
-        record = model_registry.transition(record_id, ModelStatus.APPROVED, action.actor)
-        return {"status": "APPROVED", "model": record}
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+async def approve_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
+    """Approve a pending artifact. In production the approver must not be its creator (four eyes)."""
+    return _governance_step(record_id, request, "APPROVED", "MODEL_PROMOTE")
 
 
 @admin_router.post("/model-artifacts/{record_id}/reject")
-async def reject_model(record_id: int, action: GovernanceAction):
-    from .model_governance import model_governance as model_registry, ModelStatus
-    try:
-        record = model_registry.transition(record_id, ModelStatus.REJECTED, action.actor)
-        return {"status": "REJECTED", "model": record}
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+async def reject_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
+    return _governance_step(record_id, request, "REJECTED", "MODEL_PROMOTE")
 
 
 @admin_router.post("/model-artifacts/{record_id}/retire")
-async def retire_model(record_id: int, action: GovernanceAction):
-    from .model_governance import model_governance as model_registry, ModelStatus
+async def retire_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
+    return _governance_step(record_id, request, "RETIRED", "MODEL_PROMOTE")
+
+
+@admin_router.post("/model-artifacts/{record_id}/deploy")
+async def deploy_model(record_id: int, request: Request):
+    """Make an approved artifact the serving model (atomic; every worker reloads within MODEL_RELOAD_SECONDS)."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from .audit import AuditAction, audit_logger
+    from .model_governance import model_governance
+    from .security import current_actor
+
+    actor = current_actor(request)
     try:
-        record = model_registry.transition(record_id, ModelStatus.RETIRED, action.actor)
-        return {"status": "RETIRED", "model": record}
-    except ValueError as exc:
+        record = await run_in_threadpool(model_governance.deploy, record_id, actor)
+    except (ValueError, OSError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    audit_logger.log(AuditAction.MODEL_PROMOTE, actor_id=actor, resource_type="model_artifact",
+                     resource_id=str(record_id), details={"action": "deploy", "version": record["version"]})
+    return {"status": "DEPLOYED", "model": record}
 
 
 @admin_router.get("/model-artifacts/{record_id}/verify-integrity")
@@ -331,7 +371,7 @@ async def verify_model_integrity(record_id: int):
 # ───────────────────── Shadow Replay ─────────────────────
 
 @admin_router.post("/ml/shadow-replay")
-async def start_shadow_replay(request: Request, n_samples: int = 1000, version: Optional[str] = None):
+async def start_shadow_replay(request: Request, n_samples: int = Query(1000, ge=10, le=100_000), version: Optional[str] = None):
     """Replay recent stored decisions against an outcome-trained candidate model (the newest,
     or ``version``) and report agreement, flips and precision/recall on confirmed outcomes."""
     from fastapi.concurrency import run_in_threadpool
@@ -381,12 +421,135 @@ async def bulk_job_status(request_id: str):
 
 
 @admin_router.get("/bulk/jobs/{request_id}/results")
-async def bulk_job_results(request_id: str, offset: int = 0, limit: int = 100):
+async def bulk_job_results(request_id: str, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000)):
     from .bulk_scoring import bulk_scoring_service
     page = bulk_scoring_service.get_results_page(request_id, offset=offset, limit=limit)
     if page is None:
         raise HTTPException(status_code=404, detail="Results unavailable (job unknown, still running, or expired)")
     return {"results": page, "offset": offset, "count": len(page)}
+
+
+@admin_router.put("/customer-profiles")
+async def upload_customer_profiles(request: Request, profiles: List[Dict[str, Any]],
+                                   session: Session = Depends(get_session)):
+    """Load KYC profiles used by regulatory filings (up to 1,000 per call). Stored encrypted under
+    CUSTOMER_DATA_KEYS. The shape is GET /v1/admin/customer-profiles/schema."""
+    from .audit import AuditAction, audit_logger
+    from .customer_profiles import CustomerProfile, ProfileKeyError, store
+    from .security import current_actor
+
+    if len(profiles) > 1000:
+        raise HTTPException(status_code=413, detail="At most 1,000 profiles per call")
+    parsed, errors = [], []
+    for i, item in enumerate(profiles):
+        try:
+            parsed.append(CustomerProfile.model_validate(item))
+        except ValueError as exc:
+            errors.append({"index": i, "error": str(exc)[:500]})
+    if errors:
+        raise HTTPException(status_code=422, detail={"invalid_profiles": errors[:50]})
+    try:
+        count = store(session, parsed, tenant_id=getattr(request.state, "tenant_id", None))
+    except ProfileKeyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="customer_profile",
+                     resource_id="bulk", details={"action": "upload", "count": count})
+    return {"stored": count}
+
+
+@admin_router.get("/customer-profiles/schema")
+async def customer_profile_schema():
+    from .customer_profiles import profile_json_schema
+    return profile_json_schema()
+
+
+@admin_router.get("/customer-profiles/{account_id}")
+async def read_customer_profile(account_id: str, request: Request, session: Session = Depends(get_session)):
+    """One stored profile (audited: it is personal data)."""
+    from .audit import AuditAction, audit_logger
+    from .customer_profiles import ProfileKeyError, stored
+    from .security import current_actor
+
+    try:
+        profile = stored(session, account_id)
+    except ProfileKeyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    if profile is None:
+        raise HTTPException(status_code=404, detail="No stored profile for this account")
+    audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="customer_profile",
+                     resource_id=account_id, details={"action": "read"})
+    return profile.model_dump()
+
+
+@admin_router.delete("/customer-profiles/{account_id}")
+async def delete_customer_profile(account_id: str, request: Request, session: Session = Depends(get_session)):
+    from .audit import AuditAction, audit_logger
+    from .customer_profiles import delete
+    from .security import current_actor
+
+    if not delete(session, account_id):
+        raise HTTPException(status_code=404, detail="No stored profile for this account")
+    audit_logger.log(AuditAction.DATA_EXPORT, actor_id=current_actor(request), resource_type="customer_profile",
+                     resource_id=account_id, details={"action": "delete"})
+    return {"deleted": account_id}
+
+
+class WebhookRegistration(BaseModel):
+    name: str
+    url: str
+    events: List[str]
+    retry_count: int = 4
+    timeout_seconds: int = 10
+
+
+@admin_router.post("/webhooks", status_code=201)
+async def register_webhook(body: WebhookRegistration, request: Request):
+    """Register a signed webhook. The secret is shown in this response only: store it to verify signatures."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from .audit import AuditAction, audit_logger
+    from .security import current_actor
+    from .webhooks import webhook_service
+
+    try:
+        created = await run_in_threadpool(webhook_service.register, body.name, body.url, body.events,
+                                          getattr(request.state, "tenant_id", None), body.retry_count,
+                                          body.timeout_seconds)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    audit_logger.log(AuditAction.CREATE, actor_id=current_actor(request), resource_type="webhook",
+                     resource_id=str(created["id"]), details={"url": created["url"], "events": created["events"]})
+    return created
+
+
+@admin_router.get("/webhooks")
+async def list_webhooks(session: Session = Depends(get_session)):
+    from .webhooks import Webhook, WebhookDelivery
+
+    hooks = session.exec(select(Webhook).order_by(Webhook.id)).all()
+    out = []
+    for hook in hooks:
+        recent = session.exec(select(WebhookDelivery).where(WebhookDelivery.webhook_id == hook.id)
+                              .order_by(WebhookDelivery.id.desc()).limit(20)).all()
+        out.append({"id": hook.id, "name": hook.name, "url": hook.url, "events": hook.events.split(","),
+                    "active": hook.is_active,
+                    "recent_deliveries": [{"id": d.id, "event": d.event, "success": d.success,
+                                           "status_code": d.status_code, "attempts": d.attempts,
+                                           "next_attempt_at": d.next_attempt_at} for d in recent]})
+    return {"webhooks": out}
+
+
+@admin_router.delete("/webhooks/{webhook_id}")
+async def deactivate_webhook(webhook_id: int, request: Request):
+    from .audit import AuditAction, audit_logger
+    from .security import current_actor
+    from .webhooks import webhook_service
+
+    if not webhook_service.deactivate(webhook_id):
+        raise HTTPException(status_code=404, detail="No such webhook")
+    audit_logger.log(AuditAction.DELETE, actor_id=current_actor(request), resource_type="webhook",
+                     resource_id=str(webhook_id))
+    return {"deactivated": webhook_id}
 
 
 @admin_router.get("/recovery-holds")
@@ -397,7 +560,7 @@ async def list_recovery_holds(account_id: Optional[str] = None, status: Optional
     query = select(RecoveryHold).order_by(RecoveryHold.id.desc()).limit(500)
     if account_id:
         query = query.where(RecoveryHold.account_id == account_id)
-    if status:
+    if status and status.upper() != "ALL":
         query = query.where(RecoveryHold.status == status.upper())
     return [h.model_dump() for h in session.exec(query).all()]
 
@@ -426,4 +589,9 @@ async def close_recovery_hold(hold_id: int, request: Request, outcome: str, note
     audit_logger.log(AuditAction.HOLD_DECIDED, actor_id=actor, resource_type="recovery_hold",
                      resource_id=str(hold_id), details={"outcome": outcome, "amount": hold.amount,
                                                         "account_id": hold.account_id})
+    from .recall import hold_closed, report_status
+
+    recall = hold_closed(session, hold)
+    if recall is not None:                     # the hold answered another bank's recall: tell it
+        await report_status(recall)
     return hold.model_dump()

@@ -73,14 +73,30 @@ export function transactionPanel(t) {
   const WARNING_TEXT = {
     REMOTE_ACCESS: 'Remote-control warning', SAFE_ACCOUNT_CALL: '"Is someone telling you to pay?" warning',
     REPORTED_RECEIVER: 'Reported-receiver warning', URGENT_REQUEST: 'Urgent-request warning', UNUSUAL_PAYMENT: 'Unusual-payment warning',
+    COLLECTION_ACCOUNT: 'Collection-account warning', SIM_SWAPPED: 'SIM-swap warning', BANK_DETAILS_CHANGED: 'Changed-bank-details warning',
+    NAME_MISMATCH: 'Name-mismatch warning', SEND_BACK_REQUEST: '"Asked to send money back" warning', APPROVE_TO_PAY: 'Payment-request warning',
   };
   const RESPONSE_TEXT = { cancelled: 'the customer cancelled the payment', proceeded: 'the customer went ahead', null: 'no answer recorded yet' };
   const notices = [];
   (t.policy_blocks || []).forEach((code) => notices.push(h('div', { class: 'notice block' }, h('strong', {}, humanize(code)), POLICY_TEXT[code] || 'Held by policy.')));
   if (t.customer_warning) {
+    // Stored transactions carry the warning code; a fresh score returns the whole warning object.
+    const code = typeof t.customer_warning === 'object' ? t.customer_warning.code : t.customer_warning;
     notices.push(h('div', { class: `notice ${t.warning_response === 'cancelled' ? 'info' : ''}` },
-      h('strong', {}, `Customer saw the ${WARNING_TEXT[t.customer_warning] || humanize(t.customer_warning)}`),
-      `Response: ${RESPONSE_TEXT[t.warning_response ?? null]}.`));
+      h('strong', {}, `Customer ${typeof t.customer_warning === 'object' ? 'will see' : 'saw'} the ${WARNING_TEXT[code] || `${humanize(code || 'scam')} warning`}`),
+      typeof t.customer_warning === 'object' ? '' : `Response: ${RESPONSE_TEXT[t.warning_response ?? null]}.`));
+  }
+  if (t.hold && t.hold.hold_id) {
+    notices.push(h('div', { class: 'notice block' }, h('strong', {}, 'Payment held for review'),
+      `It settles only after someone releases it under Held payments${t.hold.expires_at ? `, or when the hold expires (${relativeTime(t.hold.expires_at)})` : ''}.`));
+  }
+  const typologies = Array.isArray(t.typologies) ? t.typologies.slice(0, 3) : [];
+  if (typologies.length) {
+    notices.push(h('div', { class: 'notice info typologies' },
+      h('strong', {}, typologies.length === 1 ? 'Looks like' : 'Most likely patterns'),
+      h('ul', { class: 'typology-list' }, typologies.map((ty) => h('li', {},
+        h('span', {}, ty.name || humanize(ty.code)),
+        typeof ty.confidence === 'number' ? h('span', { class: 'muted' }, ` ${Math.round(ty.confidence * 100)}%`) : null)))));
   }
 
   const facts = [

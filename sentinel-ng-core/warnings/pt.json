@@ -1,0 +1,102 @@
+{
+ "language": "pt",
+ "name": "Portuguese",
+ "status": "draft",
+ "reviewed_by": null,
+ "note": "Draft by SentinelNG. A native speaker on the bank's fraud or customer team must review it and set status to \"reviewed\" and reviewed_by before production uses it. Written in Brazilian Portuguese; for Angola or Mozambique add pt-ao.json / pt-mz.json reviewed locally (e.g. telemóvel for celular).",
+ "direction": "ltr",
+ "ussd_options": {
+  "cancel": "Cancelar",
+  "continue": "Continuar"
+ },
+ "templates": [
+  {
+   "code": "REMOTE_ACCESS",
+   "title": "Alguém pode ver ou controlar o seu celular",
+   "message": "Um aplicativo de compartilhamento de tela ou de acesso remoto está aberto. O seu banco nunca pede que você instale um aplicativo assim nem que compartilhe a tela. Feche o aplicativo e desligue qualquer chamada antes de continuar.",
+   "confirm_label": "Entendi, continuar",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: um app de compartilhar tela esta aberto no seu celular. Nunca pedimos para instalar. Desligue a chamada e feche o app antes de pagar."
+  },
+  {
+   "code": "SAFE_ACCOUNT_CALL",
+   "title": "Alguém está pedindo que você envie este dinheiro?",
+   "message": "Golpistas se passam por funcionários do banco, polícia, órgãos do governo ou parentes e pressionam você a transferir dinheiro rápido ou para uma \"conta segura\". Se estiver em uma ligação, desligue e ligue para o seu banco pelo número no verso do cartão.",
+   "confirm_label": "Ninguém me pediu, continuar",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: alguém no telefone pede para voce mover dinheiro? Desligue. Nunca pedimos para transferir para uma 'conta segura'."
+  },
+  {
+   "code": "REPORTED_RECEIVER",
+   "title": "Esta conta foi denunciada por fraude",
+   "message": "Outros clientes ou bancos denunciaram esta conta. Depois que o dinheiro chega a um golpista, é muito difícil recuperá-lo. Só continue se conhece a pessoa e confirmou o número da conta diretamente com ela.",
+   "confirm_label": "Conheço esta pessoa, continuar",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: a conta que voce vai pagar foi denunciada por fraude. So pague se conhece a pessoa e confirmou o numero com ela."
+  },
+  {
+   "code": "COLLECTION_ACCOUNT",
+   "title": "Muitas pessoas acabaram de pagar esta conta",
+   "message": "Esta conta recebeu dinheiro de muitas pessoas diferentes em um único dia, como fazem as contas de golpe. Confirme que você sabe quem está pagando antes de continuar.",
+   "confirm_label": "Sei quem estou pagando",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: muitas pessoas pagaram esta conta hoje, como contas de golpe. Confirme que sabe quem esta pagando."
+  },
+  {
+   "code": "SIM_SWAPPED",
+   "title": "O seu chip (SIM) foi trocado recentemente",
+   "message": "Se não foi você que trocou o chip, alguém pode ter pegado o seu número para receber os seus códigos. Não continue: ligue agora para o seu banco e para a sua operadora.",
+   "confirm_label": "Fui eu que troquei o chip, continuar",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: o seu chip foi trocado recentemente. Se nao foi voce, pare e ligue para nos e para a sua operadora agora."
+  },
+  {
+   "code": "BANK_DETAILS_CHANGED",
+   "title": "Estes dados bancários não são os de antes",
+   "message": "Você já pagou este favorecido em outra conta. Criminosos enviam \"novos dados bancários\" a partir de e-mails invadidos. Ligue para a pessoa em um número que você já tem antes de pagar.",
+   "confirm_label": "Confirmei por telefone, continuar",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: os dados bancarios deste favorecido mudaram. Ligue para ele em um numero que voce ja tem antes de pagar."
+  },
+  {
+   "code": "NAME_MISMATCH",
+   "title": "O nome não corresponde a esta conta",
+   "message": "O nome do titular da conta não é o nome que você digitou. Muitos golpes são assim. Confira os dados com a pessoa que você vai pagar, por um contato de confiança.",
+   "confirm_label": "Conferi, continuar",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: o nome da conta nao corresponde ao nome digitado. Confira com a pessoa antes de pagar."
+  },
+  {
+   "code": "SEND_BACK_REQUEST",
+   "title": "Pediram que você devolva dinheiro?",
+   "message": "Se entrou dinheiro na sua conta \"por engano\", peça ao seu banco para devolvê-lo. Nunca envie para outra conta: pode ser dinheiro roubado, e você pode perder o seu.",
+   "confirm_label": "Ninguém me pediu, continuar",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: dinheiro recebido por engano é devolvido pelo seu banco. Nunca envie para outra conta."
+  },
+  {
+   "code": "APPROVE_TO_PAY",
+   "title": "Aprovar este pedido envia dinheiro",
+   "message": "Você nunca precisa aprovar um pedido, digitar a sua senha ou ler um código para receber dinheiro.",
+   "confirm_label": "Quero pagar, continuar",
+   "cancel_label": "Recusar o pedido",
+   "sms": "Alerta do banco: aprovar este pedido ENVIA dinheiro. Voce nunca aprova nem digita senha para receber dinheiro."
+  },
+  {
+   "code": "URGENT_REQUEST",
+   "title": "Mensagem que apressa você a pagar pode ser golpe",
+   "message": "Mensagens que pressionam você a pagar rápido (prêmio, conta bloqueada, emergência na família) são o começo de muitos golpes. Reserve um momento para confirmar com a pessoa por outro meio.",
+   "confirm_label": "Continuar",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: pressa para pagar é um sinal comum de golpe. Confirme antes com a pessoa por outro meio."
+  },
+  {
+   "code": "UNUSUAL_PAYMENT",
+   "title": "Este pagamento não é comum para você",
+   "message": "Ele é maior do que os seus pagamentos habituais e vai para um novo favorecido. Confirme que você conhece e confia nesta pessoa.",
+   "confirm_label": "Continuar",
+   "cancel_label": "Cancelar o pagamento",
+   "sms": "Alerta do banco: este pagamento é maior que o normal e vai para um novo favorecido. Confirme que conhece e confia nele."
+  }
+ ]
+}

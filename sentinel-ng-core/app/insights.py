@@ -339,7 +339,7 @@ async def entity_360(account_id: str, days: int = Query(90, ge=1, le=365), sessi
         return session.exec(
             select(Transaction, RiskAssessment)
             .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-            .where((Transaction.sender_id == acct) | (Transaction.receiver_id == acct), RiskAssessment.created_at >= cutoff)
+            .where((Transaction.sender_id == acct) | (Transaction.receiver_id == acct), Transaction.scored_at >= cutoff)
             .order_by(RiskAssessment.id.desc()).limit(limit)
         ).all()
 

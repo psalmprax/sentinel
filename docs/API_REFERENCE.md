@@ -518,6 +518,8 @@ POST /v1/admin/gateway/token?bank_code=zenith&role=analyst&tier=premium
 ```http
 POST /v1/tenant/banks
 ```
+Platform administrators only: a bank's own admin key (one with a tenant) gets 403 here and on
+`PATCH /v1/tenant/banks/{bank_code}/status`.
 
 #### List Banks
 ```http
@@ -537,6 +539,205 @@ POST /v1/tenant/cases/refer
 ```http
 GET /v1/tenant/cases/referrals?direction=received
 ```
+
+---
+
+### 3-D Secure risk-based authentication
+
+```http
+POST /v1/3ds/authentication-risk
+```
+Called by the issuer's ACS with the EMV 3DS 2.2 AReq data elements (`threeDSServerTransID`, `deviceChannel`,
+`acctNumber`, `purchaseAmount`, `purchaseCurrency` as the ISO 4217 numeric code, `purchaseExponent`,
+`purchaseDate` as `YYYYMMDDHHMMSS` UTC, `acctInfo`, browser or SDK fields). Returns `transStatus`
+(`Y` frictionless, `C` challenge, `R`/`N` refused with `transStatusReason` 11 suspected fraud) with the reason
+codes. Needs the `score` permission. Card numbers are pseudonymised with `THREEDS_PAN_KEY` before storage.
+
+---
+
+### Customer profiles (KYC details for filings)
+
+```http
+PUT    /v1/admin/customer-profiles                # upsert a JSON list; fields: GET .../schema
+GET    /v1/admin/customer-profiles/schema
+GET    /v1/admin/customer-profiles/{account_id}
+DELETE /v1/admin/customer-profiles/{account_id}
+```
+Names, addresses, birth dates, tax and ID numbers of the bank's own customers, sealed with AES-256-GCM
+(`CUSTOMER_DATA_KEYS`, rotatable). goAML and FinCEN exports use them for subjects who are the bank's customers.
+`GET /v1/admin/regulatory/export?format=fincen` answers **422** with a list of problems when the batch would
+fail BSA E-Filing's checks (TINs, required parties, dates, ZIP and state, narrative), and 503 when the filer
+settings (`FINCEN_*`) are incomplete in production.
+
+---
+
+### Model deployment
+
+```http
+GET  /v1/admin/model-artifacts?name=
+POST /v1/admin/model-artifacts/{record_id}/submit
+POST /v1/admin/model-artifacts/{record_id}/approve      # a different person from the submitter in production
+POST /v1/admin/model-artifacts/{record_id}/reject
+POST /v1/admin/model-artifacts/{record_id}/deploy       # atomic swap; every worker reloads it
+POST /v1/admin/model-artifacts/{record_id}/retire
+GET  /v1/admin/model-artifacts/{record_id}/verify-integrity
+```
+
+---
+
+### Webhooks
+
+```http
+GET    /v1/admin/webhooks
+POST   /v1/admin/webhooks            # {"name": "...", "url": "https://...", "events": ["risk.alert", "hold.decided"]}
+DELETE /v1/admin/webhooks/{webhook_id}
+```
+Each delivery carries `X-Sentinel-Signature: t=<unix time>,v1=<HMAC-SHA256 of "t.body">` with the secret returned
+at registration; reject signatures older than five minutes. Events: `risk.alert`, `hold.decided`,
+`investigation.completed`. `X-Sentinel-Delivery` stays the same across retries (1, 5, 30 and 120 minutes), so
+deduplicate on it.
+
+---
+
+### Federation (peer banks)
+
+```http
+POST /v1/federation/check?bank_code=&account=     # ask the configured peers about one account
+GET  /v1/federation/psi/snapshot                  # peer-to-peer, signed
+POST /v1/federation/psi/evaluate                  # peer-to-peer, signed
+```
+Private-set intersection on X25519: a peer learns only whether the account is on the other bank's list.
+The `/psi/` routes authenticate the calling bank by its request signature, not by an API key.
+
+---
+
+### Liveness and deepfake checks
+
+```http
+POST /v1/identity/liveness/challenge?account_id=
+POST /v1/identity/liveness/verify?challenge_id=&payload=&signature=
+POST /v1/voice/deepfake-check              # multipart recording
+POST /v1/identity/video/deepfake-check     # multipart recording
+```
+AWS Rekognition Face Liveness and Resemble Detect when configured; without a provider in production they answer
+"manual review", never a pass.
+
+---
+
+### Sanctions lists
+
+```http
+POST /v1/admin/sanctions/lists/{source}    # multipart: file, plus alt_file and add_file for OFAC
+```
+For OFAC send `sdn.csv` as `file`, `alt.csv` as `alt_file` and `add.csv` as `add_file` (addresses carry the
+countries). Countries are stored as ISO-2 codes so they can be compared with the payment's country.
+
+---
+
+### Consortium network
+
+```http
+POST /v1/consortium/network-score              {"entity_type": "account", "value": "..."} -> {score 0-100, reporters}
+POST /v1/admin/consortium/disputes             dispute other banks' reports about your own customer
+GET  /v1/admin/consortium/disputes?direction=incoming|outgoing&status=
+POST /v1/admin/consortium/disputes/{id}/resolve   {"action": "uphold" | "retract"}
+POST /v1/consortium/disputes                   peer-to-peer, signed (X-Consortium-Signature)
+```
+Reports are weighted by confidence, category, age (half-life 90 days) and the reporter's track record. A
+disputed report stops counting at the disputing bank at once; a retracted one leaves every member's data at
+their next sync.
+
+---
+
+### Inter-bank recall and recovery
+
+```http
+POST /v1/admin/recalls                {"transaction_id", "reason", "follow_trace": false}
+GET  /v1/admin/recalls?direction=&status=
+GET  /v1/admin/recovery/metrics?days=90   confirmed losses, returned (locally and by recall), recovery rate
+POST /v1/admin/trace-funds?...&recall_other_banks=true
+POST /v1/consortium/recalls           peer-to-peer, signed: hold what is left of a payment that arrived here
+POST /v1/consortium/recalls/{message_id}/status   peer-to-peer, signed: what happened to our recall
+```
+Recall statuses: SENT, DELIVERY_FAILED, RECEIVED, HELD, PARTIALLY_HELD, FUNDS_GONE, NOT_FOUND, RETURNED,
+RELEASED. The receiving bank matches the payment by `session_id` (the rail's end-to-end reference: the NIP
+session ID, Pix endToEndId, PI-SPI or GIP reference...; see docs/pilot/RUNBOOK.md), otherwise by account,
+amount and time; holds never exceed the amount asked for.
+
+---
+
+### Account opening
+
+```http
+GET  /v1/identity/id-types                     national IDs accepted, by country, and what is checked
+POST /v1/identity/onboard                      {"id_type": "GH_GHANA_CARD", "id_number": "GHA-123456789-0",
+                                                "phone", "email", "device_id", "ip_address", "account_id"}
+```
+`id_type` covers NG_BVN, NG_NIN, GH_GHANA_CARD, KE_NATIONAL_ID, KE_KRA_PIN, ZA_ID, EG_NATIONAL_ID, TZ_NIDA,
+RW_NID, UG_NIN, BR_CPF, MX_CURP, US_SSN, UK_NINO, IN_PAN, IN_AADHAAR_REF (an Aadhaar Data Vault reference
+key: raw Aadhaar numbers are refused), PK_CNIC, ID_NIK, BD_NID, PASSPORT and NATIONAL_ID_OTHER (both with
+`id_country`). Check digits and embedded birth dates are verified where the number has them; others are
+format checks. `bvn` alone is still accepted as NG_BVN. A malformed number is a 422. NIBSS verifies BVNs; other
+IDs from the pack's own countries go to the pack's identity provider, and foreign IDs are flagged
+`IDENTITY_NOT_VERIFIABLE_HERE` without points. The response adds `identity_verified` and `id_type`.
+
+Onboarding also checks for mule-farm patterns (the same identity opening repeatedly,
+`IDENTITY_REPEAT_OPENINGS`; one device or phone behind several identities; devices or phones other banks
+reported). Identity numbers and phones are kept only as keyed hashes, phones in E.164 form. Pass
+`account_id` once the account exists: a risky opening that starts receiving money from strangers raises
+`RISKY_OPENING_RECEIVING`, and with the rule `inbound_restrict_enabled` the account is restricted (a debit
+restriction: Post-No-Debit in Nigeria) so the money stays recoverable.
+
+---
+
+### Warnings and scam intelligence
+
+```http
+GET  /v1/admin/warnings/templates?language=yo     warnings with their SMS and USSD forms
+POST /v1/admin/warnings/experiments               {"name", "warning_code", "variants": [{"name": "control"}, {...}]}
+GET  /v1/admin/warnings/experiments/{id}/results  cancel rate per wording, fraud after proceeding, p-value
+POST /v1/admin/warnings/experiments/{id}/stop
+POST /v1/admin/scam-intel/reports                 {"reports": ["what the victim said", ...], "language": "fr"}
+GET  /v1/admin/scam-intel/emerging?days=30&language=fr   candidate scam phrases for an analyst
+POST /v1/admin/scam-intel/phrases                 {"phrase", "family", "language"}: joins the narrative lexicon
+```
+`customer_warning` in the score response carries `sms` and `ussd` texts, `sms_encoding` (GSM-7: 160
+characters per SMS, 182 per USSD screen; UCS-2: 70 and 80), `direction` (`rtl` for Arabic) and, during an
+experiment, `variant`. Languages: en, pcm, yo, ha, ig, fr, pt, es, sw, ar, hi; all but English are drafts
+until a native speaker marks them reviewed. French, Portuguese and Spanish SMS drop the accents GSM-7 lacks
+(ç, ã, ê...) so they stay one SMS. Reports are mined in their own language: its stop words, and character
+n-grams for scripts written without spaces (Thai, Chinese, Japanese, Khmer, Lao, Myanmar).
+
+---
+
+### Core banking mapping
+
+```http
+GET  /v1/admin/integrations/core-banking/mapping   operations covered and problems in CORE_BANKING_MAPPING
+POST /v1/admin/integrations/core-banking/test      {"operation": "profile" | "contact", "account_id"}
+```
+
+---
+
+### Case outcomes and labels
+
+`PATCH /v1/cases/{case_id}` needs `outcome` (`fraud_confirmed`, `legitimate`, `inconclusive`) to resolve or
+close a case; it becomes the linked payment's label. `GET /v1/admin/models/labels` shows labels by source and
+the label debt (alerts nobody has concluded on).
+
+---
+
+### Pilot
+
+```http
+GET  /v1/admin/pilot/readiness                     settings that would reach customers during a shadow pilot
+POST /v1/admin/pilot/history                       CSV of past payments (stored, never scored); currency per row
+                                                   or default_currency, converted to the reporting currency
+POST /v1/admin/pilot/incumbent                     CSV of the current system's decisions
+POST /v1/admin/pilot/outcomes                      CSV of confirmed outcomes
+GET  /v1/admin/pilot/comparison?days=90&format=json|md   both systems at the same alert volume
+```
+See docs/pilot/RUNBOOK.md.
 
 ---
 
