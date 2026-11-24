@@ -24,5 +24,18 @@ async def test_mcp_tool_execution_mock():
     tools = await mcp.list_tools()
     tool = next(t for t in tools if t.name == "get_account_history")
     assert tool.description is not None
-    # Parameters in different MCP versions can be in inputSchema or similar
-    assert hasattr(tool, "inputSchema") or hasattr(tool, "parameters")
+    schema = getattr(tool, "input_schema", None) or tool.inputSchema   # 2.x snake_case, 1.x camelCase
+    assert set(schema["properties"]) == {"account_id", "limit"} and schema["required"] == ["account_id"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_runs_against_the_database():
+    # A real call through the MCP layer, not just the listing: catches SDK changes in call_tool and results
+    result = await mcp.call_tool("get_account_history", {"account_id": "NO_SUCH_ACCOUNT_MCP", "limit": 3})
+    if isinstance(result, tuple):                   # mcp 1.x: (content blocks, structured result)
+        content = result[0]
+    else:                                           # mcp 2.x: CallToolResult
+        assert not result.is_error
+        content = result.content
+    text = " ".join(getattr(c, "text", "") for c in content)
+    assert text                                     # the tool answered with text

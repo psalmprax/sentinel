@@ -219,7 +219,6 @@ class FraudModelTrainer:
                 learning_rate=0.1,
                 scale_pos_weight=len([l for l in y_train if l == 0]) / max(len([l for l in y_train if l == 1]), 1),
                 eval_metric="logloss",
-                use_label_encoder=False,
                 random_state=42
             )
             self.model.fit(X_train, y_train)

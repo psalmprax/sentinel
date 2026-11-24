@@ -15,12 +15,9 @@ import (
 func testApp() *fiber.App {
 	DB, _ = gorm.Open(sqlite.Open("file::memory:"), &gorm.Config{})
 	DB.AutoMigrate(&EdgeOutbox{})
-	RDB = redis.NewClient(&redis.Options{
-		Addr:         "127.0.0.1:1",
-		DialTimeout:  50 * time.Millisecond,
-		ReadTimeout:  50 * time.Millisecond,
-		WriteTimeout: 50 * time.Millisecond,
-	})
+	opts := &redis.Options{Addr: "127.0.0.1:1"} // nothing listens: Redis is down
+	applyRedisTimeouts(opts, 50*time.Millisecond, 50*time.Millisecond)
+	RDB = redis.NewClient(opts)
 	nc = nil
 	botShield = NewBotShield(RDB)
 	return newApp("test-only-api-key")

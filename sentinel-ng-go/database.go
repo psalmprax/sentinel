@@ -75,9 +75,7 @@ func InitRedis() {
 	} else {
 		opts = &redis.Options{Addr: raw}
 	}
-	opts.DialTimeout = 500 * time.Millisecond
-	opts.ReadTimeout = 200 * time.Millisecond
-	opts.WriteTimeout = 200 * time.Millisecond
+	applyRedisTimeouts(opts, 500*time.Millisecond, 200*time.Millisecond)
 	RDB = redis.NewClient(opts)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -234,4 +232,16 @@ func outflowSince(db *gorm.DB, accountID string, since time.Time) float64 {
 	_ = db.Raw(`SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE sender_id = ? AND timestamp >= ?`,
 		accountID, since).Row().Scan(&edge)
 	return core.Float64 + edge.Float64
+}
+
+// applyRedisTimeouts keeps Redis on the scoring path fast when Redis is down. Since go-redis 9.20 a failed
+// dial is retried (default 5 attempts, 100ms apart), which with a 500ms dial timeout would add about 2.9s to
+// every scoring request during an outage. BotShield fails open, so one attempt per command is enough;
+// REDIS_DIAL_ATTEMPTS raises it.
+func applyRedisTimeouts(opts *redis.Options, dial, readWrite time.Duration) {
+	opts.DialTimeout = dial
+	opts.ReadTimeout = readWrite
+	opts.WriteTimeout = readWrite
+	opts.DialerRetries = envInt("REDIS_DIAL_ATTEMPTS", 1)
+	opts.MaxRetries = -1 // no command retries either: a cache miss is cheaper than a slow payment
 }

@@ -1,7 +1,10 @@
 import asyncio
 import json
 from typing import List, Dict, Any, Optional
-from mcp.server.fastmcp import FastMCP
+try:                                    # mcp 2.x
+    from mcp.server.mcpserver import MCPServer
+except ImportError:                     # mcp 1.x, where the same class was called FastMCP
+    from mcp.server.fastmcp import FastMCP as MCPServer
 from .graph_network import fraud_graph
 from .regulatory_reporter import regulatory_reporter
 from .mpc_federation import mpc_agent_tool
@@ -9,8 +12,8 @@ from .database import engine
 from .models import Transaction
 from sqlmodel import Session, select
 
-# Initialize FastMCP server
-mcp = FastMCP("SentinelNG")
+# The MCP server. Works on mcp 1.x and 2.x; requirements.txt holds 1.x until CrewAI allows 2.x.
+mcp = MCPServer("SentinelNG")
 
 @mcp.tool()
 async def get_account_history(account_id: str, limit: int = 10) -> str:

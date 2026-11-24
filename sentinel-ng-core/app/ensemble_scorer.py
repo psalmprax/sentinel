@@ -268,7 +268,7 @@ class EnsembleScorer:
                 import xgboost as xgb
                 self.primary_model = xgb.XGBClassifier(
                     n_estimators=200, max_depth=6, learning_rate=0.1,
-                    use_label_encoder=False, eval_metric="logloss",
+                    eval_metric="logloss",
                     random_state=42
                 )
                 self.primary_model.fit(X_train, y_train)

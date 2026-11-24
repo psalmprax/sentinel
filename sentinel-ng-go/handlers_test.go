@@ -21,12 +21,9 @@ func newTestApp(t *testing.T) *fiber.App {
 	DB, _ = gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
 	DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{})
 	DB.Exec("DELETE FROM edge_outbox")
-	RDB = redis.NewClient(&redis.Options{
-		Addr:         "127.0.0.1:1",
-		DialTimeout:  50 * time.Millisecond,
-		ReadTimeout:  50 * time.Millisecond,
-		WriteTimeout: 50 * time.Millisecond,
-	})
+	opts := &redis.Options{Addr: "127.0.0.1:1"} // nothing listens: Redis is down
+	applyRedisTimeouts(opts, 50*time.Millisecond, 50*time.Millisecond)
+	RDB = redis.NewClient(opts)
 	nc = nil
 	botShield = NewBotShield(RDB)
 	return newApp("test-only-api-key")
@@ -76,15 +73,21 @@ func TestScoreReplayIsIdempotent(t *testing.T) {
 	app := newTestApp(t)
 
 	first, err := authedReq(app, fiber.MethodPost, "/v1/score", scoreBody("GO_TXN_REPLAY", 1000))
-	if err != nil || first.StatusCode != fiber.StatusOK {
-		t.Fatalf("first call: status=%d err=%v", first.StatusCode, err)
+	if err != nil {
+		t.Fatalf("first call: %v", err) // a nil response must fail the test, not panic it
+	}
+	if first.StatusCode != fiber.StatusOK {
+		t.Fatalf("first call: status=%d", first.StatusCode)
 	}
 	var a1 RiskAssessment
 	_ = json.NewDecoder(first.Body).Decode(&a1)
 
 	second, err := authedReq(app, fiber.MethodPost, "/v1/score", scoreBody("GO_TXN_REPLAY", 1000))
-	if err != nil || second.StatusCode != fiber.StatusOK {
-		t.Fatalf("replay: status=%d err=%v", second.StatusCode, err)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if second.StatusCode != fiber.StatusOK {
+		t.Fatalf("replay: status=%d", second.StatusCode)
 	}
 	var a2 RiskAssessment
 	_ = json.NewDecoder(second.Body).Decode(&a2)
@@ -169,5 +172,22 @@ func TestMissingAPIKeyForbidden(t *testing.T) {
 	}
 	if resp.StatusCode != fiber.StatusForbidden {
 		t.Fatalf("expected 403, got %d", resp.StatusCode)
+	}
+}
+
+// With Redis down, scoring must stay fast: BotShield fails open after one short dial, it does not wait
+// through the client's dial retries.
+func TestScoreStaysFastWhenRedisIsDown(t *testing.T) {
+	app := newTestApp(t)
+	started := time.Now()
+	resp, err := authedReq(app, fiber.MethodPost, "/v1/score", scoreBody("GO_TXN_NO_REDIS", 700))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	if took := time.Since(started); took > 600*time.Millisecond {
+		t.Fatalf("scoring took %v with Redis down", took)
 	}
 }
