@@ -75,12 +75,14 @@ def _strict_models():
     from .webhooks import Webhook
     from .funds_tracer import RecoveryHold
     from .customer_profiles import CustomerProfileRecord
+    from .chargeback import ChargebackRecord
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
             DeviceBinding, PaymentPreference, SessionSignal,
             PaymentHold, EntityLink, BehaviorProfile, GraphEdge, BulkJob, VoiceEnrollment,
             GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun, OnboardingRecord, RecallRequest, ScamReport,
-            IncumbentDecision, PilotOutcome, Webhook, RecoveryHold, CustomerProfileRecord]
+            IncumbentDecision, PilotOutcome, Webhook, RecoveryHold, CustomerProfileRecord,
+            ChargebackRecord]
 
 
 def _shared_models():

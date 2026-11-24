@@ -20,6 +20,7 @@ from .audit import AuditAction, audit_logger
 from .models import AccountProfile, AccountStatus, RiskAssessment, RiskLevel
 from .decisioning import stored_reasons
 from .security import current_actor
+from . import chargeback as _chargeback_table  # noqa: F401  (registers the chargeback table)
 from .rules_engine import (
     DEFAULT_RULES,
     default_for,
@@ -652,32 +653,6 @@ def get_entity_features(entity_type: str, entity_id: str):
     return {"entity_type": entity_type, "entity_id": entity_id,
             "features": feature_store.get_all_entity_features(entity_type, entity_id)}
 
-# ──────────────────────── A/B Testing ────────────────────────
-
-@router.post("/ab/create")
-def create_ab_experiment(experiment_id: str, challenger_traffic_pct: float = 10.0):
-    """Create a new A/B test experiment for model canary deployment."""
-    from .ab_testing import ab_testing
-    return ab_testing.create_experiment(experiment_id, challenger_traffic_pct=challenger_traffic_pct)
-
-@router.get("/ab/{experiment_id}")
-def get_ab_experiment(experiment_id: str):
-    """Get experiment status and metrics."""
-    from .ab_testing import ab_testing
-    return ab_testing.get_experiment_status(experiment_id)
-
-@router.post("/ab/{experiment_id}/conclude")
-def conclude_ab_experiment(experiment_id: str):
-    """Conclude experiment and determine winner with statistical significance."""
-    from .ab_testing import ab_testing
-    return ab_testing.conclude_experiment(experiment_id)
-
-@router.get("/ab")
-def list_ab_experiments():
-    """List all A/B test experiments."""
-    from .ab_testing import ab_testing
-    return {"experiments": ab_testing.list_experiments()}
-
 # ──────────────────────── PaySim Training ────────────────────────
 
 @router.post("/ml/paysim/train")
@@ -766,24 +741,70 @@ def export_fraud_csv(session: Session = Depends(get_session)):
 
 # ──────────────────────── Chargeback Management ────────────────────────
 
-@router.post("/chargebacks")
-def file_chargeback(transaction_id: str, card_scheme: str, reason_code: str,
-                           amount: float, currency: str = "NGN"):
-    """File a new chargeback."""
-    from .chargeback import chargeback_manager
-    return chargeback_manager.file_chargeback(transaction_id, card_scheme, reason_code, amount, currency=currency)
+class RepresentmentIn(BaseModel):
+    evidence: Dict[str, Any]
+    representment_amount: Optional[float] = None
+
+
+def _chargeback_call(fn, *args, **kwargs):
+    from .chargeback import ChargebackError
+
+    try:
+        return fn(*args, **kwargs)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ChargebackError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/chargebacks", status_code=201)
+def file_chargeback(transaction_id: str = Query(..., max_length=128), card_scheme: str = Query(..., max_length=16),
+                    reason_code: str = Query(..., max_length=16), amount: float = Query(..., gt=0, le=1e12),
+                    currency: str = Query("NGN", min_length=3, max_length=3),
+                    session: Session = Depends(get_session)):
+    """File a chargeback (card_scheme: mastercard, visa or verve)."""
+    from . import chargeback
+
+    return _chargeback_call(chargeback.file_chargeback, session, transaction_id, card_scheme, reason_code, amount,
+                            currency=currency)
+
 
 @router.get("/chargebacks")
-def list_chargebacks(status: str = None, limit: int = Query(50, ge=1, le=1000)):
-    """List chargebacks, optionally filtered by status."""
-    from .chargeback import chargeback_manager
-    return {"chargebacks": chargeback_manager.list_chargebacks(status, limit), "stats": chargeback_manager.get_stats()}
+def list_chargebacks(status: Optional[str] = Query(None, max_length=24), limit: int = Query(50, ge=1, le=1000),
+                     session: Session = Depends(get_session)):
+    """The bank's chargebacks, most recently updated first, with totals."""
+    from . import chargeback
+
+    return {"chargebacks": chargeback.list_chargebacks(session, status, limit), "stats": chargeback.get_stats(session)}
+
+
+@router.get("/chargebacks/{chargeback_id}")
+def get_chargeback(chargeback_id: str, session: Session = Depends(get_session)):
+    from . import chargeback
+
+    return _chargeback_call(chargeback.get_chargeback, session, chargeback_id)
+
+
+@router.post("/chargebacks/{chargeback_id}/representment")
+def submit_representment(chargeback_id: str, body: RepresentmentIn, session: Session = Depends(get_session)):
+    """The acquirer's answer to a first chargeback, with its evidence."""
+    from . import chargeback
+
+    return _chargeback_call(chargeback.submit_representment, session, chargeback_id, body.evidence,
+                            body.representment_amount)
+
 
 @router.post("/chargebacks/{chargeback_id}/resolve")
-def resolve_chargeback(chargeback_id: str, winner: str, notes: str = ""):
-    """Resolve a chargeback (winner: ISSUER or ACQUIRER)."""
-    from .chargeback import chargeback_manager
-    return chargeback_manager.resolve_chargeback(chargeback_id, winner, notes=notes)
+def resolve_chargeback(chargeback_id: str, winner: str = Query(..., max_length=16),
+                       resolution_amount: Optional[float] = Query(None, ge=0, le=1e12),
+                       notes: str = Query("", max_length=1000), session: Session = Depends(get_session)):
+    """Resolve an open chargeback. winner: ISSUER (customer refunded), ACQUIRER, or ACCEPTED (merchant accepts)."""
+    from . import chargeback
+
+    return _chargeback_call(chargeback.resolve_chargeback, session, chargeback_id, winner, resolution_amount, notes)
+
 
 # ──────────────────────── Mobile SDK ────────────────────────
 

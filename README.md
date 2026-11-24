@@ -251,7 +251,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | PaySim Loader | `paysim_loader.py` | African mobile money data (6.3M transactions) |
 | H2O AutoML | `h2o_adapter.py` | Automatic best-model selection |
 | Real-Time Trainer | `realtime_trainer.py` | Self-improving from analyst feedback |
-| A/B Testing | `ab_testing.py` | Canary model deployments with auto-rollback |
+| Champion/challenger | `model_registry.py`, `shadow_replay.py` | Train, compare on held-out outcomes, replay history, promote or roll back |
 
 ### Analysis & Intelligence
 
