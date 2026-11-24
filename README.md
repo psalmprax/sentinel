@@ -2,9 +2,8 @@
 
 **AI-Powered Real-Time Fraud Detection Platform for African Banking**
 
-[![Score](https://img.shields.io/badge/Platform%20Score-95%2F100-brightgreen)](docs/ARCHITECTURE.md)
 [![License](https://img.shields.io/badge/License-Proprietary-blue)](#)
-[![Go](https://img.shields.io/badge/Go-1.21-00ADD8)](sentinel-ng-go/)
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8)](sentinel-ng-go/)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB)](sentinel-ng-core/)
 [![Kubernetes](https://img.shields.io/badge/K8s-Ready-326CE5)](infra/k8s/)
 
@@ -34,29 +33,30 @@ SentinelNG is a dual-stack fraud detection platform built for Nigerian banks and
 ## Architecture
 
 ```
-┌─────────────┐     ┌─────────────┐     ┌──────────────┐
-│  Mobile/Web  │────▶│  Go Edge    │────▶│  NATS/Kafka  │
-│   Clients    │     │  (Fiber)    │     │   Streaming  │
-└─────────────┘     │  Port 8081  │     └──────┬───────┘
-                    └──────┬──────┘            │
-                           │                   ▼
-                    ┌──────▼──────┐     ┌──────────────┐
-                    │  PostgreSQL │◀────│ Python Core  │
-                    │  Database   │     │  (FastAPI)   │
-                    └─────────────┘     │  Port 8000   │
-                                        └──────┬───────┘
-                                               │
-                              ┌────────────────┼────────────────┐
-                              ▼                ▼                ▼
-                        ┌──────────┐    ┌──────────┐    ┌──────────┐
-                        │ ML/AI    │    │ Admin    │    │ Federation│
-                        │ Scoring  │    │ Dashboard│    │ Service  │
-                        └──────────┘    └──────────┘    └──────────┘
+ Bank channels (mobile, web, USSD, branch, core banking)
+        │ POST /v1/score                       │ POST /ingest/score   (optional fast path)
+        ▼                                      ▼
+┌───────────────────────┐            ┌──────────────────┐
+│ Python Core (FastAPI) │            │ Go Edge (Fiber)  │  rules only; alerts (score ≥ 20) go to the
+│ full decision, :8000  │            │ :8081            │  core over NATS for investigation
+└──────────┬────────────┘            └────────┬─────────┘
+           │                                  │
+           ▼                                  ▼
+     PostgreSQL ◀──── NATS / Kafka ◀──── outbox events
+           │
+   ML models · cases · consortium · recall · regulatory filings · analyst console
 ```
+
+**Which entry point.** `POST /v1/score` on the core is the full decision: rules, ML, mule and inbound
+checks, consortium intelligence, scam wording, payee checks, customer warnings, holds and recall. The Go
+edge is a rules-only fast path for very high volumes (it checks amounts, velocity, freezes, lists and
+limits, in under 100 ms). It does not run the mule, consortium, scam-wording or warning checks, and only its
+alerts reach the core. Route customer payments to `/v1/score`; use the edge only for channels where that
+trade-off is acceptable. The edge has its own keys (`EDGE_API_KEYS`), never the core's master key.
 
 | Component | Technology | Purpose |
 |-----------|------------|---------|
-| **Edge Ingestion** | Go + Fiber | Sub-100ms transaction scoring |
+| **Edge Ingestion** | Go + Fiber | Optional rules-only fast path (sub-100 ms) |
 | **Core API** | Python + FastAPI | AI investigation, admin, federation |
 | **ML Engine** | XGBoost, scikit-learn | Ensemble fraud classification |
 | **Message Broker** | NATS + Kafka | Real-time streaming & durable replay |
