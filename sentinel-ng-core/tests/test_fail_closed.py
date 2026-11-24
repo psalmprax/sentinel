@@ -261,12 +261,14 @@ def _run(coro):
 
 # ──────────────────── LSTM Real History Endpoint ────────────────────
 
+@pytest.mark.experimental
 def test_lstm_endpoint_requires_history():
     response = client.post("/v1/admin/ml/lstm/score?account_id=NO_HISTORY_ACC", headers=HEADERS)
     assert response.status_code == 422
     assert response.json()["detail"]["error"] == "INSUFFICIENT_TRANSACTION_HISTORY"
 
 
+@pytest.mark.experimental
 def test_lstm_endpoint_scores_real_history():
     for i in range(3):
         txn = {

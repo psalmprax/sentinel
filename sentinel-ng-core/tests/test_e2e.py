@@ -180,6 +180,7 @@ class TestAPIGateway:
             assert response.status_code == 405
     
 
+@pytest.mark.experimental
 class TestGraphNetwork:
     """Test graph network operations."""
     
@@ -204,6 +205,7 @@ class TestGraphNetwork:
 class TestRegulatoryReporting:
     """Test regulatory reporting workflows."""
     
+    @pytest.mark.experimental
     @pytest.mark.asyncio
     async def test_sar_generation(self):
         sar_request = {"case_id": "case_sar_001", "narrative": "Test SAR"}
