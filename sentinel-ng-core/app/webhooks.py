@@ -109,8 +109,8 @@ def validate_url(url: str) -> None:
         raise ValueError("Webhook host does not resolve")
     for address in addresses:
         ip = ipaddress.ip_address(address.split("%")[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast \
-                or ip.is_unspecified:
+        if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved \
+                or ip.is_multicast or ip.is_unspecified:     # is_global also covers 100.64.0.0/10 (CGNAT)
             raise ValueError(f"Webhook host resolves to a non-public address ({ip})")
 
 

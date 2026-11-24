@@ -501,3 +501,11 @@ def test_calibration_never_suggests_thresholds_without_evidence():
     cal = client.get("/v1/admin/rules/calibration", params={"target_precision": 0.5}, headers=MASTER).json()
     assert cal["suggestion"] is not None
     assert cal["suggestion"]["auto_alert_score"] >= 90 and cal["suggestion"]["alert_rate"] < 1.0
+
+
+def test_key_expiry_handles_old_and_new_timestamp_formats():
+    # Keys created before 2.8 stored naive UTC; comparing those with an aware "now" must not raise
+    from app.api_key_manager import _as_utc
+
+    assert _as_utc("2026-01-01T00:00:00").tzinfo is not None
+    assert _as_utc("2026-01-01T00:00:00+00:00") == _as_utc("2026-01-01T00:00:00")

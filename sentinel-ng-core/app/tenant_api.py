@@ -76,7 +76,7 @@ def register_bank(
         bank_type=btype,
         api_key_hash=key_hash,
         status=BankStatus.ACTIVE if activate else BankStatus.PENDING_APPROVAL,
-        approved_at=datetime.utcnow().isoformat() if activate else None,
+        approved_at=datetime.now(timezone.utc).isoformat() if activate else None,
         nats_subject_prefix=bank_code.lower(),
     )
     session.add(bank)
@@ -115,8 +115,8 @@ def set_bank_status(
     except ValueError:
         raise HTTPException(422, f"status must be one of {[s.value for s in BankStatus]}")
     if bank.status == BankStatus.ACTIVE and not bank.approved_at:
-        bank.approved_at = datetime.utcnow().isoformat()
-    bank.updated_at = datetime.utcnow().isoformat()
+        bank.approved_at = datetime.now(timezone.utc).isoformat()
+    bank.updated_at = datetime.now(timezone.utc).isoformat()
     session.add(bank)
     session.commit()
     audit_logger.log(AuditAction.UPDATE, actor_id=admin.get("name"), resource_type="bank", resource_id=bank_code,

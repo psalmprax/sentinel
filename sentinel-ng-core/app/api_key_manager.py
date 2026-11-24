@@ -9,6 +9,12 @@ from sqlmodel import Field, Session, SQLModel, select
 from .database import engine
 
 
+def _as_utc(value: str) -> datetime:
+    """Keys created before 2.8 stored naive UTC times; newer ones carry +00:00."""
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
 class APIKey(SQLModel, table=True):
     __tablename__ = "api_key"
     
@@ -62,7 +68,7 @@ class APIKeyManager:
         full_key = f"{key_id}_{secrets.token_hex(24)}"
         scopes = [s.strip() for s in (scopes or ["read"]) if s and s.strip()] or ["read"]
         expires_at = (
-            (datetime.utcnow() + timedelta(days=expires_days)).isoformat() if expires_days else None
+            (datetime.now(timezone.utc) + timedelta(days=expires_days)).isoformat() if expires_days else None
         )
         api_key = APIKey(
             key_id=key_id,
@@ -95,11 +101,11 @@ class APIKeyManager:
             api_key = session.exec(select(APIKey).where(APIKey.key_id == key_id)).first()
             if not api_key or not api_key.is_active:
                 return None
-            if api_key.expires_at and datetime.fromisoformat(api_key.expires_at) < datetime.utcnow():
+            if api_key.expires_at and _as_utc(api_key.expires_at) < datetime.now(timezone.utc):
                 return None
             if not hmac.compare_digest(api_key.key_hash, self.hash_key(key)):
                 return None
-            api_key.last_used_at = datetime.utcnow().isoformat()
+            api_key.last_used_at = datetime.now(timezone.utc).isoformat()
             session.add(api_key)
             session.commit()
             return {
