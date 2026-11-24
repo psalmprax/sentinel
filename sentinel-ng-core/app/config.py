@@ -14,7 +14,7 @@ class ConfigurationError(RuntimeError):
 
 # Single source of truth for the service version, surfaced by the API root,
 # OpenAPI document and boot logs.
-APP_VERSION = "2.7.4"
+APP_VERSION = "2.8.0"
 
 MOCK_PROVIDER_NAMES = {"mock", "demo", "test", "fake", "stub", "simulated"}
 

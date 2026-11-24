@@ -133,6 +133,9 @@ spec:
             requests:
               memory: "128Mi"
               cpu: "100m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
 
 ---
 
@@ -156,7 +159,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: sentinel-registry.local/backend:2.0.1
+          image: sentinel-registry.local/backend:2.8.0
           ports:
             - containerPort: 8000
           env:

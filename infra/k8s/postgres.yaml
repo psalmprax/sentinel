@@ -18,6 +18,19 @@ spec:
       containers:
       - name: postgres
         image: postgres:15.10-alpine
+        # The entrypoint starts as root to prepare the data directory, then drops to the postgres user;
+        # dropping privileges still works with escalation disabled.
+        securityContext:
+          allowPrivilegeEscalation: false
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: 2000m
+            memory: 4Gi
         env:
         - name: POSTGRES_USER
           valueFrom:

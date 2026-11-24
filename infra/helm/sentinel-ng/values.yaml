@@ -7,7 +7,7 @@ image:
   repository: sentinel-registry.local
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart version
-  tag: "2.0.1"
+  tag: "2.8.0"
 
 imagePullSecrets: []
 

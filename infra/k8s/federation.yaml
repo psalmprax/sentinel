@@ -24,6 +24,13 @@ spec:
       containers:
       - name: nats
         image: nats:2.10.26-alpine
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi
         ports:
         - containerPort: 4222
           name: client
@@ -92,6 +99,13 @@ spec:
       containers:
       - name: postgres
         image: postgres:15.10-alpine
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: 2000m
+            memory: 4Gi
         env:
         - name: POSTGRES_USER
           value: sentinel_federation
@@ -144,7 +158,14 @@ spec:
     spec:
       containers:
       - name: portal
-        image: sentinel-registry.local/backend:2.0.1
+        image: sentinel-registry.local/backend:2.8.0
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
         env:
         - name: MODE
           value: "FEDERATION_PORTAL"
@@ -204,7 +225,14 @@ spec:
     spec:
       containers:
       - name: backend
-        image: sentinel-registry.local/backend:2.0.1
+        image: sentinel-registry.local/backend:2.8.0
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi
         env:
         - name: BANK_CODE
           value: "zenith"
@@ -264,7 +292,14 @@ spec:
     spec:
       containers:
       - name: backend
-        image: sentinel-registry.local/backend:2.0.1
+        image: sentinel-registry.local/backend:2.8.0
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi
         env:
         - name: BANK_CODE
           value: "gtb"
@@ -354,7 +389,14 @@ spec:
     spec:
       containers:
       - name: aggregator
-        image: sentinel-registry.local/worker:2.0.1
+        image: sentinel-registry.local/worker:2.8.0
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
         env:
         - name: MODE
           value: "FEDERATION_AGGREGATOR"
