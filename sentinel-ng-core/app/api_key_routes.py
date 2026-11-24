@@ -28,7 +28,7 @@ def _own_key_or_404(request: Request, key_id: str) -> None:
 
 
 @router.post("/", status_code=201)
-async def create_api_key(
+def create_api_key(
     request: Request,
     name: str = Query(..., min_length=2, max_length=100),
     tenant_id: Optional[str] = None,
@@ -58,12 +58,12 @@ async def create_api_key(
 
 
 @router.get("/")
-async def list_api_keys(request: Request, tenant_id: Optional[str] = None):
+def list_api_keys(request: Request, tenant_id: Optional[str] = None):
     return api_key_manager.list_keys(tenant_id=_caller_tenant(request) or tenant_id)
 
 
 @router.delete("/{key_id}")
-async def revoke_api_key(key_id: str, request: Request):
+def revoke_api_key(key_id: str, request: Request):
     _own_key_or_404(request, key_id)
     if not api_key_manager.revoke_key(key_id):
         raise HTTPException(404, f"API key '{key_id}' not found")
@@ -72,7 +72,7 @@ async def revoke_api_key(key_id: str, request: Request):
 
 
 @router.post("/{key_id}/rotate")
-async def rotate_api_key(key_id: str, request: Request):
+def rotate_api_key(key_id: str, request: Request):
     _own_key_or_404(request, key_id)
     rotated = api_key_manager.rotate_key(key_id)
     if rotated is None:

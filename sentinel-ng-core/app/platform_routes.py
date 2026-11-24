@@ -40,7 +40,7 @@ class LinkRequest(BaseModel):
 
 
 @router.post("/v1/entities/link")
-async def link_entities(request: LinkRequest):
+def link_entities(request: LinkRequest):
     """Record observed identifier associations (device/IP/email/phone ↔ account)."""
     from .entity_resolution import entity_resolution
     counts = entity_resolution.link_identifiers(
@@ -51,7 +51,7 @@ async def link_entities(request: LinkRequest):
 
 
 @router.get("/v1/entities/{account_id}/cluster")
-async def get_entity_cluster(account_id: str):
+def get_entity_cluster(account_id: str):
     """Union-find cluster of accounts sharing identifiers with this account."""
     from .entity_resolution import entity_resolution
     return entity_resolution.get_cluster(account_id)
@@ -60,14 +60,14 @@ async def get_entity_cluster(account_id: str):
 # ───────────────────── Behavioral Biometrics ─────────────────────
 
 @router.post("/v1/behavior/profile")
-async def ingest_behavior_profile(session_id: str, account_id: str, telemetry: Dict[str, Any]):
+def ingest_behavior_profile(session_id: str, account_id: str, telemetry: Dict[str, Any]):
     """Fold raw interaction timing telemetry into the account baseline."""
     from .behavioral_biometrics import behavioral_biometrics
     return behavioral_biometrics.ingest_session(session_id, account_id, telemetry)
 
 
 @router.post("/v1/behavior/analyze")
-async def analyze_behavior(account_id: str, telemetry: Dict[str, Any]):
+def analyze_behavior(account_id: str, telemetry: Dict[str, Any]):
     """Score a live session's interaction patterns against the baseline."""
     from .behavioral_biometrics import behavioral_biometrics
     return behavioral_biometrics.analyze(account_id, telemetry)
@@ -76,13 +76,13 @@ async def analyze_behavior(account_id: str, telemetry: Dict[str, Any]):
 # ───────────────────── Payment Holds ─────────────────────
 
 @router.get("/v1/holds/pending")
-async def list_pending_holds(limit: int = Query(100, ge=1, le=1000)):
+def list_pending_holds(limit: int = Query(100, ge=1, le=1000)):
     from .payment_hold import payment_hold_service
     return {"holds": payment_hold_service.pending_holds(limit=limit)}
 
 
 @router.get("/v1/holds/{hold_id}")
-async def get_hold(hold_id: str):
+def get_hold(hold_id: str):
     from .payment_hold import payment_hold_service
     hold = payment_hold_service.get_hold(hold_id)
     if hold is None:
@@ -97,7 +97,7 @@ class HoldDecision(BaseModel):
 
 
 @router.post("/v1/holds/{hold_id}/decision")
-async def decide_hold(request: Request, hold_id: str, decision: HoldDecision):
+def decide_hold(request: Request, hold_id: str, decision: HoldDecision):
     """Release or decline a held payment. Recorded against the SSO user (a body-supplied name
     can't override it) or, for key-authenticated case systems, the analyst they name; audited
     with the credential used, and published on sentinel.hold.decided."""
@@ -123,7 +123,7 @@ async def decide_hold(request: Request, hold_id: str, decision: HoldDecision):
 # ───────────────────── Explainability ─────────────────────
 
 @router.get("/v1/explain/{txn_id}")
-async def explain_decision(txn_id: str, session: Session = Depends(get_session)):
+def explain_decision(txn_id: str, session: Session = Depends(get_session)):
     """
     Line-by-line explanation of a stored decision.
 
@@ -282,7 +282,7 @@ async def drift_status(session: Session = Depends(get_session)):
 
 
 @admin_router.post("/drift/reset-window")
-async def drift_reset_window():
+def drift_reset_window():
     from .drift_monitor import drift_monitor
     cleared = drift_monitor.reset_window()
     return {"status": "WINDOW_CLEARED", "cleared_samples": cleared}
@@ -291,7 +291,7 @@ async def drift_reset_window():
 # ───────────────────── Model Governance ─────────────────────
 
 @admin_router.get("/model-artifacts")
-async def list_models(name: Optional[str] = None):
+def list_models(name: Optional[str] = None):
     from .model_governance import model_governance as model_registry
     records = model_registry.list_records(name)
     return {"models": records, "count": len(records)}
@@ -318,24 +318,24 @@ def _governance_step(record_id: int, request: Request, status_name: str, audit_a
 
 
 @admin_router.post("/model-artifacts/{record_id}/submit")
-async def submit_model(record_id: int, request: Request):
+def submit_model(record_id: int, request: Request):
     """Draft -> pending approval (a second person approves)."""
     return _governance_step(record_id, request, "PENDING_APPROVAL", "MODEL_PROMOTE")
 
 
 @admin_router.post("/model-artifacts/{record_id}/approve")
-async def approve_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
+def approve_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
     """Approve a pending artifact. In production the approver must not be its creator (four eyes)."""
     return _governance_step(record_id, request, "APPROVED", "MODEL_PROMOTE")
 
 
 @admin_router.post("/model-artifacts/{record_id}/reject")
-async def reject_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
+def reject_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
     return _governance_step(record_id, request, "REJECTED", "MODEL_PROMOTE")
 
 
 @admin_router.post("/model-artifacts/{record_id}/retire")
-async def retire_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
+def retire_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
     return _governance_step(record_id, request, "RETIRED", "MODEL_PROMOTE")
 
 
@@ -359,7 +359,7 @@ async def deploy_model(record_id: int, request: Request):
 
 
 @admin_router.get("/model-artifacts/{record_id}/verify-integrity")
-async def verify_model_integrity(record_id: int):
+def verify_model_integrity(record_id: int):
     """Re-hash the artifact on disk against its registered digest."""
     from .model_governance import model_governance as model_registry
     records = {r["id"] for r in model_registry.list_records()}
@@ -387,7 +387,7 @@ async def start_shadow_replay(request: Request, n_samples: int = Query(1000, ge=
 
 
 @admin_router.get("/ml/shadow-replay/{request_id}")
-async def shadow_replay_status(request_id: str):
+def shadow_replay_status(request_id: str):
     from .shadow_replay import shadow_replay_service
     job = shadow_replay_service.get_job(request_id)
     if job is None:
@@ -398,7 +398,7 @@ async def shadow_replay_status(request_id: str):
 # ───────────────────── Bulk Scoring ─────────────────────
 
 @admin_router.post("/bulk/score", status_code=202)
-async def submit_bulk_score(request: Request, payload: Dict[str, List[Dict[str, Any]]]):
+def submit_bulk_score(request: Request, payload: Dict[str, List[Dict[str, Any]]]):
     """Score a batch with the live decision pipeline, without storing the items (see bulk_scoring)."""
     from .security import current_actor
 
@@ -413,7 +413,7 @@ async def submit_bulk_score(request: Request, payload: Dict[str, List[Dict[str, 
 
 
 @admin_router.get("/bulk/jobs/{request_id}")
-async def bulk_job_status(request_id: str):
+def bulk_job_status(request_id: str):
     from .bulk_scoring import bulk_scoring_service
     job = bulk_scoring_service.get_job(request_id)
     if job is None:
@@ -422,7 +422,7 @@ async def bulk_job_status(request_id: str):
 
 
 @admin_router.get("/bulk/jobs/{request_id}/results")
-async def bulk_job_results(request_id: str, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000)):
+def bulk_job_results(request_id: str, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=1000)):
     from .bulk_scoring import bulk_scoring_service
     page = bulk_scoring_service.get_results_page(request_id, offset=offset, limit=limit)
     if page is None:
@@ -431,7 +431,7 @@ async def bulk_job_results(request_id: str, offset: int = Query(0, ge=0), limit:
 
 
 @admin_router.put("/customer-profiles")
-async def upload_customer_profiles(request: Request, profiles: List[Dict[str, Any]],
+def upload_customer_profiles(request: Request, profiles: List[Dict[str, Any]],
                                    session: Session = Depends(get_session)):
     """Load KYC profiles used by regulatory filings (up to 1,000 per call). Stored encrypted under
     CUSTOMER_DATA_KEYS. The shape is GET /v1/admin/customer-profiles/schema."""
@@ -459,13 +459,13 @@ async def upload_customer_profiles(request: Request, profiles: List[Dict[str, An
 
 
 @admin_router.get("/customer-profiles/schema")
-async def customer_profile_schema():
+def customer_profile_schema():
     from .customer_profiles import profile_json_schema
     return profile_json_schema()
 
 
 @admin_router.get("/customer-profiles/{account_id}")
-async def read_customer_profile(account_id: str, request: Request, session: Session = Depends(get_session)):
+def read_customer_profile(account_id: str, request: Request, session: Session = Depends(get_session)):
     """One stored profile (audited: it is personal data)."""
     from .audit import AuditAction, audit_logger
     from .customer_profiles import ProfileKeyError, stored
@@ -483,7 +483,7 @@ async def read_customer_profile(account_id: str, request: Request, session: Sess
 
 
 @admin_router.delete("/customer-profiles/{account_id}")
-async def delete_customer_profile(account_id: str, request: Request, session: Session = Depends(get_session)):
+def delete_customer_profile(account_id: str, request: Request, session: Session = Depends(get_session)):
     from .audit import AuditAction, audit_logger
     from .customer_profiles import delete
     from .security import current_actor
@@ -524,7 +524,7 @@ async def register_webhook(body: WebhookRegistration, request: Request):
 
 
 @admin_router.get("/webhooks")
-async def list_webhooks(session: Session = Depends(get_session)):
+def list_webhooks(session: Session = Depends(get_session)):
     from .webhooks import Webhook, WebhookDelivery
 
     hooks = session.exec(select(Webhook).order_by(Webhook.id)).all()
@@ -541,7 +541,7 @@ async def list_webhooks(session: Session = Depends(get_session)):
 
 
 @admin_router.delete("/webhooks/{webhook_id}")
-async def deactivate_webhook(webhook_id: int, request: Request):
+def deactivate_webhook(webhook_id: int, request: Request):
     from .audit import AuditAction, audit_logger
     from .security import current_actor
     from .webhooks import webhook_service
@@ -554,7 +554,7 @@ async def deactivate_webhook(webhook_id: int, request: Request):
 
 
 @admin_router.get("/recovery-holds")
-async def list_recovery_holds(account_id: Optional[str] = None, status: Optional[str] = "ACTIVE",
+def list_recovery_holds(account_id: Optional[str] = None, status: Optional[str] = "ACTIVE",
                               session: Session = Depends(get_session)):
     from .funds_tracer import RecoveryHold
 

@@ -19,13 +19,13 @@ class TrainRequest(BaseModel):
 
 
 @router.get("")
-async def list_models(session: Session = Depends(get_session)):
+def list_models(session: Session = Depends(get_session)):
     rows = session.exec(select(ModelVersion).order_by(ModelVersion.id.desc()).limit(50)).all()
     return {"models": [as_dict(m) for m in rows]}
 
 
 @router.get("/labels")
-async def label_coverage(stale_days: int = Query(7, ge=1, le=90), session: Session = Depends(get_session)):
+def label_coverage(stale_days: int = Query(7, ge=1, le=90), session: Session = Depends(get_session)):
     """Where the training labels come from, and the label debt: alerts nobody has concluded on. Models only
     improve as fast as analysts record outcomes."""
     from datetime import datetime, timedelta, timezone
@@ -69,7 +69,7 @@ async def train_model(body: TrainRequest, request: Request):
 
 
 @router.post("/{version}/promote")
-async def promote_model(version: str, request: Request, force: bool = Query(False),
+def promote_model(version: str, request: Request, force: bool = Query(False),
                         session: Session = Depends(get_session)):
     """Make this version the champion used for scoring (when ml_enabled is on). Also used to roll back."""
     actor = current_actor(request, None)
@@ -85,7 +85,7 @@ async def promote_model(version: str, request: Request, force: bool = Query(Fals
 
 
 @router.post("/{version}/retire")
-async def retire_model(version: str, request: Request, session: Session = Depends(get_session)):
+def retire_model(version: str, request: Request, session: Session = Depends(get_session)):
     """Stop using this version. With no champion, scoring falls back to the bundled baseline model."""
     try:
         mv = model_registry.retire(session, version)

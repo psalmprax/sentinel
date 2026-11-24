@@ -46,7 +46,7 @@ async def require_platform_admin(
 
 
 @router.post("/banks", status_code=201)
-async def register_bank(
+def register_bank(
     bank_code: str = Query(..., min_length=3, max_length=10, pattern=r"^[0-9A-Za-z]+$"),
     bank_name: str = Query(..., min_length=2, max_length=120),
     bank_type: str = "COMMERCIAL",
@@ -98,7 +98,7 @@ async def register_bank(
 
 
 @router.patch("/banks/{bank_code}/status")
-async def set_bank_status(
+def set_bank_status(
     bank_code: str,
     status: str = Query(..., description="ACTIVE | SUSPENDED | PENDING_APPROVAL"),
     session: Session = Depends(get_session),
@@ -125,7 +125,7 @@ async def set_bank_status(
 
 
 @router.get("/banks")
-async def list_banks(
+def list_banks(
     status: Optional[str] = None,
     session: Session = Depends(get_session),
     tenant: TenantContext = Depends(get_current_bank)
@@ -226,7 +226,7 @@ async def score_transaction_tenant(
 # ============================================================================
 
 @router.get("/alerts")
-async def get_federation_alerts(
+def get_federation_alerts(
     status: str = "ACTIVE",
     limit: int = Query(50, ge=1, le=1000),
     session: Session = Depends(get_session),
@@ -356,7 +356,7 @@ async def create_case_referral(
 
 
 @router.get("/cases/referrals")
-async def get_case_referrals(
+def get_case_referrals(
     direction: str = "received",  # sent or received
     session: Session = Depends(get_session),
     tenant: TenantContext = Depends(get_current_bank)

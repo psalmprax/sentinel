@@ -44,12 +44,12 @@ def _priority(value: Optional[str]) -> Optional[CasePriority]:
 
 # NOTE: static paths must be declared before "/{case_id}" or they are shadowed.
 @router.get("/stats/summary")
-async def get_case_stats(tenant_id: Optional[str] = None):
+def get_case_stats(tenant_id: Optional[str] = None):
     return case_service.get_stats(tenant_id=tenant_id)
 
 
 @router.post("/", status_code=201)
-async def create_case(
+def create_case(
     title: str = Query(..., min_length=3, max_length=200),
     description: Optional[str] = Query(None, max_length=5000),
     tenant_id: Optional[str] = None,
@@ -71,7 +71,7 @@ async def create_case(
 
 
 @router.get("/")
-async def list_cases(
+def list_cases(
     tenant_id: Optional[str] = None,
     status: Optional[str] = None,
     priority: Optional[str] = None,
@@ -90,7 +90,7 @@ async def list_cases(
 
 
 @router.get("/{case_id}")
-async def get_case(case_id: str):
+def get_case(case_id: str):
     case = case_service.get_case(case_id)
     if case is None:
         raise HTTPException(404, f"Case '{case_id}' not found")
@@ -98,7 +98,7 @@ async def get_case(case_id: str):
 
 
 @router.patch("/{case_id}")
-async def update_case(
+def update_case(
     case_id: str,
     status: Optional[str] = None,
     priority: Optional[str] = None,
@@ -126,7 +126,7 @@ async def update_case(
 
 
 @router.post("/{case_id}/comments", status_code=201)
-async def add_comment(
+def add_comment(
     case_id: str,
     author: Optional[str] = None,
     content: Optional[str] = None,
@@ -204,7 +204,7 @@ def _visible_case_or_404(case_id: str) -> dict:
 
 
 @router.get("/{case_id}/attachments/{attachment_id}")
-async def download_attachment(case_id: str, attachment_id: int):
+def download_attachment(case_id: str, attachment_id: int):
     _visible_case_or_404(case_id)
     with Session(engine) as session:
         attachment = session.get(CaseAttachment, attachment_id)

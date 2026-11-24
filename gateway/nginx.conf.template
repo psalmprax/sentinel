@@ -58,6 +58,25 @@ http {
             return 200 "ok\n";
         }
 
+        # Bulk uploads, larger than the 11 MB default: sanctions lists (the API takes up to 200 MB) and pilot
+        # history CSVs (up to 100 MB, PILOT_MAX_UPLOAD_MB). Admin-only routes; parsing can take minutes.
+        location /v1/admin/sanctions/lists/ {
+            client_max_body_size 210m;
+            proxy_read_timeout 600s;
+            limit_req zone=api burst=10 nodelay;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_pass http://backend_api;
+        }
+        location /v1/admin/pilot/ {
+            client_max_body_size 110m;
+            proxy_read_timeout 600s;
+            limit_req zone=api burst=10 nodelay;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_pass http://backend_api;
+        }
+
         # Core API (FastAPI)
         location /v1/ {
             limit_req zone=api burst=100 nodelay;

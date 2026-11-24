@@ -13,7 +13,7 @@ router = APIRouter(
 
 
 @router.get("/")
-async def get_audit_logs(
+def get_audit_logs(
     tenant_id: Optional[str] = None,
     actor_id: Optional[str] = None,
     action: Optional[str] = None,
@@ -32,6 +32,6 @@ async def get_audit_logs(
 
 
 @router.get("/verify")
-async def verify_audit_chain():
+def verify_audit_chain():
     """Recompute the audit hash chain and report the first tampered entry, if any."""
     return audit_logger.verify_chain()

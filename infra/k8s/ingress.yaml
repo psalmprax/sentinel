@@ -26,3 +26,40 @@ spec:
             name: gateway-service
             port:
               number: 80
+---
+# Bulk uploads (sanctions lists up to 200 MB, pilot history up to 100 MB). A separate Ingress because
+# ingress-nginx annotations apply to a whole Ingress; the gateway enforces the same limits per path.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentinel-ingress-bulk-uploads
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "210m"
+spec:
+  ingressClassName: nginx
+  tls:
+  - hosts:
+    - sentinel.example.com
+    secretName: sentinel-tls
+  rules:
+  - host: sentinel.example.com
+    http:
+      paths:
+      - path: /v1/admin/sanctions/lists/
+        pathType: Prefix
+        backend:
+          service:
+            name: gateway-service
+            port:
+              number: 80
+      - path: /v1/admin/pilot/
+        pathType: Prefix
+        backend:
+          service:
+            name: gateway-service
+            port:
+              number: 80
