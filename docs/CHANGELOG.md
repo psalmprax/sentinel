@@ -4,6 +4,74 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.8.0] - 2026-11-24
+
+An audit release: closes bank-to-bank data leaks, makes features that were silently off in production
+work, and removes code that was never connected.
+
+### Upgrade notes (read before deploying)
+1. **New secrets.** Production refuses to start without them (32+ characters each):
+   - `ONBOARDING_HASH_KEY` and `ENTITY_LINK_PEPPER` (k8s `onboarding-hash-key`, `entity-link-pepper`).
+     Set both to the current `SENTINEL_API_KEY` to keep existing onboarding and entity-link hashes matching.
+   - `MODEL_SIGNING_KEY` (k8s `model-signing-key`). Then run
+     `python -m app.artifact_signing --sign-existing`, or set `MODEL_ALLOW_UNSIGNED=true` until you have.
+   - `EDGE_API_KEYS` for the Go edge (k8s `edge-api-keys`, comma-separated). Set it to the current master
+     key, move channels to a new edge key, then drop the old one.
+2. **`JWT_SECRET` is gone** (it only fed the removed gateway token endpoint).
+3. **Migration 0011:** `modelversion.signature`, the `chargeback` table, drops `alert_routing_rule`.
+4. **NATS is a StatefulSet with JetStream:** `kubectl delete deployment nats` before applying.
+5. **Chargeback API:** errors are real HTTP statuses (404, 409, 422) instead of 200 with `"error"`;
+   resolve only works on open chargebacks; chargebacks recorded before 2.8.0 were in memory and are not
+   carried over.
+6. **Removed endpoints:** A/B experiments (`/v1/admin/ab/...`), `/v1/admin/gateway/token`, and the
+   unused alert-routing, backup, GraphQL, federation-peer and tenant rate-limit modules.
+
+### Security
+- **Bank-to-bank isolation.** With two bank keys: webhooks were stored without a tenant (so they received
+  every bank's events, and others could list or delete them); any bank could list and close another's
+  recovery holds or read and delete its customer profiles; bank keys could approve scam phrases, start
+  warning experiments, deploy models, flush the score cache and reset drift. Webhooks, holds, profiles and
+  chargebacks are now tenant-scoped; the shared admin areas are platform-only.
+- **Live feeds** (`/ws/dashboard`, account alerts) delivered every bank's payments to any bank's read key.
+  Sockets now receive only their bank's events. The console sends its key as a WebSocket subprotocol, not
+  in the URL; access logs drop query strings and redact keys; console CSP `connect-src 'self'`.
+- **Signed models.** The registry is checked against an HMAC signature keyed outside the database, so a
+  database write can no longer swap in a pickle that runs code in the scoring service.
+- **Hash keys** for national IDs, phones, e-mails and IPs no longer fall back to the API key or a fixed
+  string in the code.
+- **Go edge** has its own keys instead of the core's master key, and 5xx responses no longer echo
+  database errors.
+- Webhook URLs must resolve to globally routable addresses (CGNAT 100.64.0.0/10 is refused).
+
+### Fixed
+- **Account opening and vendor identity checks were off in production** (`/v1/identity/onboard`,
+  liveness, video and voice answered 404 with experimental features off), so the 2.7.3/2.7.4 mule and
+  national-ID checks never ran there. CI now also runs the suite with `SENTINEL_EXPERIMENTAL=false`.
+- `NEW_ACCOUNT_COLLECTING` scored 25, below the review threshold: it is 30 at three new payers, +5 per
+  further payer (max 45).
+- **Admin work stalled scoring:** 173 handlers doing blocking database work on the event loop are now run
+  in the thread pool (a scam-mining request froze `/health` for 5.7 s; now under 0.2 s).
+- **Bulk uploads:** sanctions lists and pilot history could not pass the 11 MB gateway cap; those two paths
+  allow 210 MB / 110 MB. Pilot imports refuse files over `PILOT_MAX_UPLOAD_MB` (100) before reading them.
+- **Chargebacks** lived in one worker's memory (lost on restart, shared across banks, repeating IDs,
+  resolvable repeatedly). They are a table with a lifecycle.
+- **NATS** ran without JetStream although the core was configured for it, so worker alerts and webhook
+  events were lost while the worker was down.
+- **Kubernetes images were pinned to 2.0.1**; they now carry the release version, and
+  `infra/validate_manifests.py` fails CI on a version mismatch, a container without resource limits, or a
+  duplicate YAML key. Redis runs non-root; PostgreSQL has no privilege escalation.
+- **SDK timeouts:** Java, .NET, Flutter and Rust now give up after 10 s like the other SDKs (.NET waited
+  100 s; Flutter and Rust never gave up).
+- The last `datetime.utcnow()` calls are timezone-aware.
+
+### Removed
+- Modules nothing used but the README listed as features: alert_routing, backup_restore,
+  device_fingerprint_v2, graphql_schema (it would have allowed unauthenticated case changes),
+  tenant_rate_limiter, federation_peer, api_gateway, ab_testing. `strawberry-graphql` dependency.
+- The README's self-awarded platform score. PCI_DSS.md no longer cites unwired modules as controls.
+
+---
+
 ## [2.7.4] - 2026-11-24
 
 Beyond Nigeria: the 2.7.3 defences now work with other countries' identities, phone numbers, languages,
