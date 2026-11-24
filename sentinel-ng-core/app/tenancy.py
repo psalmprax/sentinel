@@ -35,6 +35,10 @@ PLATFORM_ONLY_PREFIXES = (
     "/v1/admin/rules", "/v1/admin/models", "/v1/admin/ml", "/v1/admin/consortium", "/v1/admin/compliance/retention",
     "/v1/admin/integrations", "/v1/admin/chaos", "/v1/admin/ab", "/v1/tenant",
     "/v1/admin/fx", "/v1/admin/sanctions",
+    # Shared by every bank: approved scam phrases feed every bank's scoring, a warning experiment changes the
+    # wording every bank's customers see, and models, the score cache and drift monitoring are deployment-wide.
+    "/v1/admin/scam-intel/phrases", "/v1/admin/warnings/experiments", "/v1/admin/model-artifacts",
+    "/v1/admin/cache", "/v1/admin/drift",
 )
 
 
@@ -68,12 +72,17 @@ def _strict_models():
     from .recall import RecallRequest
     from .warning_lab import ScamReport
     from .pilot import IncumbentDecision, PilotOutcome
+    from .webhooks import Webhook
+    from .funds_tracer import RecoveryHold
+    from .customer_profiles import CustomerProfileRecord
+    from .chargeback import ChargebackRecord
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
             DeviceBinding, PaymentPreference, SessionSignal,
             PaymentHold, EntityLink, BehaviorProfile, GraphEdge, BulkJob, VoiceEnrollment,
             GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun, OnboardingRecord, RecallRequest, ScamReport,
-            IncumbentDecision, PilotOutcome]
+            IncumbentDecision, PilotOutcome, Webhook, RecoveryHold, CustomerProfileRecord,
+            ChargebackRecord]
 
 
 def _shared_models():

@@ -27,3 +27,15 @@ func SecureEqual(a, b string) bool {
 	}
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
+
+// anyKeyMatches compares the presented key with every accepted key in constant time (it does not stop at the
+// first match, so timing does not reveal which key, or how many, exist).
+func anyKeyMatches(presented string, keys []string) bool {
+	matched := false
+	for _, k := range keys {
+		if SecureEqual(presented, k) {
+			matched = true
+		}
+	}
+	return matched
+}

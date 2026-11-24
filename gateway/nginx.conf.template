@@ -19,7 +19,11 @@ http {
     keepalive_timeout 65;
     server_tokens off;
     client_max_body_size 11m;   # case evidence uploads are capped at 10 MB by the API
-    access_log /dev/stdout;
+    # Path without the query string: a credential passed as ?key= or ?token= (older WebSocket clients) must
+    # not end up in logs. Same fields as nginx's "combined" otherwise.
+    log_format sentinel '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" '
+                        '$status $body_bytes_sent "$http_referer" "$http_user_agent" $request_time';
+    access_log /dev/stdout sentinel;
     client_body_temp_path /tmp/client_body_temp;
     proxy_temp_path /tmp/proxy_temp;
     fastcgi_temp_path /tmp/fastcgi_temp;
@@ -56,6 +60,25 @@ http {
         location = /healthz {
             add_header Content-Type text/plain;
             return 200 "ok\n";
+        }
+
+        # Bulk uploads, larger than the 11 MB default: sanctions lists (the API takes up to 200 MB) and pilot
+        # history CSVs (up to 100 MB, PILOT_MAX_UPLOAD_MB). Admin-only routes; parsing can take minutes.
+        location /v1/admin/sanctions/lists/ {
+            client_max_body_size 210m;
+            proxy_read_timeout 600s;
+            limit_req zone=api burst=10 nodelay;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_pass http://backend_api;
+        }
+        location /v1/admin/pilot/ {
+            client_max_body_size 110m;
+            proxy_read_timeout 600s;
+            limit_req zone=api burst=10 nodelay;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_pass http://backend_api;
         }
 
         # Core API (FastAPI)

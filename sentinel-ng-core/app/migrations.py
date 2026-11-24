@@ -20,6 +20,7 @@ RENAMED_COLUMNS = [
 ]
 
 ADDITIVE_COLUMNS = [
+    ("modelversion", "signature", "VARCHAR(64)"),
     ("onboardingrecord", "id_type", "VARCHAR(32) NOT NULL DEFAULT 'NG_BVN'"),
     ("transaction", "branch_id", "VARCHAR(20)"),
     ("transaction", "branch_city", "VARCHAR(100)"),

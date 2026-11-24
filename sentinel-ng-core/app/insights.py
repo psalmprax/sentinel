@@ -117,7 +117,7 @@ def _validated_overrides(session: Session, overrides: Dict[str, Any]) -> Dict[st
 
 
 @router.post("/rules/simulate")
-async def simulate_rules(
+def simulate_rules(
     overrides: Dict[str, Any] = Body(..., embed=True, description="rule_key -> proposed value"),
     days: int = Body(7, embed=True, ge=1, le=90),
     session: Session = Depends(get_session),
@@ -168,7 +168,7 @@ async def simulate_rules(
 # ─────────────────────────────── Calibration ───────────────────────────────
 
 @router.get("/rules/calibration")
-async def calibration(days: int = Query(90, ge=7, le=365), target_precision: float = Query(0.5, gt=0, le=1),
+def calibration(days: int = Query(90, ge=7, le=365), target_precision: float = Query(0.5, gt=0, le=1),
                       min_labelled: int = Query(20, ge=5, le=10_000), session: Session = Depends(get_session)):
     """How often each score band turns out to be fraud, and thresholds the data supports.
 
@@ -226,7 +226,7 @@ async def calibration(days: int = Query(90, ge=7, le=365), target_precision: flo
 # ─────────────────────────────── Shadow mode ───────────────────────────────
 
 @router.get("/rules/shadow")
-async def shadow_status(days: int = Query(7, ge=1, le=90), session: Session = Depends(get_session)):
+def shadow_status(days: int = Query(7, ge=1, le=90), session: Session = Depends(get_session)):
     """Candidate rule set running silently, and how its decisions compare with live ones."""
     overrides = get_shadow_overrides(session)
     row = session.get(SystemRule, SHADOW_KEY)
@@ -252,7 +252,7 @@ async def shadow_status(days: int = Query(7, ge=1, le=90), session: Session = De
 
 
 @router.put("/rules/shadow")
-async def start_shadow(
+def start_shadow(
     request: Request,
     overrides: Dict[str, Any] = Body(..., embed=True),
     session: Session = Depends(get_session),
@@ -269,7 +269,7 @@ async def start_shadow(
 
 
 @router.post("/rules/shadow/promote")
-async def promote_shadow(request: Request, session: Session = Depends(get_session)):
+def promote_shadow(request: Request, session: Session = Depends(get_session)):
     """Apply the shadow rule set to live scoring and stop shadow mode."""
     overrides = get_shadow_overrides(session)
     if not overrides:
@@ -292,7 +292,7 @@ async def promote_shadow(request: Request, session: Session = Depends(get_sessio
 # ─────────────────────────────── Rule performance ───────────────────────────────
 
 @router.get("/rules/performance")
-async def rule_performance(days: int = Query(30, ge=1, le=365), session: Session = Depends(get_session)):
+def rule_performance(days: int = Query(30, ge=1, le=365), session: Session = Depends(get_session)):
     """How often each signal fires and how often analysts confirmed it as fraud."""
     stats: Dict[str, Dict[str, float]] = defaultdict(lambda: {"hits": 0, "fraud": 0, "legit": 0, "points": 0.0})
     for txn, a, outcome in _history(session, days):
@@ -330,7 +330,7 @@ async def rule_performance(days: int = Query(30, ge=1, le=365), session: Session
 # ─────────────────────────────── Entity 360 ───────────────────────────────
 
 @router.get("/entities/{account_id}")
-async def entity_360(account_id: str, days: int = Query(90, ge=1, le=365), session: Session = Depends(get_session)):
+def entity_360(account_id: str, days: int = Query(90, ge=1, le=365), session: Session = Depends(get_session)):
     """Everything known about one account, plus its two-hop counterparty network."""
     profile_row = session.get(AccountProfile, account_id)
     cutoff = _cutoff(days * 24)
@@ -448,7 +448,7 @@ def psi(expected: List[float], actual: List[float]) -> float:
 
 
 @router.get("/model-health")
-async def model_health(session: Session = Depends(get_session)):
+def model_health(session: Session = Depends(get_session)):
     """Score drift (PSI, last 24 h vs the 7 days before), alert-rate trend and model status."""
     recent = [s for s in session.exec(select(RiskAssessment.risk_score).where(
         RiskAssessment.created_at >= _cutoff(24))).all()]

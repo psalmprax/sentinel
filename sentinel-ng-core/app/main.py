@@ -107,11 +107,30 @@ from .tenant_api import router as tenant_router  # noqa: E402
 from .ussd_adapter import ussd_adapter  # noqa: E402
 from .voice_biometrics import voice_scorer  # noqa: E402
 from .websockets import DASHBOARD_CHANNEL, notifier  # noqa: E402
+from .tenancy import current_tenant  # noqa: E402
 
 SERVICE_SOURCE = "sentinel-ng-core"
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("sentinel.api")
+
+
+class _RedactCredentials(logging.Filter):
+    """Access logs record the request path with its query string; a WebSocket client authenticating with
+    ?key= or ?token= would otherwise write its credential into the logs."""
+
+    _pattern = re.compile(r"([?&](?:key|token|api_key|access_token)=)[^&\s]+", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._pattern.sub(r"\1[redacted]", a) if isinstance(a, str) else a
+                                for a in record.args)
+        elif isinstance(record.msg, str):
+            record.msg = self._pattern.sub(r"\1[redacted]", record.msg)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactCredentials())
 
 # Components
 scorer = Scorer()
@@ -392,17 +411,17 @@ async def get_api_key(api_key: str = Depends(verify_api_key)):
 # ─────────────────────────────── Health ───────────────────────────────
 
 @app.get("/", tags=["Health"])
-async def root():
+def root():
     return {"status": "online", "system": "SentinelNG Core", "version": APP_VERSION}
 
 
 @app.get("/health", tags=["Health"])
-async def health():
+def health():
     return {"status": "ok"}
 
 
 @app.get("/v1/ready", tags=["Health"])
-async def readiness_check():
+def readiness_check():
     """Ready when the database answers. NATS and Redis are reported: events wait in the outbox and
     shared counters fall back to in-process ones, so their outage degrades rather than stops scoring."""
     checks = {"database": check_db(), "nats": broker.is_connected(), "redis": False}
@@ -419,7 +438,7 @@ async def readiness_check():
 
 
 @app.get("/v1/health", tags=["Health"])
-async def health_check():
+def health_check():
     db_ok = check_db()
     return {
         "status": "healthy" if db_ok else "degraded",
@@ -480,13 +499,13 @@ def _get_fraud_graph():
 
 
 @app.get("/v1/auth/config", tags=["Auth"])
-async def auth_config():
+def auth_config():
     """Public sign-in configuration for the console (SSO on/off and the IdP endpoints)."""
     return {"sso": oidc.public_config(), "api_keys": True}
 
 
 @app.get("/v1/auth/whoami", dependencies=[Depends(get_api_key)], tags=["Auth"])
-async def whoami(request: Request):
+def whoami(request: Request):
     """The authenticated principal and its effective permissions."""
     principal = getattr(request.state, "principal", {}) or {}
     return {"name": principal.get("name"), "kind": principal.get("kind"), "scopes": principal.get("scopes", []),
@@ -495,17 +514,43 @@ async def whoami(request: Request):
 
 # ─────────────────────────────── WebSockets ───────────────────────────────
 
-async def _authorize_socket(websocket: WebSocket, key: Optional[str], token: Optional[str] = None) -> bool:
-    supplied = key or websocket.headers.get("x-sentinel-key")
+SOCKET_PROTOCOL = "sentinel.v1"
+
+
+def _socket_credentials(websocket: WebSocket, key: Optional[str], token: Optional[str]):
+    """Browsers cannot set headers on a WebSocket, so the console offers its credential as a subprotocol:
+    ["sentinel.v1", "key.<base64url key>"] (or "token.<...>"). Unlike ?key=, that is not in the URL, so it is
+    not written to access logs. ?key= and X-Sentinel-Key still work for other clients."""
+    import base64
+
+    offered = list(websocket.scope.get("subprotocols") or [])
+    for item in offered:
+        kind, _, value = item.partition(".")
+        if kind in ("key", "token") and value:
+            try:
+                decoded = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode()
+            except Exception:
+                continue
+            if kind == "key":
+                key = decoded
+            else:
+                token = decoded
+    return key or websocket.headers.get("x-sentinel-key"), token, (SOCKET_PROTOCOL if SOCKET_PROTOCOL in offered else None)
+
+
+async def _authorize_socket(websocket: WebSocket, key: Optional[str], token: Optional[str] = None):
+    """The principal, or None after closing the socket."""
+    supplied, token, _ = _socket_credentials(websocket, key, token)
     principal = authenticate(supplied, token)
     if principal and (has_scope(principal, "read") or has_scope(principal, "score")):
-        return True
+        return principal
     await websocket.close(code=4401, reason="Unauthorized")
-    return False
+    return None
 
 
-async def _hold_socket(channel: str, websocket: WebSocket) -> None:
-    await notifier.connect(channel, websocket)
+async def _hold_socket(channel: str, websocket: WebSocket, principal: Dict[str, Any]) -> None:
+    _, _, subprotocol = _socket_credentials(websocket, None, None)
+    await notifier.connect(channel, websocket, tenant=principal.get("tenant_id"), subprotocol=subprotocol)
     try:
         while True:
             message = await websocket.receive_text()
@@ -522,16 +567,19 @@ async def _hold_socket(channel: str, websocket: WebSocket) -> None:
 @app.websocket("/ws/alerts/{account_id}")
 async def websocket_endpoint(websocket: WebSocket, account_id: str, key: Optional[str] = None,
                              token: Optional[str] = None):
-    """Real-time alerts for one account (mobile app / customer channel). Auth: ?key=, ?token= or X-Sentinel-Key."""
-    if await _authorize_socket(websocket, key, token):
-        await _hold_socket(account_id, websocket)
+    """Real-time alerts for one account (mobile app / customer channel). Auth: the sentinel.v1 subprotocol with
+    key.<base64url> / token.<base64url>, X-Sentinel-Key, or ?key= / ?token= (logged by proxies: avoid)."""
+    principal = await _authorize_socket(websocket, key, token)
+    if principal:
+        await _hold_socket(account_id, websocket, principal)
 
 
 @app.websocket("/ws/dashboard")
 async def dashboard_socket(websocket: WebSocket, key: Optional[str] = None, token: Optional[str] = None):
-    """Live risk feed for the analyst console."""
-    if await _authorize_socket(websocket, key, token):
-        await _hold_socket(DASHBOARD_CHANNEL, websocket)
+    """Live risk feed for the analyst console (each bank sees its own payments; platform credentials see all)."""
+    principal = await _authorize_socket(websocket, key, token)
+    if principal:
+        await _hold_socket(DASHBOARD_CHANNEL, websocket, principal)
 
 
 # ─────────────────────────────── Accounts ───────────────────────────────
@@ -580,7 +628,8 @@ async def freeze_account(
                      actor_ip=request.client.host if request.client else None,
                      resource_type="account", resource_id=account_id, details={"reason": reason, "core_banking": core})
     await notifier.broadcast_to_account(
-        DASHBOARD_CHANNEL, {"type": "ACCOUNT_FROZEN", "account_id": account_id, "reason": reason}
+        DASHBOARD_CHANNEL, {"type": "ACCOUNT_FROZEN", "account_id": account_id, "reason": reason,
+                            "tenant_id": current_tenant()}
     )
     return {"status": "success", "account_id": account_id, "state": "FROZEN", "reason": reason, "core_banking": core}
 
@@ -987,21 +1036,22 @@ async def investigate_transaction(
 
     await kafka_adapter.publish_investigation(str(report.id or report.transaction_id), report.model_dump())
     await notifier.broadcast_to_account(
-        DASHBOARD_CHANNEL, {"type": "INVESTIGATION_COMPLETED", "transaction_id": txn_id, "investigation_id": report.id}
+        DASHBOARD_CHANNEL, {"type": "INVESTIGATION_COMPLETED", "transaction_id": txn_id, "investigation_id": report.id,
+                            "tenant_id": report.tenant_id}
     )
     return report
 
 
 @app.get("/v1/mesh-query/{receiver_id}", response_model=MeshQueryResponse, dependencies=[Depends(get_api_key)],
          tags=["Federation"])
-async def query_federated_mesh(receiver_id: str):
+def query_federated_mesh(receiver_id: str):
     res = federation.query_mesh(receiver_id)
     return MeshQueryResponse(receiver_id=receiver_id, **res)
 
 
 @app.get("/v1/insider-score/{staff_id}", response_model=StaffRiskReport, dependencies=[Depends(get_api_key)],
          tags=["Security"])
-async def get_staff_risk(staff_id: str, branch_id: str = "HQ", access_time: Optional[int] = Query(None, ge=0, le=23),
+def get_staff_risk(staff_id: str, branch_id: str = "HQ", access_time: Optional[int] = Query(None, ge=0, le=23),
                          bulk_export: bool = False):
     res = insider.score_staff(staff_id, branch_id=branch_id, access_time=access_time, bulk_export=bulk_export)
     return StaffRiskReport(**res)
@@ -1009,7 +1059,7 @@ async def get_staff_risk(staff_id: str, branch_id: str = "HQ", access_time: Opti
 
 @app.get("/v1/authorize/{user_id}", response_model=AuthResponse, dependencies=[Depends(get_api_key)],
          tags=["Security"])
-async def authorize_user(user_id: str):
+def authorize_user(user_id: str):
     res = auth.authorize(user_id)
     return AuthResponse(user_id=user_id, **res)
 
@@ -1062,7 +1112,7 @@ async def onboard_identity(reg: RegistrationRequest, session: Session = Depends(
 
 
 @app.get("/v1/identity/id-types", dependencies=[Depends(get_api_key)], tags=["Identity"])
-async def identity_id_types():
+def identity_id_types():
     """The identity numbers onboarding accepts, by country, and what is checked for each (format, check
     digits, embedded birth date). Passing these checks means well formed; the registry check is separate."""
     from . import national_ids
@@ -1095,7 +1145,7 @@ async def verify_liveness(challenge_id: str, payload: str = "", signature: str =
 
 
 @app.post("/v1/biometrics/voice/enroll", dependencies=[Depends(get_api_key)], tags=["Security"])
-async def enroll_voiceprint(account_id: str, voiceprint_hash: str):
+def enroll_voiceprint(account_id: str, voiceprint_hash: str):
     """Store an account's voiceprint hash (from the mobile SDK's enrolment flow) for speaker verification.
     Re-enrolling replaces the active voiceprint."""
     if not voice_scorer.enroll_voiceprint(account_id, voiceprint_hash):
@@ -1139,7 +1189,7 @@ async def video_deepfake_check(video: UploadFile = File(...)):
 # ─────────────────────────────── Channel scorers ───────────────────────────────
 
 @app.post("/v1/ussd/verify", dependencies=[Depends(get_api_key)], tags=["Channels"])
-async def verify_ussd(session_data: Dict[str, Any]):
+def verify_ussd(session_data: Dict[str, Any]):
     """Real-time fraud analysis of a USSD session (*737# etc.)."""
     return ussd_adapter.verify_ussd_session(session_data)
 
@@ -1158,19 +1208,19 @@ async def voice_deepfake_check(audio: UploadFile = File(...)):
 
 
 @app.post("/v1/cross-border/score", dependencies=[Depends(get_api_key)], tags=["Channels"])
-async def score_cross_border(wire_data: Dict[str, Any]):
+def score_cross_border(wire_data: Dict[str, Any]):
     """ISO-20022/SWIFT wire transfer risk scoring."""
     return cross_border_adapter.score_wire_transfer(wire_data)
 
 
 @app.post("/v1/crypto/verify", dependencies=[Depends(get_api_key)], tags=["Channels"])
-async def verify_crypto(crypto_data: Dict[str, Any]):
+def verify_crypto(crypto_data: Dict[str, Any]):
     """VASP and wallet risk scoring."""
     return crypto_scorer.score_crypto_request(crypto_data)
 
 
 @app.post("/v1/auth/session-check", dependencies=[Depends(get_api_key)], tags=["Security"])
-async def check_ato_risk(account_id: str, session_info: Dict[str, Any], session: Session = Depends(get_session)):
+def check_ato_risk(account_id: str, session_info: Dict[str, Any], session: Session = Depends(get_session)):
     """Analyze a login session for account-takeover markers."""
     profile = session.get(AccountProfile, account_id)
     historical = {
@@ -1181,19 +1231,19 @@ async def check_ato_risk(account_id: str, session_info: Dict[str, Any], session:
 
 
 @app.post("/v1/admin/merchant/verify", dependencies=[Depends(get_api_key)], tags=["Admin"])
-async def verify_merchant(merchant_id: str, terminal_data: Dict[str, Any]):
+def verify_merchant(merchant_id: str, terminal_data: Dict[str, Any]):
     """Merchant risk and bust-out scoring."""
     return merchant_risk_scorer.calculate_merchant_score(merchant_id, terminal_data)
 
 
 @app.post("/v1/admin/investigation/{investigation_id}/sar", dependencies=[Depends(get_api_key)], tags=["Admin"])
-async def generate_sar(investigation_id: str, case_data: Dict[str, Any]):
+def generate_sar(investigation_id: str, case_data: Dict[str, Any]):
     """Generate regulatory SAR XML for filing."""
     return {"status": "SUCCESS", "xml": sar_generator.generate_sar_xml(investigation_id, case_data)}
 
 
 @app.post("/v1/admin/chaos/inject", dependencies=[Depends(get_api_key)], tags=["Admin"])
-async def inject_chaos(failure_type: str):
+def inject_chaos(failure_type: str):
     """Simulate infrastructure failure for resilience testing (disabled in production)."""
     if os.getenv("ENV") == "production" and os.getenv("ALLOW_CHAOS", "false").lower() != "true":
         raise HTTPException(status_code=403, detail="Chaos injection is disabled in production")
@@ -1202,7 +1252,7 @@ async def inject_chaos(failure_type: str):
 
 
 @app.post("/v1/admin/chaos/clear", dependencies=[Depends(get_api_key)], tags=["Admin"])
-async def clear_chaos():
+def clear_chaos():
     chaos_defender.clear_failures()
     return {"status": "ALL_CLEAR"}
 
@@ -1271,7 +1321,7 @@ async def nip_transaction_status(rrn: str):
 # ─────────────────────────────── OAuth2 client credentials ───────────────────────────────
 
 @app.post("/v1/oauth/clients", dependencies=[Depends(get_api_key)], tags=["Auth"])
-async def register_oauth_client(request: Request, name: str, redirect_uris: List[str] = Query(None),
+def register_oauth_client(request: Request, name: str, redirect_uris: List[str] = Query(None),
                                 scopes: List[str] = Query(None), grant_types: List[str] = Query(None),
                                 tenant_id: Optional[str] = None):
     """Register an OAuth2 client for a bank integration (admin). Tenant administrators can only
@@ -1325,7 +1375,7 @@ async def revoke_oauth_token(request: Request, token: str = Form(...), client_id
 
 
 @app.delete("/v1/oauth/clients/{client_id}", dependencies=[Depends(get_api_key)], tags=["Auth"])
-async def deactivate_oauth_client(client_id: str, request: Request):
+def deactivate_oauth_client(client_id: str, request: Request):
     """Deactivate an OAuth2 client (admin); its tokens stop working at once."""
     from .oauth2 import OAuthClient
 

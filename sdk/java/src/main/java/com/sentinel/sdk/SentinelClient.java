@@ -1,5 +1,6 @@
 package com.sentinel.sdk;
 
+import java.time.Duration;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,7 +17,8 @@ public class SentinelClient {
     public SentinelClient(String apiKey, String baseUrl) {
         this.apiKey = apiKey;
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
-        this.httpClient = new OkHttpClient();
+        // A whole-call limit (connect + write + read), like the other SDKs: a payment flow must not hang on us.
+        this.httpClient = new OkHttpClient.Builder().callTimeout(Duration.ofSeconds(10)).build();
         // Unset fields are omitted (the API applies its defaults, e.g. the reporting currency), and response
         // fields this SDK doesn't know yet are ignored instead of failing the call.
         this.objectMapper = new ObjectMapper()

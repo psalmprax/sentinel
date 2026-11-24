@@ -5,7 +5,15 @@ The manifests intentionally do not include deployable `Secret` objects. Create `
 Required keys:
 
 - `sentinel-api-key`
-- `jwt-secret` (at least 32 characters)
+- `onboarding-hash-key` and `entity-link-pepper` (each at least 32 characters, separate from the API key).
+  They key the hashes of national IDs, phones, e-mails and IPs; changing one stops old records matching. When
+  upgrading a deployment that ran without them, set both to the current `sentinel-api-key` value.
+- `edge-api-keys`: the Go edge's own key(s), comma-separated, at least 32 characters each. The edge no
+  longer receives the core master key. When upgrading, set it to the current `sentinel-api-key`, move the
+  channels that call `/ingest` to a new edge key, then remove the old one.
+- `model-signing-key` (at least 32 characters): signs trained models, so a model written straight into the
+  database is not loaded. After adding it to an existing deployment, sign the stored models once with
+  `python -m app.artifact_signing --sign-existing` (or set `MODEL_ALLOW_UNSIGNED=true` until you do).
 - `gemini-api-key` when `SENTINEL_LLM_PROVIDER=google`
 - `database-url` (PostgreSQL URL with `sslmode=verify-full`; point it at `pgbouncer:6432` when `pgbouncer.yaml` is deployed)
 - `database-direct-url` (PostgreSQL URL that bypasses PgBouncer, used by the `sentinel-migrate` Job)
@@ -20,7 +28,10 @@ Example command using operator-supplied values:
 ```bash
 kubectl create secret generic sentinel-secrets \
   --from-literal=sentinel-api-key="$SENTINEL_API_KEY" \
-  --from-literal=jwt-secret="$JWT_SECRET" \
+  --from-literal=onboarding-hash-key="$ONBOARDING_HASH_KEY" \
+  --from-literal=entity-link-pepper="$ENTITY_LINK_PEPPER" \
+  --from-literal=model-signing-key="$MODEL_SIGNING_KEY" \
+  --from-literal=edge-api-keys="$EDGE_API_KEYS" \
   --from-literal=gemini-api-key="$GEMINI_API_KEY" \
   --from-literal=database-url="$DATABASE_URL" \
   --from-literal=database-direct-url="$DATABASE_DIRECT_URL" \

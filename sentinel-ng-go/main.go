@@ -20,7 +20,7 @@ import (
 	"github.com/joho/godotenv"
 )
 
-const serviceVersion = "2.6.0"
+const serviceVersion = "2.8.0"
 
 var botShield *BotShield
 
@@ -54,7 +54,7 @@ func trustedProxies() []string {
 }
 
 // newApp builds the HTTP service. It is separate from main so tests can drive it.
-func newApp(apiKey string) *fiber.App {
+func newApp(apiKeys ...string) *fiber.App {
 	// Behind the gateway every request comes from nginx, so the real client IP is
 	// read from X-Real-IP (set by nginx to $remote_addr, which clients cannot
 	// spoof) - and only when the request actually came from a trusted proxy.
@@ -79,7 +79,13 @@ func newApp(apiKey string) *fiber.App {
 			if e, ok := err.(*fiber.Error); ok {
 				code = e.Code
 			}
-			return c.Status(code).JSON(fiber.Map{"detail": err.Error()})
+			detail := err.Error()
+			if code >= fiber.StatusInternalServerError {
+				// Internal errors (database, driver) stay in the log; the caller gets the request ID to quote
+				log.Printf("request %v failed: %v", c.Locals("requestid"), err)
+				detail = "Internal error"
+			}
+			return c.Status(code).JSON(fiber.Map{"detail": detail, "request_id": c.Locals("requestid")})
 		},
 	})
 
@@ -112,7 +118,7 @@ func newApp(apiKey string) *fiber.App {
 		if publicPath(c.Path()) {
 			return c.Next()
 		}
-		if apiKey == "" || !SecureEqual(c.Get("X-Sentinel-Key"), apiKey) {
+		if !anyKeyMatches(c.Get("X-Sentinel-Key"), apiKeys) {
 			if blocked, err := botShield.TrackFailure(c.UserContext(), c.IP()); err == nil && blocked {
 				log.Printf("BotShield blocked subnet of %s after repeated auth failures", c.IP())
 			}
@@ -162,10 +168,13 @@ func main() {
 		log.Fatal(err)
 	}
 
-	apiKey := os.Getenv("SENTINEL_API_KEY")
-	if apiKey == "" {
-		apiKey = "sentinel-dev-key" // validateRuntimeConfig refuses this path in production
+	apiKeys := edgeAPIKeys()
+	switch {
+	case len(apiKeys) == 0:
+		apiKeys = []string{"sentinel-dev-key"} // validateRuntimeConfig refuses this path in production
 		log.Println("Warning: using development API key")
+	case strings.TrimSpace(os.Getenv("EDGE_API_KEYS")) == "":
+		log.Println("Warning: the edge accepts the core master key (SENTINEL_API_KEY); set EDGE_API_KEYS to a key of its own")
 	}
 
 	riskConfig = RiskConfigFromEnv()
@@ -177,7 +186,7 @@ func main() {
 	flushCtx, stopFlusher := context.WithCancel(context.Background())
 	go RunOutboxFlusher(flushCtx, DB, 2*time.Second)
 
-	app := newApp(apiKey)
+	app := newApp(apiKeys...)
 
 	port := os.Getenv("PORT")
 	if port == "" {

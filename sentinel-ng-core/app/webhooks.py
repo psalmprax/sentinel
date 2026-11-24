@@ -109,8 +109,8 @@ def validate_url(url: str) -> None:
         raise ValueError("Webhook host does not resolve")
     for address in addresses:
         ip = ipaddress.ip_address(address.split("%")[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast \
-                or ip.is_unspecified:
+        if not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved \
+                or ip.is_multicast or ip.is_unspecified:     # is_global also covers 100.64.0.0/10 (CGNAT)
             raise ValueError(f"Webhook host resolves to a non-public address ({ip})")
 
 
@@ -134,7 +134,10 @@ class WebhookService:
         if self._cache is None or time.monotonic() - self._loaded_at > 30:
             try:
                 with Session(self._engine()) as session:
-                    self._cache = list(session.exec(select(Webhook).where(Webhook.is_active == True)).all())  # noqa: E712
+                    # Every bank's webhooks: dispatch picks by the event's tenant, whichever request loads the cache
+                    query = select(Webhook).where(Webhook.is_active == True).execution_options(  # noqa: E712
+                        skip_tenant_scope=True)
+                    self._cache = list(session.exec(query).all())
             except Exception as exc:  # noqa: BLE001 - e.g. tables not created yet
                 logger.warning("Webhooks not loaded: %s", exc)
                 self._cache = []

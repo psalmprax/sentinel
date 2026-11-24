@@ -4,7 +4,7 @@ Several modules were built as demonstrations: they score from fixed or random
 values rather than real data (voice biometrics, deepfake video, crypto/VASP
 screening, merchant terminal tenure, cross-border heuristics, chaos-mode score
 adjustment, the in-memory graph, the legacy synthetic ML endpoints, A/B
-harness, ATO/insider/mesh demos and the identity onboarding demo). Left on,
+harness, ATO/insider/mesh demos). Left on,
 they would add points to real customers' scores for reasons that are not true.
 
 With ``SENTINEL_EXPERIMENTAL`` unset or false:
@@ -30,6 +30,12 @@ def experimental_enabled() -> bool:
 # Real features that happen to live under an experimental prefix.
 VALIDATED_PATHS = (
     "/v1/admin/ml/shadow-replay",  # replays stored history against a candidate model (model_governance)
+    # Account opening: national-ID checks, NIBSS/identity-provider verification and mule-farm detection
+    # (onboarding_intel). Until 2.8 it answered 404 in production, so those defences never ran there.
+    "/v1/identity/onboard",
+    # Vendor-backed checks (Rekognition liveness, Resemble voice/video). Without a configured provider they
+    # answer "unavailable" in production; their metadata heuristics run only in development.
+    "/v1/identity/liveness", "/v1/identity/video", "/v1/voice",
 )
 
 

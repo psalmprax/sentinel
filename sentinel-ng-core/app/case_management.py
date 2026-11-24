@@ -95,7 +95,7 @@ class CaseAttachment(SQLModel, table=True):
     filename: str
     file_url: str  # storage key (relative path inside ATTACHMENT_DIR)
     uploaded_by: str
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     content_type: Optional[str] = None
     size_bytes: Optional[int] = None
     sha256: Optional[str] = None
@@ -108,7 +108,7 @@ class CaseManagementService:
 
     @staticmethod
     def _now() -> str:
-        return datetime.utcnow().isoformat()
+        return datetime.now(timezone.utc).isoformat()
 
     @staticmethod
     def _serialize(case: "FraudCase") -> dict:

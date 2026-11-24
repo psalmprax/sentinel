@@ -1,10 +1,15 @@
+# NATS with JetStream: events are stored on disk and redelivered until acknowledged, which the core and
+# worker rely on (NATS_JETSTREAM=true in configmap.yaml). Until 2.8 this ran without -js or storage, so the
+# core fell back to at-most-once delivery: alerts and webhook events were lost while the worker was down.
+# Upgrading from that Deployment: kubectl delete deployment nats, then apply this file.
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: nats
   labels:
     app: nats
 spec:
+  serviceName: nats-service
   replicas: 1
   selector:
     matchLabels:
@@ -14,6 +19,13 @@ spec:
       labels:
         app: nats
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       volumes:
         - name: nats-tls
           secret:
@@ -29,6 +41,9 @@ spec:
         - name: nats
           image: nats:2.10.26-alpine
           args:
+            - "-js"
+            - "-sd"
+            - "/data"
             - "-m"
             - "8222"
             - "--tls"
@@ -45,18 +60,40 @@ spec:
             - name: nats-tls
               mountPath: /tls
               readOnly: true
+            - name: nats-data
+              mountPath: /data
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
           readinessProbe:
             httpGet:
-              path: /varz
+              path: /healthz?js-enabled-only=true
               port: 8222
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /varz
+              path: /healthz
               port: 8222
             initialDelaySeconds: 15
             periodSeconds: 20
+  volumeClaimTemplates:
+    - metadata:
+        name: nats-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
 ---
 apiVersion: v1
 kind: Service

@@ -28,6 +28,9 @@ def production_env(monkeypatch, tmp_path):
         "SENTINEL_LLM_PROVIDER": "none",
         "KYC_WATCHLIST_PATH": str(watchlist),
         "SENTINEL_EXPERIMENTAL": "false",
+        "ONBOARDING_HASH_KEY": "o" * 32,
+        "ENTITY_LINK_PEPPER": "e" * 32,
+        "MODEL_SIGNING_KEY": "m" * 32,
     }
     for key, value in values.items():
         monkeypatch.setenv(key, value)
@@ -142,3 +145,42 @@ def test_bare_postgres_urls_use_psycopg2():
     assert engine_url("postgres://u:p@db/s") == "postgresql+psycopg2://u:p@db/s"
     assert engine_url("postgresql+asyncpg://u:p@db/s") == "postgresql+asyncpg://u:p@db/s"
     assert engine_url("sqlite:///x.db") == "sqlite:///x.db"
+
+
+@pytest.mark.parametrize("name", ["ONBOARDING_HASH_KEY", "ENTITY_LINK_PEPPER"])
+def test_production_needs_its_own_hashing_keys(monkeypatch, tmp_path, name):
+    # Without them national IDs and phones were hashed with the master API key or a fixed public string
+    from app.config import ConfigurationError, hashing_key, validate_production_config
+
+    production_env(monkeypatch, tmp_path)
+    monkeypatch.delenv(name)
+    with pytest.raises(ConfigurationError, match=name):
+        validate_production_config()
+    with pytest.raises(ConfigurationError, match=name):
+        hashing_key(name)
+    monkeypatch.setenv(name, "short")
+    with pytest.raises(ConfigurationError, match=name):
+        validate_production_config()
+
+
+def test_hashing_keys_are_not_the_api_key_in_production(monkeypatch, tmp_path):
+    from app.config import hashing_key
+    from app.onboarding_intel import pseudonym
+
+    production_env(monkeypatch, tmp_path)
+    before = pseudonym("NG_BVN", "22211133344")
+    monkeypatch.setenv("SENTINEL_API_KEY", "rotated-master-key-0123456789abcdef")
+    assert pseudonym("NG_BVN", "22211133344") == before          # rotating the API key keeps identities matching
+    assert hashing_key("ONBOARDING_HASH_KEY") == b"o" * 32
+
+
+def test_access_logs_do_not_record_credentials_from_the_query_string():
+    import logging
+
+    from app.main import _RedactCredentials
+
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                               ("10.0.0.1:5", "GET", "/ws/dashboard?key=sk_live_secret&x=1", "1.1", 101), None)
+    _RedactCredentials().filter(record)
+    line = record.getMessage()
+    assert "sk_live_secret" not in line and "key=[redacted]&x=1" in line

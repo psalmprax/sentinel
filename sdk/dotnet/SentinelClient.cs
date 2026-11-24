@@ -96,7 +96,8 @@ public class SentinelClient
     {
         _apiKey = apiKey;
         _baseUrl = baseUrl.TrimEnd('/');
-        _httpClient = new HttpClient();
+        // HttpClient waits 100 s by default; a payment flow must not hang that long on a fraud check.
+        _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         _httpClient.DefaultRequestHeaders.Add("X-Sentinel-Key", _apiKey);
     }
 

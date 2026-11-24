@@ -135,3 +135,13 @@ def test_history_without_any_currency_is_refused_row_by_row():
                 [[f"NC{uuid.uuid4().hex[:8]}", "A", "B", 10, when]])
     body = client.post("/v1/admin/pilot/history", headers=MASTER, files={"file": ("h.csv", data)}).json()
     assert body["added"] == 0 and "currency" in body["problems"][0]
+
+
+def test_an_oversized_upload_is_refused_without_reading_it_all(monkeypatch):
+    import app.pilot as pilot
+
+    monkeypatch.setattr(pilot, "MAX_UPLOAD_BYTES", 1024)
+    big = b"transaction_id,sender_id,receiver_id,amount,timestamp\n" + b"x,a,b,1,2026-01-01\n" * 200
+    r = client.post("/v1/admin/pilot/history", headers=MASTER, files={"file": ("h.csv", big)},
+                    data={"default_currency": "NGN"})
+    assert r.status_code == 413 and "MB" in r.text

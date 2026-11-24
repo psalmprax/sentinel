@@ -46,7 +46,7 @@ class FraudReportRequest(BaseModel):
 
 
 @router.get("/jurisdiction")
-async def jurisdiction_info():
+def jurisdiction_info():
     """Discovery: which market capabilities are active on this deployment."""
     from .jurisdictions import available_packs
 

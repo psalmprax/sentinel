@@ -17,7 +17,7 @@ def _serialize(e):
 
 
 @router.get("/")
-async def list_entries(
+def list_entries(
     list_type: Optional[str] = None,
     entity_type: Optional[str] = None,
     q: Optional[str] = Query(None, max_length=128),
@@ -28,7 +28,7 @@ async def list_entries(
 
 
 @router.post("/", status_code=201)
-async def add_entry(
+def add_entry(
     request: Request,
     list_type: str = Body(...),
     entity_type: str = Body(...),
@@ -51,7 +51,7 @@ async def add_entry(
 
 
 @router.delete("/{entry_id}")
-async def remove_entry(entry_id: int, request: Request):
+def remove_entry(entry_id: int, request: Request):
     if not list_service.remove(entry_id):
         raise HTTPException(404, "List entry not found")
     audit_logger.log(AuditAction.DELETE, actor_id=current_actor(request), resource_type="list_entry",
@@ -60,7 +60,7 @@ async def remove_entry(entry_id: int, request: Request):
 
 
 @router.post("/import")
-async def import_entries(
+def import_entries(
     request: Request,
     list_type: str = Body(...),
     csv_text: str = Body(..., max_length=2_000_000),

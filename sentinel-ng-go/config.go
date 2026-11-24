@@ -11,12 +11,42 @@ func isProduction() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("ENV")), "production")
 }
 
+// edgeAPIKeys are the keys callers of the edge present. EDGE_API_KEYS (comma-separated, so a key can be
+// rotated with two in place) is the edge's own credential: it scores payments and nothing else. Without it
+// the edge falls back to SENTINEL_API_KEY, the core's master key, which grants every permission in the core;
+// that is kept only so existing deployments keep working.
+func edgeAPIKeys() []string {
+	var keys []string
+	for _, k := range strings.Split(os.Getenv("EDGE_API_KEYS"), ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) > 0 {
+		return keys
+	}
+	if k := strings.TrimSpace(os.Getenv("SENTINEL_API_KEY")); k != "" {
+		return []string{k}
+	}
+	return nil
+}
+
 func validateRuntimeConfig() error {
 	if !isProduction() {
 		return nil
 	}
 
-	required := []string{"SENTINEL_API_KEY", "DATABASE_URL", "NATS_URL", "REDIS_URL"}
+	keys := edgeAPIKeys()
+	if len(keys) == 0 {
+		return fmt.Errorf("EDGE_API_KEYS must be set in production")
+	}
+	for _, k := range keys {
+		if len(k) < 32 {
+			return fmt.Errorf("each edge API key must have at least 32 characters")
+		}
+	}
+
+	required := []string{"DATABASE_URL", "NATS_URL", "REDIS_URL"}
 	for _, name := range required {
 		if strings.TrimSpace(os.Getenv(name)) == "" {
 			return fmt.Errorf("%s must be set in production", name)

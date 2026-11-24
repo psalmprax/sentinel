@@ -395,7 +395,7 @@ async def receive_recall(body: Dict[str, Any] = Body(...), x_consortium_signatur
 
 
 @peer_router.post("/{message_id}/status")
-async def receive_status(message_id: str, body: Dict[str, Any] = Body(...),
+def receive_status(message_id: str, body: Dict[str, Any] = Body(...),
                          x_consortium_signature: str = Header(""), session: Session = Depends(get_session)):
     """The receiving member reports what happened to one of our recalls."""
     _require_configured()
@@ -452,7 +452,7 @@ async def recall_payment(body: RecallIn, request: Request, session: Session = De
 
 
 @admin_router.get("/recalls")
-async def list_recalls(direction: Optional[str] = Query(None, pattern="^(incoming|outgoing)$"),
+def list_recalls(direction: Optional[str] = Query(None, pattern="^(incoming|outgoing)$"),
                        status: Optional[str] = Query(None, max_length=16),
                        limit: int = Query(100, ge=1, le=1000), session: Session = Depends(get_session)):
     q = select(RecallRequest).order_by(RecallRequest.id.desc()).limit(limit)
@@ -464,6 +464,6 @@ async def list_recalls(direction: Optional[str] = Query(None, pattern="^(incomin
 
 
 @admin_router.get("/recovery/metrics")
-async def get_recovery_metrics(days: int = Query(90, ge=1, le=730), session: Session = Depends(get_session)):
+def get_recovery_metrics(days: int = Query(90, ge=1, le=730), session: Session = Depends(get_session)):
     """Recovery rate: confirmed fraud losses in the period against money returned, locally and by recall."""
     return recovery_metrics(session, days)

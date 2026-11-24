@@ -92,6 +92,11 @@ def test_every_size_parameter_is_bounded():
     assert not unbounded, f"Add an upper bound (Query(..., le=...)): {unbounded}"
 
 
+def _refused(response) -> bool:
+    """403, or the 404 of a route switched off because it is experimental (as in production)."""
+    return response.status_code == 403 or (response.status_code == 404 and "experimental" in response.text)
+
+
 def test_score_only_key_cannot_use_admin_writes(client):
     scorer = _key(client, "score")
     allowed = []
@@ -99,7 +104,7 @@ def test_score_only_key_cannot_use_admin_writes(client):
         if not path.startswith("/v1/admin"):
             continue
         for method in route.methods - {"GET", "HEAD", "OPTIONS"}:
-            if client.request(method, _url(path), headers=scorer).status_code != 403:
+            if not _refused(client.request(method, _url(path), headers=scorer)):
                 allowed.append(f"{method} {path}")
     assert not allowed, allowed
 
@@ -111,7 +116,7 @@ def test_tenant_admin_cannot_change_platform_settings(client):
         if not path.startswith(PLATFORM_ONLY_PREFIXES):
             continue
         for method in route.methods - {"GET", "HEAD", "OPTIONS"}:
-            if client.request(method, _url(path), headers=tenant_admin).status_code != 403:
+            if not _refused(client.request(method, _url(path), headers=tenant_admin)):
                 allowed.append(f"{method} {path}")
     assert not allowed, allowed
 

@@ -1,0 +1,73 @@
+package main
+
+import (
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestEdgeKeysPreferTheirOwnSetting(t *testing.T) {
+	t.Setenv("SENTINEL_API_KEY", "core-master-key-000000000000000000")
+	t.Setenv("EDGE_API_KEYS", " edge-key-one-0000000000000000000000 , edge-key-two-0000000000000000000000 ,")
+	keys := edgeAPIKeys()
+	if len(keys) != 2 || keys[0] != "edge-key-one-0000000000000000000000" {
+		t.Fatalf("unexpected keys %v", keys)
+	}
+	for _, k := range keys {
+		if k == "core-master-key-000000000000000000" {
+			t.Fatal("the core master key must not be accepted when EDGE_API_KEYS is set")
+		}
+	}
+}
+
+func TestEdgeKeysFallBackToTheMasterKey(t *testing.T) {
+	t.Setenv("EDGE_API_KEYS", "")
+	t.Setenv("SENTINEL_API_KEY", "core-master-key-000000000000000000")
+	if keys := edgeAPIKeys(); len(keys) != 1 || keys[0] != "core-master-key-000000000000000000" {
+		t.Fatalf("unexpected keys %v", keys)
+	}
+}
+
+func TestProductionRefusesShortEdgeKeys(t *testing.T) {
+	t.Setenv("ENV", "production")
+	t.Setenv("EDGE_API_KEYS", "short")
+	t.Setenv("DATABASE_URL", "postgres://u:p@db:5432/s?sslmode=verify-full")
+	t.Setenv("NATS_URL", "tls://nats:4222")
+	t.Setenv("REDIS_URL", "rediss://:p@redis:6379/0")
+	if err := validateRuntimeConfig(); err == nil || !strings.Contains(err.Error(), "32 characters") {
+		t.Fatalf("expected a key length error, got %v", err)
+	}
+	t.Setenv("EDGE_API_KEYS", "")
+	t.Setenv("SENTINEL_API_KEY", "")
+	if err := validateRuntimeConfig(); err == nil || !strings.Contains(err.Error(), "EDGE_API_KEYS") {
+		t.Fatalf("expected a missing key error, got %v", err)
+	}
+}
+
+func TestEveryConfiguredKeyIsAccepted(t *testing.T) {
+	_ = testApp() // sets up the in-memory database and a Redis that is down
+	app := newApp("old-edge-key-000000000000000000000", "new-edge-key-000000000000000000000")
+	for key, want := range map[string]bool{
+		"old-edge-key-000000000000000000000": true,
+		"new-edge-key-000000000000000000000": true,
+		"wrong-key-000000000000000000000000": false,
+		"":                                   false,
+	} {
+		req := httptest.NewRequest("POST", "/v1/score", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Sentinel-Key", key)
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resp.StatusCode != 403; got != want {
+			t.Fatalf("key %q: status %d", key, resp.StatusCode)
+		}
+	}
+}
+
+func TestAnyKeyMatches(t *testing.T) {
+	if anyKeyMatches("", []string{"a"}) || anyKeyMatches("a", nil) || !anyKeyMatches("b", []string{"a", "b"}) {
+		t.Fatal("anyKeyMatches is wrong")
+	}
+}
