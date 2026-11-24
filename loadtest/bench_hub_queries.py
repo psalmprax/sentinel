@@ -102,7 +102,10 @@ def main() -> None:
     ap.add_argument("--repeats", type=int, default=7)
     ap.add_argument("--reuse", action="store_true", help="keep the data from the last run")
     args = ap.parse_args()
-    engine = sa.create_engine(os.environ["DATABASE_URL"], isolation_level="AUTOCOMMIT")
+    url = os.environ["DATABASE_URL"]
+    if url.startswith(("postgresql://", "postgres://")):          # psycopg2, as in app/database.py
+        url = "postgresql+psycopg2://" + url.split("://", 1)[1]
+    engine = sa.create_engine(url, isolation_level="AUTOCOMMIT")
     if not args.reuse:
         with engine.connect() as conn:
             start = time.time()

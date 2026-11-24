@@ -2,5 +2,5 @@
 # litellm and chromadb, which carry published vulnerabilities (some unfixed). Install only where the
 # council is used, and keep litellm at the newest release:  pip install -r requirements-agents.txt
 -r requirements.txt
-crewai>=0.193,<2
+crewai>=1.15,<2  # floor: an incompatible pin elsewhere must fail, not silently backtrack CrewAI
 litellm>=1.83

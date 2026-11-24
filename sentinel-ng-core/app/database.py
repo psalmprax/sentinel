@@ -13,6 +13,19 @@ from sqlmodel import Session, SQLModel, create_engine, text
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///sentinel.db")
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
+
+def engine_url(url: str) -> str:
+    """The URL with its driver named. A bare postgresql:// (or postgres://) means psycopg2 here: SQLAlchemy 2.1
+    changed the default for bare URLs to psycopg 3, whose automatic server-side prepared statements break
+    behind PgBouncer in transaction mode. A URL that already names a driver is left alone."""
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg2://" + url[len(prefix):]
+    return url
+
+
+ENGINE_URL = engine_url(DATABASE_URL)
+
 _engine_kwargs = {"echo": False, "pool_pre_ping": True}
 if IS_SQLITE:
     _engine_kwargs["connect_args"] = {"check_same_thread": False}
@@ -23,7 +36,7 @@ else:
         pool_recycle=1800,
     )
 
-engine = create_engine(DATABASE_URL, **_engine_kwargs)
+engine = create_engine(ENGINE_URL, **_engine_kwargs)
 
 if IS_SQLITE:
     from sqlalchemy import event

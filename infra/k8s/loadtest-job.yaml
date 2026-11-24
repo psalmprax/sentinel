@@ -41,7 +41,7 @@ spec:
                   role: loadtest
       containers:
       - name: generator
-        image: python:3.11-slim
+        image: python:3.12-slim
         command: ["sh", "-c"]
         args:
         - >-

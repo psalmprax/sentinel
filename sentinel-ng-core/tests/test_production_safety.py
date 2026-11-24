@@ -131,3 +131,14 @@ def test_tmp_storage_refused_in_production(monkeypatch, tmp_path):
         with pytest.raises(ConfigurationError, match=name):
             validate_production_config()
         monkeypatch.setenv(name, f"/var/lib/sentinel/{name.lower()}")
+
+
+def test_bare_postgres_urls_use_psycopg2():
+    # SQLAlchemy 2.1 maps a bare postgresql:// to psycopg 3, which prepares statements server-side and
+    # breaks behind PgBouncer in transaction mode; the driver must not change with a library upgrade.
+    from app.database import engine_url
+
+    assert engine_url("postgresql://u:p@db/s?sslmode=verify-full") == "postgresql+psycopg2://u:p@db/s?sslmode=verify-full"
+    assert engine_url("postgres://u:p@db/s") == "postgresql+psycopg2://u:p@db/s"
+    assert engine_url("postgresql+asyncpg://u:p@db/s") == "postgresql+asyncpg://u:p@db/s"
+    assert engine_url("sqlite:///x.db") == "sqlite:///x.db"

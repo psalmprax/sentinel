@@ -7,7 +7,7 @@ from alembic import context
 from sqlmodel import SQLModel
 
 import app
-from app.database import DATABASE_URL, engine
+from app.database import ENGINE_URL, engine
 
 # Import every module so all table models register on SQLModel.metadata.
 for module in pkgutil.iter_modules(app.__path__):
@@ -19,13 +19,13 @@ for module in pkgutil.iter_modules(app.__path__):
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
-config.set_main_option("sqlalchemy.url", DATABASE_URL)
+config.set_main_option("sqlalchemy.url", ENGINE_URL.replace("%", "%%"))
 target_metadata = SQLModel.metadata
 
 
 def run_migrations_offline() -> None:
-    context.configure(url=DATABASE_URL, target_metadata=target_metadata, literal_binds=True,
-                      render_as_batch=DATABASE_URL.startswith("sqlite"))
+    context.configure(url=ENGINE_URL, target_metadata=target_metadata, literal_binds=True,
+                      render_as_batch=ENGINE_URL.startswith("sqlite"))
     with context.begin_transaction():
         context.run_migrations()
 
@@ -33,7 +33,7 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata,
-                          render_as_batch=DATABASE_URL.startswith("sqlite"), compare_type=True)
+                          render_as_batch=ENGINE_URL.startswith("sqlite"), compare_type=True)
         with context.begin_transaction():
             context.run_migrations()
 
