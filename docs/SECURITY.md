@@ -185,6 +185,48 @@ Combined anomalies (e.g., Bulk export at 2 AM from a restricted branch) will tri
 
 ---
 
+## Security testing: what is done and what is not
+
+**Automated, on every push to `master`, `main` and `stage` (CI):**
+- `pip-audit` on the default install;
+- `bandit` (medium severity and above) on `sentinel-ng-core/app`. Each accepted finding is marked `# nosec` in the code with its reason: development defaults under `/tmp` that production refuses, the container's 0.0.0.0 bind, and the model `pickle` load, which in production accepts only reviewer-approved SHA-256 digests;
+- **API fuzzing** (Schemathesis, `tests/fuzz`): 15 generated requests per operation, about 190 operations, with a valid key. Any 5xx fails the build, except a 503 that names an unconfigured provider;
+- **route-wide security tests** (`tests/test_route_security.py`), which enumerate every route rather than a chosen few:
+  - only a reviewed list answers without credentials;
+  - every size, count and time-window parameter has an upper bound;
+  - a score-only key cannot use any admin write;
+  - a bank's admin key cannot change any platform-wide setting;
+  - no read route returns another bank's data, even when given that bank's IDs;
+- `govulncheck` on the Go service (reachable code only);
+- `npm audit --audit-level=high` on the console and the JavaScript SDK;
+- a container image scan (Trivy).
+
+The optional CrewAI agents have their own `requirements-agents.txt` and are tested in CI. They are kept out of the default install because their dependency tree carried unfixed vulnerabilities.
+
+**Hardening in 2.7.1:**
+- **XML parsing.** Sanctions lists are parsed with `defusedxml`; DTDs and entities are refused.
+- **Storage.** Production refuses `/tmp`-style storage for evidence and models, and creates those directories with mode 0700.
+- **Liveness.** Challenges are shared across replicas, bound to an account, single-use and attempt-limited.
+- **Crypto screening.** Wallet addresses are validated before reaching the chain-analysis URL.
+- **No tipping off.** The AI investigation narrative is no longer sent to the customer.
+- **Data sent to the LLM.** The investigator tools give an external LLM only minimal, non-personal transaction fields, marked as data rather than instructions.
+
+**Found and fixed by the 2.7.2 testing:**
+- **Privilege escalation between banks.** A bank's own admin key could register new banks, activate them, and suspend other banks (`/v1/tenant/banks`). Those routes checked the `admin` permission but not whether the key belonged to a bank. They now require a platform credential.
+- **Memory exhaustion.** The training endpoints accepted any `n_samples`. One request with a huge value made the API allocate until the process was killed. Ten more size parameters were unbounded, among them the funds-tracing hop count, whose cost grows exponentially. All are bounded now, and the route-wide test keeps it so.
+- **Server errors from bad input.** These returned 500 and now return 4xx:
+  - IDs and offsets beyond the database's integer range, on SQLite and PostgreSQL;
+  - a JSON list as the currency;
+  - a negative amount into the ML scoring endpoints;
+  - an impossible 3DS purchase date.
+
+**Not done: an independent penetration test.** Automated scanning and code review do not replace one. Before handling live payments, commission one from an accredited firm (CREST or equivalent, as your regulator requires), covering:
+- the API;
+- the console, including the single sign-on flow;
+- the Go edge;
+- the deployment manifests;
+- tenant isolation.
+
 ## Security Recommendations for Production
 
 1. **Rotate API keys** every 90 days

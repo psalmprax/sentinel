@@ -32,8 +32,10 @@ class NotificationService:
 
     async def dispatch_fraud_alert(self, account_id: str, risk_level: Optional[RiskLevel], action: Action,
                                    amount: float, location: str, phone_number: Optional[str] = None,
-                                   email_address: Optional[str] = None) -> Dict[str, Any]:
-        """Tell the account holder about a frozen or held payment.
+                                   email_address: Optional[str] = None,
+                                   currency: Optional[str] = None) -> Dict[str, Any]:
+        """Tell the account holder about a frozen or held payment (amount in ``currency``, default the
+        reporting currency).
 
         Contact details are the ones passed in, or else core banking's. Without them nothing is
         sent (we never guess a number).
@@ -46,7 +48,9 @@ class NotificationService:
             logger.info("No contact details on file for %s; customer alert not sent", account_id)
             return {"sent": False, "reason": "no contact details (core banking not connected or no record)"}
 
-        amount_text = f"NGN {amount:,.2f}"
+        from .fx import money
+
+        amount_text = money(amount, currency, 2)
         if action == Action.FREEZE:
             msg = (f"Your bank stopped a payment of {amount_text} and paused outgoing transfers to protect you. "
                    "If you did not make it, call the number on your card. We will never ask for your PIN or OTP.")

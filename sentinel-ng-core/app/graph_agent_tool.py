@@ -11,7 +11,7 @@ import logging
 from typing import Dict, List, Optional, Set, Any
 from datetime import datetime, timedelta
 from collections import defaultdict, deque
-from crewai.tools import BaseTool
+from .agent_tools import BaseTool
 from pydantic import Field
 
 logger = logging.getLogger("sentinel.graph_agent_tool")
@@ -206,7 +206,7 @@ class GraphAgentTool(BaseTool):
     def _find_hub_accounts(self, account_id: str, depth: int, 
                            graph: Any, **kwargs) -> Dict:
         """Find hub accounts that route large volumes."""
-        threshold = kwargs.get("amount_threshold", 5_000_000)
+        threshold = kwargs.get("amount_threshold") or _large_threshold()
         hubs = []
         
         network = self._find_connected_accounts(account_id, depth, graph)
@@ -334,7 +334,7 @@ class GraphAgentTool(BaseTool):
                 node = graph.nodes[current]
                 
                 node_risk = 0
-                if node.total_in > 5_000_000 or node.total_out > 5_000_000:
+                if node.total_in > _large_threshold() or node.total_out > _large_threshold():
                     node_risk += 30
                 if len(node.unique_receivers) > 10 or len(node.unique_senders) > 10:
                     node_risk += 20
@@ -472,3 +472,9 @@ class GraphAgentTool(BaseTool):
 
 
 graph_agent_tool = GraphAgentTool()
+
+
+def _large_threshold() -> float:
+    from .jurisdictions import get_jurisdiction
+
+    return float(get_jurisdiction().large_transaction_threshold)

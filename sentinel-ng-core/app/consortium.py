@@ -24,6 +24,20 @@ Configuration (environment):
   CONSORTIUM_PEERS         JSON list: [{"id": "058", "url": "https://…/v1/consortium/feed",
                                         "secret": "<peer signing secret>", "api_key": "<key issued by peer>"}]
   CONSORTIUM_SYNC_SECONDS  pull interval (default 300)
+  CONSORTIUM_FULL_SYNC_HOURS  how often a full feed replaces a peer's indicators (default 24)
+
+Corrections. A report that turns out to be wrong must stop hurting the customer at every bank, quickly:
+
+* **Retraction.** When a bank clears an account (its case is no longer confirmed, the block is lifted, or it
+  accepts a dispute), the indicator leaves its feed. Incremental feeds list it under ``retracted``; the
+  periodic full feed replaces everything that bank reported, so nothing stale survives.
+* **Disputes.** A member whose own customer is flagged by another bank can dispute the report. Locally the
+  report stops counting at once (that bank knows its customer first-hand); the reporter's analysts get the
+  dispute, see which of their accounts it concerns, and uphold or retract it.
+
+Network score. Each report is weighted by its confidence, its category, its age (half-life 90 days) and the
+reporter's track record (the share of its reports this bank disputed and the reporter then retracted). Reports
+combine as independent evidence: score = 100 x (1 - product of (1 - weight)), one value per party, 0-100.
 """
 import asyncio
 import hashlib
@@ -47,6 +61,27 @@ logger = logging.getLogger("sentinel.consortium")
 SHAREABLE_TYPES = {"account", "device", "phone"}
 CATEGORIES = {"mule", "fraud_device", "fraud_phone", "blocked"}
 DEFAULT_TTL_DAYS = 180
+
+
+CATEGORY_WEIGHT = {"mule": 1.0, "fraud_device": 0.9, "fraud_phone": 0.8, "blocked": 0.7}
+HALF_LIFE_DAYS = 90.0
+
+
+class ConsortiumDispute(SQLModel, table=True):
+    """A challenge to one report. outgoing: this bank disputes a peer's report about its own customer;
+    incoming: a peer disputes a report this bank made."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    direction: str = Field(max_length=8, index=True)                  # outgoing | incoming
+    indicator: str = Field(index=True, max_length=64)
+    category: str = Field(max_length=32)
+    reporter: str = Field(max_length=32)                              # the member that made the report
+    disputed_by: str = Field(max_length=32)                           # the member challenging it
+    reason: str = Field(default="", max_length=500)
+    status: str = Field(default="open", max_length=12, index=True)    # open | upheld | retracted
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    resolved_at: Optional[str] = Field(default=None, index=True)
+    resolved_by: Optional[str] = Field(default=None, max_length=128)
+    resolution_note: Optional[str] = Field(default=None, max_length=500)
 
 
 class ConsortiumIndicator(SQLModel, table=True):
@@ -140,8 +175,13 @@ class ConsortiumService:
                 with Session(engine) as session:
                     rows = session.exec(select(ConsortiumIndicator).where(
                         ConsortiumIndicator.reporter != self.member_id)).all()
+                    disputes = session.exec(select(ConsortiumDispute).where(
+                        ConsortiumDispute.direction == "outgoing")).all()
+                # Reports this bank has disputed about its own customers stop counting here at once
+                suppressed = {(d.indicator, d.reporter, d.category) for d in disputes if d.status != "retracted"}
+                self._reliability = self._reliability_from(rows, disputes)
                 for r in rows:
-                    if r.expires_at and r.expires_at < now:
+                    if (r.expires_at and r.expires_at < now) or (r.indicator, r.reporter, r.category) in suppressed:
                         continue
                     snap.setdefault(r.indicator, []).append(
                         {"reporter": r.reporter, "category": r.category, "confidence": r.confidence,
@@ -150,6 +190,40 @@ class ConsortiumService:
                 logger.debug("Consortium snapshot unavailable: %s", exc)
             self._snapshot, self._loaded_at = snap, time.monotonic()
             return snap
+
+    @staticmethod
+    def _reliability_from(rows, disputes) -> Dict[str, float]:
+        """1.0 for a reporter none of whose reports were shown wrong; at least 0.5 however many were."""
+        reported: Dict[str, int] = {}
+        for r in rows:
+            reported[r.reporter] = reported.get(r.reporter, 0) + 1
+        wrong: Dict[str, int] = {}
+        for d in disputes:
+            if d.status == "retracted":
+                wrong[d.reporter] = wrong.get(d.reporter, 0) + 1
+        return {m: 1.0 - min(0.5, wrong.get(m, 0) / max(1, reported.get(m, 0) + wrong.get(m, 0)))
+                for m in set(reported) | set(wrong)}
+
+    def report_weight(self, report: Dict[str, Any], now: Optional[datetime] = None) -> float:
+        now = now or _now()
+        try:
+            age_days = max(0.0, (now - datetime.fromisoformat(report["reported_at"])).total_seconds() / 86400)
+        except (TypeError, ValueError):
+            age_days = HALF_LIFE_DAYS
+        reliability = getattr(self, "_reliability", {}).get(report["reporter"], 1.0)
+        return (max(0.0, min(1.0, float(report["confidence"]))) * CATEGORY_WEIGHT.get(report["category"], 0.7)
+                * 0.5 ** (age_days / HALF_LIFE_DAYS) * reliability)
+
+    def network_score(self, reports: List[Dict[str, Any]]) -> int:
+        """0-100: independent reports combined; a reporter counts once (its strongest report)."""
+        best: Dict[str, float] = {}
+        now = _now()
+        for report in reports:
+            best[report["reporter"]] = max(best.get(report["reporter"], 0.0), self.report_weight(report, now))
+        remaining = 1.0
+        for weight in best.values():
+            remaining *= 1.0 - weight
+        return round(100 * (1.0 - remaining))
 
     def lookup(self, parties: Iterable[Tuple[str, Optional[str], str]]) -> List[Dict[str, Any]]:
         """Return hits as ``{role, entity_type, reporters, categories, latest}`` for each party reported by others."""
@@ -170,6 +244,7 @@ class ConsortiumService:
                 "categories": sorted({r["category"] for r in reports}),
                 "confidence": max(r["confidence"] for r in reports),
                 "latest": max(r["reported_at"] for r in reports),
+                "score": self.network_score(reports),
             })
         return hits
 
@@ -206,14 +281,46 @@ class ConsortiumService:
                 out.setdefault((ind, category), {
                     "indicator": ind, "entity_type": entry.entity_type, "category": category,
                     "confidence": 0.7, "reported_at": entry.created_at, "expires_at": entry.expires_at or expires})
-        return sorted(out.values(), key=lambda r: r["reported_at"])
+        retracted = {(d.indicator, d.category) for d in session.exec(select(ConsortiumDispute).where(
+            ConsortiumDispute.direction == "incoming", ConsortiumDispute.status == "retracted")).all()}
+        return sorted((v for k, v in out.items() if k not in retracted), key=lambda r: r["reported_at"])
+
+    def own_values(self, session: Session) -> Dict[str, Tuple[str, str]]:
+        """indicator -> (entity_type, raw value) for this bank's own reports, so analysts can see which of
+        their accounts a dispute is about. Raw values never leave the bank."""
+        from .models import InvestigationReport, Transaction
+
+        values: Dict[str, Tuple[str, str]] = {}
+        for receiver in session.exec(
+                select(Transaction.receiver_id).join(
+                    InvestigationReport, InvestigationReport.transaction_id == Transaction.transaction_id)
+                .where(InvestigationReport.status == "REVERSED_BY_ANALYST")).all():
+            ind = self.indicator("account", receiver)
+            if ind:
+                values[ind] = ("account", receiver)
+        for entry in session.exec(select(ListEntry).where(ListEntry.list_type == ListType.BLOCK.value)).all():
+            if entry.entity_type in SHAREABLE_TYPES:
+                ind = self.indicator(entry.entity_type, entry.value)
+                if ind:
+                    values.setdefault(ind, (entry.entity_type, entry.value))
+        return values
 
     def feed(self, session: Session, since: Optional[str] = None) -> Tuple[Dict[str, Any], str]:
+        """Incremental (``since``) or full. A full feed is everything this bank currently reports: peers
+        replace its earlier reports with it, which is how cleared accounts disappear everywhere."""
+        retracted = []
+        if since:
+            retracted = [{"indicator": d.indicator, "category": d.category}
+                         for d in session.exec(select(ConsortiumDispute).where(
+                             ConsortiumDispute.direction == "incoming", ConsortiumDispute.status == "retracted",
+                             ConsortiumDispute.resolved_at >= since)).all()]
         body = {
             "member": self.member_id,
             "generated_at": _now().isoformat(),
             "since": since,
+            "full": not since,
             "indicators": self.own_indicators(session, since),
+            "retracted": retracted,
         }
         return body, sign(body, self.signing_secret) if self.signing_secret else ""
 
@@ -228,7 +335,8 @@ class ConsortiumService:
         if not verify_signature(body, signature, str(peer.get("secret", ""))):
             raise PermissionError(f"Signature check failed for member '{member}'")
 
-        added = updated = skipped = 0
+        added = updated = skipped = removed = 0
+        current = set()
         for item in body.get("indicators") or []:
             ind = str(item.get("indicator", ""))
             category = str(item.get("category", ""))
@@ -238,6 +346,7 @@ class ConsortiumService:
             row = session.exec(select(ConsortiumIndicator).where(
                 ConsortiumIndicator.indicator == ind, ConsortiumIndicator.reporter == member,
                 ConsortiumIndicator.category == category)).first()
+            current.add((ind, category))
             conf = max(0.0, min(1.0, float(item.get("confidence", 0.8) or 0.8)))
             if row:
                 row.confidence, row.reported_at = conf, str(item.get("reported_at") or row.reported_at)
@@ -250,9 +359,26 @@ class ConsortiumService:
                                           expires_at=item.get("expires_at"))
                 added += 1
             session.add(row)
+        withdrawn = {(str(i.get("indicator", "")), str(i.get("category", ""))) for i in body.get("retracted") or []}
+        if body.get("full") is True:
+            # Everything the member no longer reports is withdrawn: cleared cases, lifted blocks
+            withdrawn |= {(r.indicator, r.category) for r in session.exec(select(ConsortiumIndicator).where(
+                ConsortiumIndicator.reporter == member)).all()} - current
+        for ind, category in withdrawn:
+            for row in session.exec(select(ConsortiumIndicator).where(
+                    ConsortiumIndicator.indicator == ind, ConsortiumIndicator.reporter == member,
+                    ConsortiumIndicator.category == category)).all():
+                session.delete(row)
+                removed += 1
+        for ind, category in withdrawn:            # our disputes the reporter has accepted
+            for d in session.exec(select(ConsortiumDispute).where(
+                    ConsortiumDispute.direction == "outgoing", ConsortiumDispute.indicator == ind,
+                    ConsortiumDispute.reporter == member, ConsortiumDispute.status == "open")).all():
+                d.status, d.resolved_at = "retracted", _now().isoformat()
+                session.add(d)
         session.commit()
         self.invalidate()
-        result = {"member": member, "added": added, "updated": updated, "skipped": skipped}
+        result = {"member": member, "added": added, "updated": updated, "skipped": skipped, "removed": removed}
         self.peer_status[member] = {**self.peer_status.get(member, {}), "last_ingest": _now().isoformat(),
                                     "last_result": result, "last_error": None}
         return result
@@ -265,7 +391,10 @@ class ConsortiumService:
         for peer in self.peers():
             pid = str(peer["id"])
             state = self.peer_status.setdefault(pid, {})
-            since = state.get("cursor")
+            full_every = timedelta(hours=float(os.getenv("CONSORTIUM_FULL_SYNC_HOURS", "24")))
+            last_full = state.get("last_full")
+            due = not last_full or _now() - datetime.fromisoformat(last_full) >= full_every
+            since = None if due else state.get("cursor")
             try:
                 async with httpx.AsyncClient(timeout=15) as client:
                     resp = await client.get(peer["url"], params={"since": since} if since else None,
@@ -275,6 +404,8 @@ class ConsortiumService:
                 with Session(engine) as session:
                     result = self.ingest(session, body, resp.headers.get("X-Consortium-Signature", ""))
                 state["cursor"] = body.get("generated_at")
+                if body.get("full") is True:
+                    state["last_full"] = _now().isoformat()
                 results.append(result)
             except Exception as exc:
                 state.update({"last_error": str(exc)[:300], "last_attempt": _now().isoformat()})
@@ -288,6 +419,113 @@ class ConsortiumService:
             if self.configured and self.peers():
                 await self.sync_peers()
             await asyncio.sleep(interval)
+
+    # ── disputes ──
+    def _peer(self, member: str) -> Optional[Dict[str, Any]]:
+        return next((p for p in self.peers() if str(p["id"]) == member), None)
+
+    def open_dispute(self, session: Session, entity_type: str, value: str, reason: str,
+                     reporter: Optional[str] = None) -> List[ConsortiumDispute]:
+        """This bank disputes peers' reports about one of its own customers. Takes effect locally at once."""
+        ind = self.indicator(entity_type, value)
+        if not ind:
+            raise ValueError("Consortium is not configured or the value is empty")
+        q = select(ConsortiumIndicator).where(ConsortiumIndicator.indicator == ind,
+                                              ConsortiumIndicator.reporter != self.member_id)
+        if reporter:
+            q = q.where(ConsortiumIndicator.reporter == reporter)
+        created = []
+        for report in session.exec(q).all():
+            exists = session.exec(select(ConsortiumDispute).where(
+                ConsortiumDispute.direction == "outgoing", ConsortiumDispute.indicator == ind,
+                ConsortiumDispute.reporter == report.reporter, ConsortiumDispute.category == report.category,
+                ConsortiumDispute.status == "open")).first()
+            if exists:
+                created.append(exists)
+                continue
+            dispute = ConsortiumDispute(direction="outgoing", indicator=ind, category=report.category,
+                                        reporter=report.reporter, disputed_by=self.member_id, reason=reason[:500])
+            session.add(dispute)
+            created.append(dispute)
+        session.commit()
+        for d in created:
+            session.refresh(d)
+        self.invalidate()
+        return created
+
+    def dispute_message(self, dispute: ConsortiumDispute) -> Tuple[Dict[str, Any], str]:
+        body = {"member": self.member_id, "indicator": dispute.indicator, "category": dispute.category,
+                "reporter": dispute.reporter, "reason": dispute.reason, "sent_at": _now().isoformat()}
+        return body, sign(body, self.signing_secret) if self.signing_secret else ""
+
+    async def send_dispute(self, dispute: ConsortiumDispute) -> Dict[str, Any]:
+        """Deliver an outgoing dispute to the reporting member (its /v1/consortium/disputes)."""
+        import httpx
+
+        peer = self._peer(dispute.reporter)
+        if not peer:
+            return {"reporter": dispute.reporter, "delivered": False, "error": "not a configured peer"}
+        url = peer.get("dispute_url") or str(peer["url"]).rsplit("/feed", 1)[0] + "/disputes"
+        body, signature = self.dispute_message(dispute)
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(url, json=body, headers={"X-Sentinel-Key": peer.get("api_key", ""),
+                                                                  "X-Consortium-Signature": signature})
+            resp.raise_for_status()
+            return {"reporter": dispute.reporter, "delivered": True}
+        except Exception as exc:
+            logger.warning("Dispute delivery to %s failed: %s", dispute.reporter, exc)
+            return {"reporter": dispute.reporter, "delivered": False, "error": str(exc)[:300]}
+
+    def receive_dispute(self, session: Session, body: Dict[str, Any], signature: str) -> ConsortiumDispute:
+        """A peer disputes one of this bank's reports."""
+        member = str(body.get("member") or "")
+        peer = self._peer(member)
+        if not peer or member == self.member_id:
+            raise PermissionError(f"Unknown consortium member '{member}'")
+        if not verify_signature(body, signature, str(peer.get("secret", ""))):
+            raise PermissionError(f"Signature check failed for member '{member}'")
+        if str(body.get("reporter")) != self.member_id:
+            raise ValueError("The dispute is about another member's report")
+        ind, category = str(body.get("indicator", "")), str(body.get("category", ""))
+        if len(ind) != 64 or category not in CATEGORIES:
+            raise ValueError("Malformed dispute")
+        existing = session.exec(select(ConsortiumDispute).where(
+            ConsortiumDispute.direction == "incoming", ConsortiumDispute.indicator == ind,
+            ConsortiumDispute.disputed_by == member, ConsortiumDispute.category == category,
+            ConsortiumDispute.status == "open")).first()
+        if existing:
+            return existing
+        dispute = ConsortiumDispute(direction="incoming", indicator=ind, category=category, reporter=self.member_id,
+                                    disputed_by=member, reason=str(body.get("reason") or "")[:500])
+        session.add(dispute)
+        session.commit()
+        session.refresh(dispute)
+        return dispute
+
+    def resolve_dispute(self, session: Session, dispute_id: int, action: str, actor: str,
+                        note: str = "") -> ConsortiumDispute:
+        """Uphold or retract a report another member disputed. Retracting removes it from this bank's feed;
+        peers drop it on their next sync."""
+        dispute = session.get(ConsortiumDispute, dispute_id)
+        if not dispute or dispute.direction != "incoming":
+            raise LookupError("No such incoming dispute")
+        if dispute.status != "open":
+            raise ValueError(f"Dispute already {dispute.status}")
+        if action not in ("uphold", "retract"):
+            raise ValueError("action must be uphold or retract")
+        dispute.status = "upheld" if action == "uphold" else "retracted"
+        dispute.resolved_at, dispute.resolved_by, dispute.resolution_note = _now().isoformat(), actor, note[:500]
+        session.add(dispute)
+        if action == "retract":                       # every member's dispute on the same report is settled
+            for other in session.exec(select(ConsortiumDispute).where(
+                    ConsortiumDispute.direction == "incoming", ConsortiumDispute.indicator == dispute.indicator,
+                    ConsortiumDispute.category == dispute.category, ConsortiumDispute.status == "open")).all():
+                other.status, other.resolved_at, other.resolved_by = "retracted", dispute.resolved_at, actor
+                session.add(other)
+        session.commit()
+        session.refresh(dispute)
+        return dispute
 
     def status(self, session: Session) -> Dict[str, Any]:
         counts = session.exec(

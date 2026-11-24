@@ -20,7 +20,7 @@ from .audit import AuditAction, audit_logger
 from .database import get_session
 from .decisioning import behavioural_profile, describe, replay, stored_reasons
 from .lists import EntityType, list_service
-from .models import AccountProfile, InvestigationReport, RiskAssessment, RiskLevel, SystemRule, Transaction
+from .models import AccountProfile, InvestigationReport, RiskAssessment, RiskLevel, SystemRule, Transaction, amount_in_reporting
 from .consortium import consortium
 from .payment_controls import DeviceBinding, PaymentPreference, preference_dict
 from .rules_engine import (
@@ -137,9 +137,10 @@ async def simulate_rules(
     now_d, new_d, changed = [], [], []
     for txn, a, outcome in history:
         reasons = stored_reasons(a)
-        c_score, c_level, _ = replay(txn.amount, reasons, current)
-        p_score, p_level, p_action = replay(txn.amount, reasons, proposed)
-        now_d.append({"score": c_score, "level": c_level.value, "outcome": outcome, "amount": txn.amount})
+        amount = amount_in_reporting(txn)
+        c_score, c_level, _ = replay(amount, reasons, current)
+        p_score, p_level, p_action = replay(amount, reasons, proposed)
+        now_d.append({"score": c_score, "level": c_level.value, "outcome": outcome, "amount": amount})
         new_d.append({"score": p_score, "level": p_level.value, "outcome": outcome, "amount": txn.amount})
         if c_level != p_level and len(changed) < 25:
             changed.append({"transaction_id": txn.transaction_id, "amount": txn.amount, "outcome": outcome,
@@ -338,7 +339,7 @@ async def entity_360(account_id: str, days: int = Query(90, ge=1, le=365), sessi
         return session.exec(
             select(Transaction, RiskAssessment)
             .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-            .where((Transaction.sender_id == acct) | (Transaction.receiver_id == acct), RiskAssessment.created_at >= cutoff)
+            .where((Transaction.sender_id == acct) | (Transaction.receiver_id == acct), Transaction.scored_at >= cutoff)
             .order_by(RiskAssessment.id.desc()).limit(limit)
         ).all()
 
@@ -353,11 +354,11 @@ async def entity_360(account_id: str, days: int = Query(90, ge=1, le=365), sessi
         for acct in (t.sender_id, t.receiver_id):
             node = nodes.setdefault(acct, {"id": acct, "hop": hop, "max_score": 0.0, "volume": 0.0})
             node["max_score"] = max(node["max_score"], a.risk_score)
-            node["volume"] += t.amount
+            node["volume"] += amount_in_reporting(t)
         key = (t.sender_id, t.receiver_id)
         e = edges.setdefault(key, {"source": t.sender_id, "target": t.receiver_id, "count": 0, "amount": 0.0, "max_score": 0.0})
         e["count"] += 1
-        e["amount"] += t.amount
+        e["amount"] += amount_in_reporting(t)
         e["max_score"] = max(e["max_score"], a.risk_score)
 
     for t, a in own:
@@ -391,8 +392,8 @@ async def entity_360(account_id: str, days: int = Query(90, ge=1, le=365), sessi
         "lists": [h for h in hits if h["value"] == account_id],
         "summary": {
             "transactions": len(own),
-            "sent_count": len(sent), "sent_value": round(sum(t.amount for t, _ in sent), 2),
-            "received_count": len(received), "received_value": round(sum(t.amount for t, _ in received), 2),
+            "sent_count": len(sent), "sent_value": round(sum(amount_in_reporting(t) for t, _ in sent), 2),
+            "received_count": len(received), "received_value": round(sum(amount_in_reporting(t) for t, _ in received), 2),
             "distinct_counterparties": len(nodes) - 1,
             "distinct_senders_in": len({t.sender_id for t, _ in received}),
             "max_score": max((a.risk_score for _, a in own), default=0.0),

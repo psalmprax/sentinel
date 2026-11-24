@@ -51,7 +51,7 @@ class PaySimLoader:
     def __init__(self, csv_path: Optional[str] = None):
         self.csv_path = csv_path or os.getenv(
             "PAYSIM_CSV_PATH",
-            "/tmp/paysim/PS_20174392719_1491204439457_log.csv"
+            "/tmp/paysim/PS_20174392719_1491204439457_log.csv"  # nosec B108 - offline research dataset
         )
         self.extractor = FeatureExtractor()
         self.stats = {

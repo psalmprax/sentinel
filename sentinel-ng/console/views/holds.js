@@ -34,7 +34,7 @@ function holdDrawer(hold, ctx, reload) {
         [['From', entityLink(hold.sender_id)], ['To', entityLink(hold.receiver_id)], ['Amount', money(hold.amount, hold.currency)],
           ['Risk score', String(Math.round(hold.risk_score))], ['Transaction', hold.transaction_id], ['Reasons', hold.reason ? humanize(hold.reason.split(',')[0]) : '—']]
           .map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
-      h('p', { class: 'muted', style: { margin: '12px 0 0' } }, expiryNote(hold)),
+      h('p', { class: 'muted', style: { margin: '12px 20px 0' } }, expiryNote(hold)),
       canWrite ? h('div', { class: 'section decision' }, h('h3', {}, 'Decision'), field('Notes', notes),
         h('div', { style: { display: 'flex', gap: '8px' } }, release, decline)) : null),
   });

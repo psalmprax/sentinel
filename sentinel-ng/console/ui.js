@@ -77,17 +77,24 @@ export function shield(size = 26) {
 }
 
 /* ---------- Formatting ---------- */
-const naira = new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 });
-const compact = new Intl.NumberFormat('en-NG', { notation: 'compact', maximumFractionDigits: 1 });
-const integer = new Intl.NumberFormat('en-NG');
+// Amounts without a currency are in the deployment's reporting currency (from /v1/jurisdiction at sign-in).
+let reportingCurrency = 'NGN';
+export function setReportingCurrency(code) {
+  if (typeof code === 'string' && /^[A-Z]{3}$/.test(code)) reportingCurrency = code;
+}
+export function getReportingCurrency() {
+  return reportingCurrency;
+}
+const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+const integer = new Intl.NumberFormat(undefined);
 
-export function money(amount, currency = 'NGN') {
+export function money(amount, currency) {
   if (amount === null || amount === undefined || Number.isNaN(Number(amount))) return '—';
-  if (!currency || currency === 'NGN') return naira.format(amount);
+  const code = currency || reportingCurrency;
   try {
-    return new Intl.NumberFormat('en-NG', { style: 'currency', currency, maximumFractionDigits: 0 }).format(amount);
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, maximumFractionDigits: 0 }).format(amount);
   } catch {
-    return `${integer.format(amount)} ${currency}`;
+    return `${integer.format(amount)} ${code}`;
   }
 }
 export const fmt = {
@@ -104,6 +111,12 @@ export function relativeTime(value) {
   const date = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(text) || !text.includes('T') ? text : `${text}Z`);
   if (Number.isNaN(date.getTime())) return text;
   const diff = (Date.now() - date.getTime()) / 1000;
+  if (diff < -45) {                       // future: expiries and deadlines
+    const ahead = -diff;
+    if (ahead < 3600) return `in ${Math.round(ahead / 60)} min`;
+    if (ahead < 86400) return `in ${Math.round(ahead / 3600)} h`;
+    return `on ${date.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+  }
   if (diff < 45) return 'just now';
   if (diff < 3600) return `${Math.round(diff / 60)} min ago`;
   if (diff < 86400) return `${Math.round(diff / 3600)} h ago`;

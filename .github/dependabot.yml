@@ -5,6 +5,11 @@ updates:
     directory: /sentinel-ng-core
     schedule: { interval: weekly }
     groups: { python: { patterns: ["*"] } }
+    ignore:
+      # CrewAI (requirements-agents.txt) requires mcp<2. app/mcp_server.py already runs on 2.x: lift this when
+      # CrewAI allows it.
+      - dependency-name: mcp
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: gomod
     directory: /sentinel-ng-go
     schedule: { interval: weekly }
@@ -19,6 +24,12 @@ updates:
   - package-ecosystem: docker
     directories: ["/sentinel-ng-core", "/sentinel-ng-go", "/sentinel-ng", "/gateway"]
     schedule: { interval: weekly }
+    ignore:
+      # The core's Python image moves only when every pinned package has wheels for the new version (the slim
+      # image has no compilers). In Nov 2026 pydantic-core 2.41.5 (pinned for CrewAI) and orjson had none for
+      # 3.15. Check with: uv pip compile --python-version 3.X --only-binary :all: requirements.txt
+      - dependency-name: python
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }

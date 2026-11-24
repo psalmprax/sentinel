@@ -73,8 +73,12 @@ class Scorer:
             contribute(20, ["SUBSTANTIAL_AMOUNT"])
 
         # 2. Social Engineering Marker (description keyword rule)
-        if txn.description and ("urgent" in txn.description.lower() or "immediately" in txn.description.lower()):
-            contribute(30, ["SOCIAL_ENGINEERING_MARKER"])
+        # Pressure wording in any of the lexicon's 16 languages (app.typologies)
+        if txn.description:
+            from .typologies import narration_signals
+
+            if any(family == "URGENCY" for family, _ in narration_signals(txn.description)):
+                contribute(30, ["SOCIAL_ENGINEERING_MARKER"])
 
         # 3. Location Risk
         if txn.location in self.blacklisted_locations:

@@ -2,7 +2,7 @@ import './console.css';
 import { api, credentials, liveSocket } from '../shared/api.js';
 import { completeSso, startSso } from './sso.js';
 import { onStateChange, refreshPendingCount, refreshThresholds, refreshWhoami, state } from './state.js';
-import { clear, closeAllOverlays, field, h, icon, riskRail, shield, toast } from './ui.js';
+import { clear, closeAllOverlays, field, h, icon, riskRail, setReportingCurrency, shield, toast } from './ui.js';
 
 const ROUTES = {
   overview: { label: 'Overview', icon: 'overview', load: () => import('./views/overview.js') },
@@ -12,6 +12,7 @@ const ROUTES = {
   cases: { label: 'Cases', icon: 'folder', load: () => import('./views/cases.js') },
   claims: { label: 'Disputes', icon: 'inbox', load: () => import('./views/claims.js') },
   holds: { label: 'Held payments', icon: 'lock', load: () => import('./views/holds.js') },
+  recovery: { label: 'Recovery holds', icon: 'lock', load: () => import('./views/recovery.js') },
   entity: { label: 'Entity profile', icon: 'network', load: () => import('./views/entity.js'), hidden: true },
   rules: { label: 'Rules & lab', icon: 'sliders', load: () => import('./views/rules.js'), group: 'Administration' },
   lists: { label: 'Lists', icon: 'shieldList', load: () => import('./views/lists.js') },
@@ -249,9 +250,19 @@ async function boot() {
   shell = buildShell();
   clear(app, shell.el);
   connectLiveFeed();
-  await refreshThresholds();
+  await Promise.all([refreshThresholds(), refreshJurisdiction()]);
   refreshPendingCount();
   route();
+}
+
+async function refreshJurisdiction() {
+  try {
+    const info = await api('/v1/jurisdiction');
+    setReportingCurrency(info.reporting_currency);
+    state.jurisdiction = info;
+  } catch {
+    /* keep the default currency */
+  }
 }
 
 window.addEventListener('hashchange', route);

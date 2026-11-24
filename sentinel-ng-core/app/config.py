@@ -14,7 +14,7 @@ class ConfigurationError(RuntimeError):
 
 # Single source of truth for the service version, surfaced by the API root,
 # OpenAPI document and boot logs.
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.4"
 
 MOCK_PROVIDER_NAMES = {"mock", "demo", "test", "fake", "stub", "simulated"}
 
@@ -94,6 +94,11 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
     _require_url("DATABASE_URL", ("postgresql", "postgres"))
     _require_url("NATS_URL", ("tls",))
     _require_url("REDIS_URL", ("rediss",))
+    for name in ("ATTACHMENT_DIR", "MODEL_DIR"):
+        # Case evidence and model files: not in /tmp, which is cleared on restart and shared by local users
+        path = os.path.realpath(os.getenv(name, "/tmp"))  # nosec B108 - this is the /tmp check itself
+        if path == "/tmp" or path.startswith(("/tmp/", "/var/tmp/", "/dev/shm/")):  # nosec B108 - refusing /tmp
+            raise ConfigurationError(f"{name} must be a persistent, private directory in production (not under /tmp)")
     if not config.cors_origins or "*" in config.cors_origins:
         raise ConfigurationError("CORS_ALLOWED_ORIGINS must explicitly list trusted origins")
     insecure = [o for o in config.cors_origins if not o.startswith("https://")]
@@ -107,7 +112,6 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
     # even when the corresponding feature flag is currently disabled.
     for setting in (
         "BIOMETRIC_PROVIDER",
-        "THREEDS_PROVIDER",
         "NIBSS_PROVIDER",
         "CORE_BANKING_PROVIDER",
         "NOTIFICATION_PROVIDER",
@@ -117,9 +121,16 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
             raise ConfigurationError(f"{setting} cannot use a mock provider in production")
 
     # These integrations must never silently turn a fraud decision into a demo result.
-    if os.getenv("THREEDS_ENABLED", "false").lower() == "true":
-        _required("THREEDS_SERVER_URL")
-        _required("THREEDS_API_KEY")
+    if os.getenv("FEDERATION_PEERS", "").strip():
+        from .federation_psi import configuration_errors as federation_errors
+
+        problems = federation_errors()
+        if problems:
+            raise ConfigurationError("Federation is half-configured: " + "; ".join(problems))
+    # 3-D Secure risk decisions tokenise card numbers with this key; without it the endpoint answers 503.
+    pan_key = os.getenv("THREEDS_PAN_KEY", "")
+    if pan_key and len(pan_key) < 32:
+        raise ConfigurationError("THREEDS_PAN_KEY must be at least 32 characters")
     if os.getenv("BIOMETRIC_ENABLED", "false").lower() == "true":
         _required("BIOMETRIC_PROVIDER_URL")
         _required("BIOMETRIC_API_KEY")

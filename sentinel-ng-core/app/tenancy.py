@@ -34,6 +34,7 @@ _current_tenant: ContextVar[Optional[str]] = ContextVar("sentinel_tenant", defau
 PLATFORM_ONLY_PREFIXES = (
     "/v1/admin/rules", "/v1/admin/models", "/v1/admin/ml", "/v1/admin/consortium", "/v1/admin/compliance/retention",
     "/v1/admin/integrations", "/v1/admin/chaos", "/v1/admin/ab", "/v1/tenant",
+    "/v1/admin/fx", "/v1/admin/sanctions",
 )
 
 
@@ -63,17 +64,23 @@ def _strict_models():
     from .models import VoiceEnrollment
     from .payment_hold import PaymentHold
     from .shadow_replay import ShadowReplayRun
+    from .onboarding_intel import OnboardingRecord
+    from .recall import RecallRequest
+    from .warning_lab import ScamReport
+    from .pilot import IncumbentDecision, PilotOutcome
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
             DeviceBinding, PaymentPreference, SessionSignal,
             PaymentHold, EntityLink, BehaviorProfile, GraphEdge, BulkJob, VoiceEnrollment,
-            GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun]
+            GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun, OnboardingRecord, RecallRequest, ScamReport,
+            IncumbentDecision, PilotOutcome]
 
 
 def _shared_models():
     from .lists import ListEntry
+    from .sanctions import SanctionsClearance
 
-    return [ListEntry]
+    return [ListEntry, SanctionsClearance]
 
 
 _installed = False

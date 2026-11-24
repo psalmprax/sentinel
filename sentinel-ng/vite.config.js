@@ -11,8 +11,8 @@ export default defineConfig(({ mode }) => {
       // Multi-page app: the public site and the analyst console
       rollupOptions: {
         input: {
-          main: resolve(__dirname, 'index.html'),
-          console: resolve(__dirname, 'admin.html'),
+          main: resolve(import.meta.dirname, 'index.html'),
+          console: resolve(import.meta.dirname, 'admin.html'),
         },
       },
     },

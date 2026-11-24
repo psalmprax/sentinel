@@ -12,6 +12,7 @@ import math
 import random
 import logging
 import pickle
+import time
 from typing import Dict, List, Tuple, Optional
 from datetime import datetime
 from pathlib import Path
@@ -19,7 +20,7 @@ import os
 
 logger = logging.getLogger("sentinel.ml.ensemble")
 
-MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))
+MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))  # nosec B108 - development default; production config refuses /tmp (app/config.py)
 ENSEMBLE_PATH = MODEL_DIR / "ensemble_v1.pkl"
 
 
@@ -235,8 +236,11 @@ class EnsembleScorer:
         self.is_trained = False
         self.metrics: dict = {}
 
-    def train(self, X: List[List[float]], y: List[int]):
-        """Train all ensemble members on the training split; report metrics on a held-out split."""
+    def train(self, X: List[List[float]], y: List[int], persist: bool = True):
+        """Train all ensemble members on the training split; report metrics on a held-out split.
+
+        persist=False trains a challenger in memory only: nothing is written, registered or used as the
+        drift reference (the real-time trainer decides whether it is promoted)."""
         logger.info(f"[ENSEMBLE] Training ensemble on {len(X)} samples...")
 
         # Deterministic shuffled holdout split so reported metrics reflect
@@ -264,7 +268,7 @@ class EnsembleScorer:
                 import xgboost as xgb
                 self.primary_model = xgb.XGBClassifier(
                     n_estimators=200, max_depth=6, learning_rate=0.1,
-                    use_label_encoder=False, eval_metric="logloss",
+                    eval_metric="logloss",
                     random_state=42
                 )
                 self.primary_model.fit(X_train, y_train)
@@ -296,6 +300,8 @@ class EnsembleScorer:
         # Evaluate strictly on the held-out split
         self.metrics = self._evaluate(X_eval, y_eval)
         self.metrics["evaluation_set"] = evaluation_set
+        if not persist:
+            return self.metrics
         self._save()
 
         # Governance: register the artifact (DRAFT in production, auto-approved in dev).
@@ -330,8 +336,24 @@ class EnsembleScorer:
         logger.info(f"[ENSEMBLE] Training complete. Metrics: {self.metrics}")
         return self.metrics
 
+    def _reload_if_deployed(self) -> None:
+        now = time.monotonic()
+        if now - getattr(self, "_checked_at", 0.0) < float(os.getenv("MODEL_RELOAD_SECONDS", "30")):
+            return
+        self._checked_at = now
+        try:
+            stamp = ENSEMBLE_PATH.stat().st_mtime_ns
+        except OSError:
+            return
+        if stamp != getattr(self, "_loaded_stamp", None):
+            if getattr(self, "_loaded_stamp", None) is not None:
+                logger.info("[ENSEMBLE] Serving file changed; reloading")
+                self.is_trained = False
+            self._loaded_stamp = stamp
+
     def predict_proba(self, features: List[float]) -> float:
         """Weighted soft voting across all models."""
+        self._reload_if_deployed()
         if not self.is_trained:
             self._load()
 

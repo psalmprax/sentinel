@@ -34,21 +34,25 @@ class FeatureExtractor:
             "WEB": 0, "MOBILE": 1, "POS": 2, "ATM": 3,
             "USSD": 4, "BANK_TRANSFER": 5, "NIP": 6
         }
-        currency_risk = {
-            "NGN": 0.0, "USD": 0.3, "EUR": 0.3, "GBP": 0.3,
-            "BTC": 0.8, "USDT": 0.7
-        }
+        # Relative to the deployment: the home currency carries no risk, a foreign fiat currency a
+        # little, crypto-assets more.
+        from .fx import normalise_code, reporting_currency
+
+        home = reporting_currency()
+        crypto = {"BTC": 0.8, "ETH": 0.8, "XMR": 0.9, "USDT": 0.7, "USDC": 0.7}
+        code = normalise_code(currency) or home
+        currency_risk_value = 0.0 if code == home else crypto.get(code, 0.3)
 
         return {
             "amount": amount,
-            "amount_log": math.log1p(amount),  # Log-transform for skewed distributions
+            "amount_log": math.log1p(max(amount, 0.0)),  # Log-transform for skewed distributions (refunds can be < 0)
             "amount_normalized": min(amount / 1_000_000, 1.0),  # Normalize to 0-1
             "is_round_amount": 1.0 if amount % 1000 == 0 and amount > 0 else 0.0,
             "is_small_test": 1.0 if amount < 100 else 0.0,
             "is_large": 1.0 if amount > 500_000 else 0.0,
             "channel_code": float(channel_encoding.get(channel.upper(), 7)),
             "is_card_not_present": 1.0 if channel.upper() in ("WEB", "MOBILE", "USSD") else 0.0,
-            "currency_risk": currency_risk.get(currency.upper(), 0.5),
+            "currency_risk": currency_risk_value,
         }
 
     # ──────────────────── Temporal Features ────────────────────
@@ -229,7 +233,7 @@ class FeatureExtractor:
     def get_feature_names(self) -> List[str]:
         """Returns ordered list of feature names for model training."""
         sample = self.extract_all_features(
-            amount=0, currency="NGN", channel="WEB",
+            amount=0, currency="", channel="WEB",
             timestamp=datetime.now(timezone.utc).isoformat(),
             sender_id="X", receiver_id="Y"
         )

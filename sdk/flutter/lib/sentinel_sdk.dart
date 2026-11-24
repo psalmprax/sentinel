@@ -1,6 +1,10 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
+/// SentinelNG client. Requests are plain maps with the API's field names (see the API reference); send only
+/// the fields you have: unset ones take the API's defaults (for example the bank's reporting currency).
+/// Responses include `risk_score`, `recommended_action`, `reason_codes`, `typologies` (most likely first),
+/// `customer_warning`, `policy_blocks` and `hold`.
 class SentinelClient {
   final String apiKey;
   final String baseUrl;
@@ -44,7 +48,8 @@ class SentinelClient {
   // Mobile-specific Liveness Challenge
   Future<Map<String, dynamic>> getLivenessChallenge(String accountId) async {
     final response = await http.post(
-      Uri.parse("$baseUrl/v1/identity/liveness/challenge?account_id=$accountId"),
+      Uri.parse("$baseUrl/v1/identity/liveness/challenge")
+          .replace(queryParameters: {"account_id": accountId}),   // encoded: an ID can't inject parameters
       headers: {
         "X-Sentinel-Key": apiKey,
       },

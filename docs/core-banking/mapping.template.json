@@ -1,0 +1,57 @@
+{
+  "_comment": [
+    "Template for CORE_BANKING_MAPPING. Replace every path, field name and header with the ones in your core",
+    "banking API or, more often, the middleware (ESB, API gateway) in front of it: Finacle, Temenos T24/Transact,",
+    "Oracle Flexcube and BankOne all expose different interfaces, and banks usually wrap them. The names below are",
+    "placeholders, not any vendor's real API. Leave out an operation to use SentinelNG's default contract for it.",
+    "Check the result with GET /v1/admin/integrations/core-banking/mapping and POST .../core-banking/test."
+  ],
+  "headers": {"X-Channel-Id": "SENTINELNG"},
+  "operations": {
+    "restrict": {
+      "method": "POST",
+      "path": "/accounts/{account_id}/restrictions",
+      "body": {"accountNumber": "{account_id}", "restrictionType": "PND", "narration": "{reason}"},
+      "response": {"reference": "data.referenceNumber"}
+    },
+    "lift_restriction": {
+      "method": "DELETE",
+      "path": "/accounts/{account_id}/restrictions/PND",
+      "response": {"reference": "data.referenceNumber"}
+    },
+    "reverse": {
+      "method": "POST",
+      "path": "/transactions/{transaction_id}/reversal",
+      "body": {"reason": "{reason}"},
+      "response": {"reference": "data.reversalReference"}
+    },
+    "contact": {
+      "method": "GET",
+      "path": "/customers/by-account/{account_id}",
+      "response": {"phone": "data.mobileNumber", "email": "data.emailAddress"}
+    },
+    "profile": {
+      "method": "GET",
+      "path": "/customers/by-account/{account_id}",
+      "response": {
+        "account": "data.accountNumber",
+        "account_type": "data.accountCategory",
+        "holder.first_name": "data.firstName",
+        "holder.last_name": "data.lastName",
+        "holder.middle_name": "data.middleName",
+        "holder.birth_date": "data.dateOfBirth",
+        "holder.gender": "data.gender",
+        "holder.tax_number": "data.taxId",
+        "holder.phone.number": "data.mobileNumber",
+        "holder.email": "data.emailAddress",
+        "holder.address.line1": "data.address.street",
+        "holder.address.city": "data.address.city",
+        "holder.address.state": "data.address.state",
+        "holder.address.country": "data.address.countryCode",
+        "holder.identification.type": "data.idType",
+        "holder.identification.number": "data.idNumber",
+        "holder.identification.issue_country": "data.idIssuingCountry"
+      }
+    }
+  }
+}

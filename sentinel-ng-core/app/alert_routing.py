@@ -50,8 +50,8 @@ class AlertRoutingService:
     
     def _load_rules(self):
         try:
-            from sqlmodel import create_engine, Session, select
-            engine = create_engine(self.db_url, echo=False)
+            from sqlmodel import Session, select
+            from .database import engine     # the shared pool, not a new one per call
             
             with Session(engine) as session:
                 rules = session.exec(
@@ -76,10 +76,10 @@ class AlertRoutingService:
         priority: int = 100
     ) -> int:
         import json
-        from sqlmodel import create_engine, Session
+        from sqlmodel import Session
         from datetime import datetime, timezone
         
-        engine = create_engine(self.db_url, echo=False)
+        from .database import engine     # the shared pool, not a new one per call
         
         rule = AlertRoutingRule(
             name=name,
@@ -196,8 +196,8 @@ class AlertRoutingService:
         ]
     
     def delete_rule(self, rule_id: int) -> bool:
-        from sqlmodel import create_engine, Session, select
-        engine = create_engine(self.db_url, echo=False)
+        from sqlmodel import Session, select
+        from .database import engine     # the shared pool, not a new one per call
         
         with Session(engine) as session:
             rule = session.exec(

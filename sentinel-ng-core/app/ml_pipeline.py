@@ -4,6 +4,7 @@ Trains an XGBoost gradient-boosted classifier on transaction data.
 Supports synthetic data generation for bootstrapping.
 """
 import os
+import time
 import json
 import math
 import random
@@ -16,8 +17,8 @@ from pathlib import Path
 logger = logging.getLogger("sentinel.ml.pipeline")
 
 # Model storage path
-MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))
-MODEL_DIR.mkdir(parents=True, exist_ok=True)
+MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))  # nosec B108 - development default; production config refuses /tmp (app/config.py)
+MODEL_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 MODEL_PATH = MODEL_DIR / "fraud_classifier_v1.pkl"
 METADATA_PATH = MODEL_DIR / "model_metadata.json"
 
@@ -195,7 +196,7 @@ class FraudModelTrainer:
         self.trained_at: str | None = None
 
     def train(self, X: List[List[float]], y: List[int], test_size: float = 0.2,
-              data_source: str = "unspecified") -> dict:
+              data_source: str = "unspecified", persist: bool = True) -> dict:
         """
         Train the fraud classifier.
         Tries XGBoost first, falls back to sklearn GradientBoosting.
@@ -218,7 +219,6 @@ class FraudModelTrainer:
                 learning_rate=0.1,
                 scale_pos_weight=len([l for l in y_train if l == 0]) / max(len([l for l in y_train if l == 1]), 1),
                 eval_metric="logloss",
-                use_label_encoder=False,
                 random_state=42
             )
             self.model.fit(X_train, y_train)
@@ -248,8 +248,9 @@ class FraudModelTrainer:
             logger.warning("[ML] Model trained on SYNTHETIC data; scores must be disclosed as such")
         logger.info(f"[ML] Model trained: {self.model_type} | source={data_source} | Metrics: {self.metrics}")
 
-        # Save model
-        self._save_model()
+        # Save model (a challenger trained with persist=False stays in memory until it is promoted)
+        if persist:
+            self._save_model()
 
         return self.metrics
 
@@ -279,8 +280,26 @@ class FraudModelTrainer:
             ]
         }
 
+    def _reload_if_deployed(self) -> None:
+        """A deployment replaces the serving file; every worker picks it up within MODEL_RELOAD_SECONDS."""
+        now = time.monotonic()
+        if now - getattr(self, "_checked_at", 0.0) < float(os.getenv("MODEL_RELOAD_SECONDS", "30")):
+            return
+        self._checked_at = now
+        try:
+            stamp = MODEL_PATH.stat().st_mtime_ns
+        except OSError:
+            return
+        if stamp != getattr(self, "_loaded_stamp", None):
+            self._loaded_stamp = stamp
+            if getattr(self, "_loaded_once", False):
+                logger.info("[ML] Serving model file changed; reloading")
+                self.model = None
+            self._loaded_once = True
+
     def predict_proba(self, features: List[float]) -> float:
         """Returns fraud probability for a single feature vector."""
+        self._reload_if_deployed()
         if self.model is None:
             self._load_model()
 
@@ -298,6 +317,8 @@ class FraudModelTrainer:
 
     def _evaluate(self, X_test: List[List[float]], y_test: List[int]) -> dict:
         """Calculate model performance metrics."""
+        if not X_test:
+            return {"model_type": self.model_type, "test_samples": 0, "note": "no holdout in this training call"}
         if self.model_type == "statistical_fallback":
             predictions = [1 if self.predict_proba(x) > 0.5 else 0 for x in X_test]
         else:

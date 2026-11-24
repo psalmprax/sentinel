@@ -26,7 +26,7 @@ from sqlmodel import Session, select
 
 from .consortium import consortium
 from .lists import EntityType, ListType, list_service
-from .models import AccountProfile, AccountStatus, Action, RiskAssessment, RiskLevel, Transaction
+from .models import AccountProfile, AccountStatus, Action, RiskAssessment, RiskLevel, Transaction, reporting_amount
 from .scorers import Scorer
 from .session_intel import SESSION_REASON_TEXT, customer_warning, latest as latest_session_signals, session_reasons
 
@@ -55,10 +55,54 @@ REASON_TEXT = {
     "SIM_SWAP_DETECTED": "SIM swap detected during the USSD session",
     "SANCTIONED_WALLET_MATCH": "Destination wallet linked to a sanctioned entity",
     "CONSORTIUM_REPORTED": "Party was reported for fraud by other banks in the consortium",
+    "RISKY_OPENING_RECEIVING": "Money is arriving at a new account whose opening showed mule-farm signs",
     "RAPID_PASS_THROUGH": "Money just received from others is being sent straight on (mule layering)",
     "CREDIT_TO_FROZEN_ACCOUNT": "Money is arriving at an account that is frozen",
     "INFLOW_SPIKE_VS_PROFILE": "Incoming amount is far above what this account normally receives",
+    "SANCTIONS_POTENTIAL_MATCH": "Payer or payee name resembles a sanctions designation: held for compliance review",
+    "SANCTIONS_SCREENING_UNAVAILABLE": "Names could not be screened against sanctions lists: held for review",
+    "SANCTIONS_LISTS_NOT_LOADED": "No sanctions list is loaded",
+    "FX_RATE_UNAVAILABLE": "No exchange rate for this currency: amount rules could not be applied",
+    "FX_RATE_STALE": "Converted with an exchange rate older than the allowed age",
+    "SCAM_NARRATIVE": "The payment reference uses wording typical of a scam",
+    "PAYEE_NAME_MISMATCH": "The payee name doesn't match the account holder",
+    "PAYEE_DETAILS_CHANGED": "A payee paid before by name now has different bank details",
+    "REFUND_REQUEST_PATTERN": "Sending on money just received from someone else (reversal scam)",
+    "ESCALATING_PAYMENTS_NEW_PAYEE": "Repeated, growing payments to a recently added payee",
+    "ACCOUNT_DRAIN": "The payment empties most of the account",
+    "CRYPTO_ON_RAMP": "Payment to a crypto-asset exchange or wallet provider",
+    "CROSS_BORDER_NEW_PAYEE": "First payment to a payee abroad",
+    "REQUEST_TO_PAY_NEW_REQUESTER": "Approving a payment request from someone not paid before",
+    "SIM_SWAP_RECENT": "The customer's SIM card was changed recently",
+    "STRUCTURING_BELOW_THRESHOLD": "Repeated payments just under the reporting threshold (structuring)",
+    "ESTABLISHED_PAYEE": "Long-standing payee paid similar amounts before",
+    "PAYEE_ACCOUNT_NOT_FOUND": "The payee-name check says the account doesn't exist",
+    "PAYEE_RISK_HIGH": "The receiving account scores high on a network risk model",
+    "FIRST_EVER_CRYPTO_PAYMENT": "The customer's first payment to a crypto-asset provider",
+    "INVESTMENT_TO_PERSONAL_ACCOUNT": "An investment payment to a personal account",
+    "EARLY_ESCALATION": "Second, much larger payment to a payee first paid this week",
+    "ROUND_TRIP_CYCLE": "Money going back round to an account it came from",
+    "SCATTER_GATHER_PATTERN": "Several accounts fed by one source all paying the same receiver",
+    "FAN_OUT_BURST": "Money split across many new payees in a day",
+    "NEW_ACCOUNT_COLLECTING": "A new account collecting money from many new payers",
+    "INBOUND_FAN_IN": "Money arriving from many new payers in a day",
+    "RECOVERY_HOLD_ACTIVE": "Traced fraud money is held in this account",
+    "REFUND_WITHOUT_RECEIPT": "A 'refund' with no matching payment received",
+    "IMPERSONATING_PAYEE_NAME": "The payee's name claims to be a bank, support desk or authority",
+    "PAYEE_ACCOUNT_LOOKALIKE": "Account number one character off a regular payee's",
+    "AT_LIMIT_PAYMENT": "Payment at the customer's maximum limit",
+    "DICTATED_PAYEE_DETAILS": "Account details typed as if read out by someone else",
+    "HESITATION_ON_PAYMENT": "Long pause on the payment screen",
+    "PAYEE_ADDED_IN_SESSION": "Payee added in the same session as the payment",
 }
+
+# Codes raised outside this module (scorers, onboarding, card and voice checks), for coverage reports.
+# tests/test_global.py checks each one is really raised somewhere in app/.
+EXTERNAL_CODES = {"IMPOSSIBLE_TRAVEL", "POSSIBLE_CARD_TESTING", "BLACKLISTED_TERMINAL", "TERMINAL_LOCATION_MISMATCH",
+                  "ROUND_SUM_STRUCTURING_SUSPICION", "POTENTIAL_AML_LAYERING_PATTERN", "DORMANT_ACCOUNT",
+                  "ONBOARDING_VELOCITY_BURST", "THROWAWAY_EMAIL_DOMAIN", "ANONYMOUS_IP_SOURCE",
+                  "SIM_SWAP_DETECTED", "BVN_VERIFICATION_FAILED", "SANCTIONED_WALLET_MATCH", "CHAIN_INTEL_HIGH_RISK_WALLET",
+                  "HIGH_RISK_CRYPTO_VASP", "KNOWN_MULE_NETWORK_LINK", "BLACKLISTED_IP_GEOGRAPHY", "SANCTIONS_HIT"}
 REASON_TEXT.update(SESSION_REASON_TEXT)
 
 # Points assumed for legacy assessments stored before reasons were recorded.
@@ -72,10 +116,11 @@ NON_REPLAYABLE = {"ML_MODEL_SIGNAL"}
 
 
 POLICY_TEXT = {
-    "NEW_DEVICE_LIMIT": "Held: over the new-device limit (CBN instant-payment rule)",
-    "NEW_ACCOUNT_LIMIT": "Held: over the new-account limit (CBN instant-payment rule)",
+    "NEW_DEVICE_LIMIT": "Held: over the new-device limit (instant-payment controls)",
+    "NEW_ACCOUNT_LIMIT": "Held: over the new-account limit (instant-payment controls)",
     "INSTANT_TRANSFERS_DISABLED": "Held: customer has switched instant transfers off",
     "INSTANT_LIMIT_EXCEEDED": "Held: over the customer's 24-hour instant limit",
+    "NIGHT_LIMIT_EXCEEDED": "Held: over the overnight limit",
 }
 
 
@@ -108,7 +153,9 @@ class Decision:
 # ─────────────────────────────── Context signals ───────────────────────────────
 
 def _cutoff(hours: float) -> str:
-    return (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    from .clock import now
+
+    return (now() - timedelta(hours=hours)).isoformat()
 
 
 PROFILE_ROW_LIMIT = int(__import__("os").getenv("PROFILE_ROW_LIMIT", "500"))
@@ -118,12 +165,11 @@ def behavioural_profile(session: Session, sender_id: str, days: int = 90, limit:
     """The sender's own baseline from their recent history (before this transaction)."""
     limit = limit or PROFILE_ROW_LIMIT
     rows = session.exec(
-        select(Transaction.amount, Transaction.receiver_id, Transaction.channel, Transaction.device_fingerprint,
-               RiskAssessment.created_at)
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.sender_id == sender_id, RiskAssessment.created_at >= _cutoff(days * 24),
+        select(reporting_amount(), Transaction.receiver_id, Transaction.channel, Transaction.device_fingerprint,
+               Transaction.scored_at)
+        .where(Transaction.sender_id == sender_id, Transaction.scored_at >= _cutoff(days * 24),
                or_(Transaction.direction != "inflow", Transaction.direction.is_(None)))
-        .order_by(RiskAssessment.id.desc())
+        .order_by(Transaction.scored_at.desc())
         .limit(limit)
     ).all()
     amounts = [r[0] for r in rows]
@@ -161,20 +207,20 @@ def receiver_fan_in(session: Session, receiver_id: str, hours: int, min_amount: 
 
     Only first-time relationships count: a shop or utility is paid by many repeat
     customers, while a mule collection account is paid by many strangers at once.
+    One query: the window is a range on (receiver_id, scored_at) and "paid before?" is one probe of
+    (sender_id, receiver_id, scored_at) per payer, so a hub's older history is never read.
     """
+    from sqlalchemy import and_, exists
+    from sqlalchemy.orm import aliased
+
     cutoff = _cutoff(hours)
-    base = (
-        select(Transaction.sender_id)
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.receiver_id == receiver_id)
-    )
-    recent = set(session.exec(base.where(RiskAssessment.created_at >= cutoff, Transaction.amount >= min_amount)
-                              .distinct()).all())
-    if not recent:
-        return 0
-    earlier = set(session.exec(base.where(RiskAssessment.created_at < cutoff,
-                                          Transaction.sender_id.in_(list(recent))).distinct()).all())
-    return len(recent - earlier)
+    earlier = aliased(Transaction)
+    paid_before = exists().where(and_(earlier.sender_id == Transaction.sender_id,
+                                      earlier.receiver_id == receiver_id, earlier.scored_at < cutoff))
+    return int(session.exec(
+        select(func.count(func.distinct(Transaction.sender_id)))
+        .where(Transaction.receiver_id == receiver_id, Transaction.scored_at >= cutoff,
+               reporting_amount() >= min_amount, ~paid_before)).one() or 0)
 
 
 def lock_customer(session: Session, account_id: str) -> None:
@@ -199,19 +245,17 @@ def lock_customer(session: Session, account_id: str) -> None:
 def recent_inflows(session: Session, account_id: str, minutes: int) -> Tuple[float, int]:
     """Total received by ``account_id`` inside the window, and from how many distinct payers."""
     row = session.exec(
-        select(func.coalesce(func.sum(Transaction.amount), 0.0), func.count(func.distinct(Transaction.sender_id)))
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.receiver_id == account_id, RiskAssessment.created_at >= _cutoff(minutes / 60))
+        select(func.coalesce(func.sum(reporting_amount()), 0.0), func.count(func.distinct(Transaction.sender_id)))
+        .where(Transaction.receiver_id == account_id, Transaction.scored_at >= _cutoff(minutes / 60))
     ).one()
     return float(row[0] or 0.0), int(row[1] or 0)
 
 
 def inflow_profile(session: Session, account_id: str, days: int = 90, limit: int = 500) -> Dict[str, Any]:
     amounts = [a for a in session.exec(
-        select(Transaction.amount)
-        .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.receiver_id == account_id, RiskAssessment.created_at >= _cutoff(days * 24))
-        .order_by(RiskAssessment.id.desc()).limit(limit)).all()]
+        select(reporting_amount())
+        .where(Transaction.receiver_id == account_id, Transaction.scored_at >= _cutoff(days * 24))
+        .order_by(Transaction.scored_at.desc()).limit(limit)).all()]
     n = len(amounts)
     mean = sum(amounts) / n if n else 0.0
     std = math.sqrt(sum((a - mean) ** 2 for a in amounts) / n) if n > 1 else 0.0
@@ -226,9 +270,8 @@ def paid_before(session: Session, sender_id: str, receiver_id: str) -> bool:
 def sender_velocity(session: Session, sender_id: str, hours: int) -> int:
     return session.exec(
         select(func.count())
-        .select_from(RiskAssessment)
-        .join(Transaction, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.sender_id == sender_id, RiskAssessment.created_at >= _cutoff(hours))
+        .select_from(Transaction)
+        .where(Transaction.sender_id == sender_id, Transaction.scored_at >= _cutoff(hours))
     ).one()
 
 
@@ -308,8 +351,419 @@ def replay(amount: float, reasons: List[Dict[str, Any]], rules: Dict[str, Any]) 
     score = max(0.0, min(100.0, score))
     if hard_stop:
         score = max(score, rules["auto_freeze_score"])
+    if any(r["code"] in REVIEW_FLOOR_CODES | COMPLIANCE_HOLD_CODES for r in reasons):
+        score = max(score, rules["review_threshold_score"])
     level, action = recommend(score, rules)
+    level, action = _apply_floors(score, reasons, rules, level, action)
     return round(score, 2), level, action
+
+
+# Signals that mean the payment could not be assessed properly: never below manual review.
+REVIEW_FLOOR_CODES = {"FX_RATE_UNAVAILABLE", "SANCTIONS_SCREENING_UNAVAILABLE", "RECOVERY_HOLD_ACTIVE"}
+# Compliance stops: held for an analyst whatever the score. Step-up authentication can't clear them,
+# because the customer proving who they are says nothing about who they are paying.
+COMPLIANCE_HOLD_CODES = {"SANCTIONS_POTENTIAL_MATCH"}
+
+
+def _apply_floors(score: float, reasons: List[Dict[str, Any]], rules: Dict[str, Any],
+                  level: RiskLevel, action: Action) -> Tuple[RiskLevel, Action]:
+    codes = {r["code"] for r in reasons}
+    if codes & COMPLIANCE_HOLD_CODES and action != Action.FREEZE:
+        return (RiskLevel.HIGH if level in (RiskLevel.LOW, RiskLevel.MEDIUM) else level), Action.REVIEW
+    return level, action
+
+
+def _in_reporting_currency(txn: Transaction, reasons: List[Dict[str, Any]]) -> Transaction:
+    """The payment as the rules see it: its amount in the reporting currency.
+
+    Records the converted amount on the stored transaction (``base_amount``), so profiles,
+    velocity and fan-in sums compare like with like. With no published rate the amount is
+    left as sent and the payment goes to review (FX_RATE_UNAVAILABLE): scoring EUR 9,000
+    against naira thresholds would wave it through as small.
+    """
+    from .fx import fx_service, normalise_code
+
+    conversion = fx_service.convert(txn.amount, txn.currency)
+    if conversion is None:
+        reasons.append(_reason("FX_RATE_UNAVAILABLE", 0, detail=(
+            f"No exchange rate from {normalise_code(txn.currency)} to the reporting currency; amount rules "
+            "could not be applied, so the payment needs review. Publish rates at /v1/admin/fx/rates.")))
+        return txn
+    if isinstance(txn, Transaction):
+        txn.base_amount = round(conversion.amount, 4)
+        txn.base_currency = conversion.currency
+        txn.fx_rate = conversion.rate
+    if conversion.rate == 1.0 and normalise_code(txn.currency) == conversion.currency:
+        return txn
+    if conversion.stale:
+        reasons.append(_reason("FX_RATE_STALE", 5, detail=(
+            f"Converted at a rate published {conversion.as_of[:16] if conversion.as_of else 'at an unknown time'}, "
+            "older than FX_MAX_AGE_HOURS")))
+    data = txn.model_dump()
+    data.update(amount=conversion.amount, currency=conversion.currency, base_amount=conversion.amount,
+                base_currency=conversion.currency, fx_rate=conversion.rate)
+    return Transaction(**{k: v for k, v in data.items() if k in Transaction.model_fields})
+
+
+def _sanctions_reasons(session: Session, txn: Transaction, rules: Dict[str, Any]) -> List[Dict[str, Any]]:
+    import os
+
+    from .sanctions import screen_payment
+
+    try:
+        hits, loaded = screen_payment(session, txn, float(rules.get("sanctions_match_threshold", 88)))
+    except Exception as exc:
+        logger.error("Sanctions screening failed: %s", exc)
+        hits, loaded = [], None
+    if loaded is None or (not loaded and os.getenv("ENV", "development").lower() == "production"):
+        return [_reason("SANCTIONS_SCREENING_UNAVAILABLE", 0, detail=(
+            "Payer/payee names could not be screened (no sanctions list loaded or screening failed); "
+            "held for review. Load lists at /v1/admin/sanctions/lists."))]
+    if not loaded:
+        return [_reason("SANCTIONS_LISTS_NOT_LOADED", 0, detail="No sanctions list is loaded (development)")]
+    out = []
+    for hit in hits[:3]:
+        out.append(_reason("SANCTIONS_POTENTIAL_MATCH", 40, detail=(
+            f"{hit['role'].capitalize()} '{hit['party_name']}' resembles {hit['source']} designation "
+            f"'{hit['listed_name']}' (ref {hit['ref']}, {hit['score']:.0f}% similar"
+            + (f", {hit['programs']}" if hit.get("programs") else "") + ")")))
+    return out
+
+
+CRYPTO_MCCS = {"6051"}  # quasi-cash, including crypto-asset purchases
+
+
+def scam_signals(session: Session, txn: Transaction, rules: Dict[str, Any], profile: Dict[str, Any],
+                 inflow: bool, receiver_allowed: bool, existing: set) -> List[Dict[str, Any]]:
+    """Signals for the scam typologies in app.typologies that the core rules don't already raise."""
+    from .fx import money
+    from .typologies import NARRATIVE_POINTS, narration_signals
+
+    out: List[Dict[str, Any]] = []
+    new_payee = txn.receiver_id not in profile.get("known_receivers", set())
+
+    # Traced fraud money is blocked in this account (funds trace): money leaving it needs review
+    if not inflow:
+        from .funds_tracer import active_holds
+
+        holds = active_holds(session, txn.sender_id)
+        if holds:
+            out.append(_reason("RECOVERY_HOLD_ACTIVE", 0, detail=(
+                f"{money(sum(h.amount for h in holds))} of traced fraud money is held in this account "
+                f"(trace of {holds[0].origin_transaction_id}) until {holds[0].expires_at[:10]}")))
+
+    # Scam wording in the reference, in any of the lexicon's languages (urgency is SOCIAL_ENGINEERING_MARKER)
+    narrative_points = 0.0
+    for family, words in narration_signals(txn.description):
+        if family == "URGENCY":
+            continue
+        points = min(NARRATIVE_POINTS.get(family, 10), max(0.0, 35 - narrative_points))
+        narrative_points += points
+        reason = _reason("SCAM_NARRATIVE", points, detail=f"Reference contains '{words}' "
+                         f"({family.replace('_', ' ').lower()} scam wording)")
+        reason["family"] = family
+        out.append(reason)
+    if inflow:
+        out.extend(_inbound_mule_signals(session, txn, rules))
+        return out
+    if receiver_allowed:
+        return out
+
+    # The bank's own payee-name check (CoP / VoP / NIP name inquiry)
+    verdict = getattr(txn, "payee_name_verdict", None)
+    if verdict == "NO_MATCH":
+        out.append(_reason("PAYEE_NAME_MISMATCH", 30, detail="The name the customer entered doesn't match the "
+                           "account holder's name (payee-name check)"))
+    elif verdict == "CLOSE_MATCH":
+        out.append(_reason("PAYEE_NAME_MISMATCH", 10, detail="The payee name only partly matches the account holder"))
+    elif verdict == "ACCOUNT_NOT_FOUND":
+        out.append(_reason("PAYEE_ACCOUNT_NOT_FOUND", 30, detail="The payee-name check says this account doesn't "
+                           "exist: the details are wrong or were changed by someone else"))
+
+    # Receiving-account risk from a network or consortium model (the strongest early scam signal:
+    # it sees the payee's activity across banks, which the sending bank can't)
+    payee_risk = getattr(txn, "payee_risk_score", None)
+    if payee_risk is not None and payee_risk >= 40:
+        points = 35 if payee_risk >= 80 else 20 if payee_risk >= 60 else 10
+        out.append(_reason("PAYEE_RISK_HIGH", points, detail=f"The receiving account scores {payee_risk:.0f}/100 "
+                           "on the network's receiving-account risk model"))
+
+    # "Refund" with nothing to refund: the 'sent to you by mistake' message was fake (M-Pesa, NIP, UPI)
+    narrative_families = {r.get("family") for r in out}
+    if "REFUND" in narrative_families:
+        week = _cutoff(7 * 24)
+        received = session.exec(
+            select(func.count()).select_from(Transaction)
+            .where(Transaction.receiver_id == txn.sender_id, Transaction.scored_at >= week,
+                   or_(Transaction.sender_id == txn.receiver_id,
+                       func.abs(reporting_amount() - txn.amount) <= 0.02 * txn.amount))).one()
+        if not received:
+            out.append(_reason("REFUND_WITHOUT_RECEIPT", 25, detail="A 'refund' or 'reversal', but no matching "
+                               "payment arrived this week: the 'sent by mistake' message may be fake"))
+
+    # A payee name that claims to be a bank, support desk or authority
+    payee_name = getattr(txn, "receiver_name", None)
+    if payee_name:
+        from .typologies import impersonation_terms
+
+        claimed = impersonation_terms(payee_name)
+        if claimed:
+            risky = getattr(txn, "payee_account_type", None) == "personal" or \
+                getattr(txn, "initiation", None) == "request_to_pay"
+            if risky or new_payee:
+                out.append(_reason("IMPERSONATING_PAYEE_NAME", 25 if risky else 10, detail=(
+                    f"The payee calls itself '{claimed}'" + (" but it is a personal account" if
+                    getattr(txn, "payee_account_type", None) == "personal" else "")
+                    + ": banks, support desks and authorities don't collect money this way")))
+
+    # Invoice / mandate redirection: a payee the customer pays by name, now at a different account
+    name = getattr(txn, "receiver_name", None)
+    if name and new_payee:
+        from .sanctions import normalise_name
+
+        wanted = normalise_name(name, entity=True)
+        previous = session.exec(
+            select(Transaction.receiver_id, Transaction.receiver_name)
+            .where(Transaction.sender_id == txn.sender_id, Transaction.receiver_name.is_not(None),
+                   Transaction.receiver_id != txn.receiver_id, Transaction.transaction_id != txn.transaction_id)
+            .limit(500)).all()
+        if wanted and any(normalise_name(n, entity=True) == wanted for _, n in previous):
+            out.append(_reason("PAYEE_DETAILS_CHANGED", 35, detail=f"'{name}' has been paid before at a different "
+                               "account: the bank details have changed (invoice redirection pattern)"))
+
+    amount_floor = float(rules.get("amount_spike_min_amount", 0) or 0)
+
+    # 'Sent by mistake, please send it back' to someone else: an outflow to a new payee matching a recent inflow
+    if new_payee and txn.amount >= amount_floor:
+        since = _cutoff(72)
+        recent_in = session.exec(
+            select(reporting_amount(), Transaction.sender_id)
+            .where(Transaction.receiver_id == txn.sender_id, Transaction.scored_at >= since)
+            .limit(200)).all()
+        if any(abs(a - txn.amount) <= 0.02 * max(a, 1.0) and payer != txn.receiver_id for a, payer in recent_in):
+            out.append(_reason("REFUND_REQUEST_PATTERN", 30, detail="This payment matches money just received from "
+                               "someone else, but goes to a different account (reversal / overpayment scam)"))
+
+    history = [] if new_payee else session.exec(
+        select(reporting_amount(), Transaction.scored_at)
+        .where(Transaction.sender_id == txn.sender_id, Transaction.receiver_id == txn.receiver_id)
+        .order_by(Transaction.scored_at).limit(200)).all()
+
+    # Romance, investment and task scams: a payee first paid in the last 30 days, and each payment
+    # clearly bigger than the one before (chance rises are small; scams grow by half or more)
+    if len(history) >= 2 and history[0][1] >= _cutoff(30 * 24):
+        amounts = [a for a, _ in history] + [txn.amount]
+        tail = amounts[-3:]
+        growing = all(b >= 1.25 * a for a, b in zip(tail, tail[1:]))
+        total = sum(amounts)
+        mean = profile.get("mean_amount") or 0.0
+        if growing and total >= max(3 * mean, 3 * amount_floor):
+            out.append(_reason("ESCALATING_PAYMENTS_NEW_PAYEE", 25, detail=(
+                f"Payment {len(amounts)} to a payee first paid in the last 30 days, each much larger than the last "
+                f"({money(total)} in total)")))
+
+    # An established relationship lowers the risk of a large payment (rent to the same landlord):
+    # paid at least three times over a month or more, and not much more than before.
+    if len(history) >= 3 and history[0][1] < _cutoff(30 * 24) and txn.amount <= 2 * max(a for a, _ in history) \
+            and not ({"PAYEE_NAME_MISMATCH", "PAYEE_DETAILS_CHANGED"} & {r["code"] for r in out}):
+        out.append(_reason("ESTABLISHED_PAYEE", -15, detail=f"Paid {len(history)} times since "
+                           f"{str(history[0][1])[:10]}, for similar amounts"))
+
+    # Structuring: repeated amounts just under the market's reporting threshold
+    from .jurisdictions import get_jurisdiction
+
+    limit = float(get_jurisdiction().large_transaction_threshold or 0)
+    if limit and 0.9 * limit <= txn.amount < limit:
+        near = session.exec(
+            select(func.count()).select_from(Transaction)
+            .where(Transaction.sender_id == txn.sender_id, Transaction.scored_at >= _cutoff(7 * 24),
+                   reporting_amount() >= 0.9 * limit, reporting_amount() < limit)).one()
+        if near >= 1:
+            out.append(_reason("STRUCTURING_BELOW_THRESHOLD", 25, detail=(
+                f"{near + 1} payments in 7 days just under the {money(limit)} reporting threshold")))
+
+    # Emptying the account (safe-account scams, takeover cash-out)
+    balance = getattr(txn, "sender_balance", None)
+    if balance and balance > 0 and txn.amount >= 0.8 * balance and txn.amount >= amount_floor:
+        out.append(_reason("ACCOUNT_DRAIN", 20, detail=f"Moves {txn.amount / balance:.0%} of the available balance"))
+
+    # Crypto on-ramp to a new payee (investment scams, cash-out)
+    if (getattr(txn, "vasp_name", None) or (getattr(txn, "mcc", None) or "") in CRYPTO_MCCS) and (
+            new_payee or "AMOUNT_SPIKE_VS_PROFILE" in existing):
+        out.append(_reason("CRYPTO_ON_RAMP", 15, detail="Payment to a crypto-asset exchange or wallet provider"
+                           + (f" ({txn.vasp_name})" if getattr(txn, "vasp_name", None) else "")))
+
+    crypto = bool(getattr(txn, "vasp_name", None) or (getattr(txn, "mcc", None) or "") in CRYPTO_MCCS)
+    if crypto:
+        earlier_crypto = session.exec(
+            select(Transaction.transaction_id).where(
+                Transaction.sender_id == txn.sender_id, Transaction.transaction_id != txn.transaction_id,
+                or_(Transaction.vasp_name.is_not(None), Transaction.mcc.in_(list(CRYPTO_MCCS)))).limit(1)).first()
+        if earlier_crypto is None and profile.get("count", 0) >= 3:
+            out.append(_reason("FIRST_EVER_CRYPTO_PAYMENT", 10, detail="The customer's first payment to a crypto-asset "
+                               "provider (investment scams often start with one)"))
+
+    # "Investment" money into a personal account: real investment firms use business accounts
+    investment_wording = any(r.get("family") == "INVESTMENT" for r in out)
+    if getattr(txn, "payee_account_type", None) == "personal" and (investment_wording or crypto):
+        out.append(_reason("INVESTMENT_TO_PERSONAL_ACCOUNT", 20, detail="An investment payment to a personal "
+                           "account: regulated firms take investments into business accounts"))
+
+    # An account number one character off a regular payee's (lookalike paybill / till, typo-squatted IBAN)
+    if new_payee and len(txn.receiver_id) >= 6:
+        from rapidfuzz.distance import DamerauLevenshtein
+
+        regulars = session.exec(
+            select(Transaction.receiver_id)
+            .where(Transaction.sender_id == txn.sender_id, Transaction.receiver_id != txn.receiver_id)
+            .group_by(Transaction.receiver_id).having(func.count() >= 2).limit(200)).all()
+        twin = next((r for r in regulars if len(r) == len(txn.receiver_id)
+                     and DamerauLevenshtein.distance(r, txn.receiver_id) == 1), None)
+        if twin:
+            out.append(_reason("PAYEE_ACCOUNT_LOOKALIKE", 25, detail=f"This account number is one character "
+                               f"different from {twin}, which the customer pays regularly"))
+
+    # Pushed to the limit: coached victims are told to send the most they can in one go
+    limit = float(rules.get("instant_limit_individual", 0) or 0)
+    if limit and new_payee and 0.95 * limit <= txn.amount <= limit:
+        out.append(_reason("AT_LIMIT_PAYMENT", 10, detail="The payment is at the customer's maximum instant limit"))
+
+    # Early escalation: the second, much bigger payment to a payee first paid this week, with an
+    # investment context (the third payment is caught by ESCALATING_PAYMENTS_NEW_PAYEE)
+    if len(history) == 1 and history[0][1] >= _cutoff(7 * 24) and txn.amount >= 1.5 * history[0][0] and (
+            crypto or investment_wording or getattr(txn, "payee_account_type", None) == "personal"
+            or (payee_risk or 0) >= 40):
+        out.append(_reason("EARLY_ESCALATION", 15, detail=f"Second payment to a payee first paid this week, "
+                           f"{txn.amount / max(history[0][0], 1):.1f}x the first"))
+
+    # Laundering motifs (the patterns public AML benchmarks plant): round trips, scatter-gather, fan-out
+    if rules.get("graph_motifs_enabled", True):
+        out.extend(_motif_signals(session, txn, amount_floor))
+
+    # New payee abroad
+    country = getattr(txn, "receiver_country", None)
+    if country and new_payee:
+        from .jurisdictions import get_jurisdiction
+
+        home = set(get_jurisdiction().countries)
+        if home and country not in home:
+            out.append(_reason("CROSS_BORDER_NEW_PAYEE", 10, detail=f"First payment to this payee, in {country}"))
+
+    # Approving a payment request from a new requester (UPI collect, Pix cobranca, request-to-pay)
+    if getattr(txn, "initiation", None) == "request_to_pay" and new_payee:
+        out.append(_reason("REQUEST_TO_PAY_NEW_REQUESTER", 20, detail="The customer is approving a payment request "
+                           "from someone they haven't paid before ('approve to receive money' scam)"))
+
+    # Operator SIM-swap check
+    if getattr(txn, "sender_phone", None) and rules.get("sim_swap_check_enabled", True):
+        from .telco_signals import recent_sim_swap
+
+        check = recent_sim_swap(txn.sender_phone)
+        if check["available"] and check["swapped"]:
+            points = 40 if (new_payee or "NEW_DEVICE_FOR_CUSTOMER" in existing) else 25
+            out.append(_reason("SIM_SWAP_RECENT", points, detail=f"The customer's SIM was changed in the last "
+                               f"{check['max_age_hours']} hours (mobile operator)"))
+    return out
+
+
+def _payers(session: Session, account: str, since: str, limit: int = 50) -> List[Tuple[str, float]]:
+    return list(session.exec(
+        select(Transaction.sender_id, reporting_amount())
+        .where(Transaction.receiver_id == account, Transaction.scored_at >= since)
+        .order_by(Transaction.scored_at.desc()).limit(limit)).all())
+
+
+def _payers_many(session: Session, accounts, since: str, limit: int) -> Dict[str, set]:
+    """_payers for several accounts in one query: each account's latest `limit` payers (same semantics)."""
+    accounts = list(dict.fromkeys(accounts))
+    if not accounts:
+        return {}
+    rank = func.row_number().over(partition_by=Transaction.receiver_id,
+                                  order_by=Transaction.scored_at.desc()).label("rank")
+    ranked = (select(Transaction.receiver_id.label("account"), Transaction.sender_id.label("payer"), rank)
+              .where(Transaction.receiver_id.in_(accounts), Transaction.scored_at >= since)).subquery()
+    found: Dict[str, set] = {a: set() for a in accounts}
+    for account, payer in session.exec(select(ranked.c.account, ranked.c.payer).where(ranked.c.rank <= limit)).all():
+        found[account].add(payer)
+    return found
+
+
+def _motif_signals(session: Session, txn: Transaction, amount_floor: float) -> List[Dict[str, Any]]:
+    """Laundering shapes around this payment, from stored payments (bounded queries, 7-day window)."""
+    out: List[Dict[str, Any]] = []
+    since = _cutoff(7 * 24)
+    sender, receiver = txn.sender_id, txn.receiver_id
+    payers_of_sender = {p for p, _ in _payers(session, sender, since)}
+    # Round trip: the money comes back to whoever sent it (receiver -> sender, or receiver -> X -> sender)
+    cycle = receiver in payers_of_sender
+    if not cycle:
+        middles = list(payers_of_sender)[:20]
+        cycle = any(receiver in payers for payers in _payers_many(session, middles, since, 20).values())
+    if cycle and txn.amount >= amount_floor:
+        out.append(_reason("ROUND_TRIP_CYCLE", 25, detail="Money is going back round to an account it came from "
+                           "(a cycle of payments within 7 days: layering)"))
+    # Scatter-gather: one source paid several accounts which now all pay the same receiver
+    gather_since = _cutoff(72)
+    payers_of_receiver = {p for p, _ in _payers(session, receiver, gather_since)} | {sender}
+    if len(payers_of_receiver) >= 3:
+        sources: Dict[str, int] = {}
+        for payers in _payers_many(session, list(payers_of_receiver)[:25], gather_since, 20).values():
+            for g in payers:
+                if g != receiver:
+                    sources[g] = sources.get(g, 0) + 1
+        top = max(sources.values(), default=0)
+        if top >= 3:
+            out.append(_reason("SCATTER_GATHER_PATTERN", 30, detail=f"{top} accounts paid by one source are all paying "
+                               "this receiver within 72 hours (scatter-gather layering)"))
+    # Fan-out burst: splitting money across many new payees in a day
+    day = _cutoff(24)
+    recent = session.exec(
+        select(Transaction.receiver_id)
+        .where(Transaction.sender_id == sender, Transaction.scored_at >= day).distinct().limit(100)).all()
+    targets = set(recent) | {receiver}
+    if len(targets) >= 6:
+        older = set(session.exec(
+            select(Transaction.receiver_id)
+            .where(Transaction.sender_id == sender, Transaction.scored_at < day,
+                   Transaction.receiver_id.in_(list(targets))).distinct()).all())
+        new_targets = targets - older
+        if len(new_targets) >= 6:
+            out.append(_reason("FAN_OUT_BURST", 20, detail=f"Paid {len(new_targets)} new payees in 24 hours "
+                               "(splitting money across accounts)"))
+    return out
+
+
+def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Receiving-bank checks on money arriving for our customer. Mule accounts pass money on within
+    hours, so they must be caught on the inbound payment itself."""
+    from .payment_controls import PaymentPreference
+
+    out: List[Dict[str, Any]] = []
+    account = txn.receiver_id
+    day = _cutoff(24)
+    payers = _payers(session, account, day, 200)
+    distinct = {p for p, _ in payers} | {txn.sender_id}
+    known = set(session.exec(
+        select(Transaction.sender_id)
+        .where(Transaction.receiver_id == account, Transaction.scored_at < day,
+               Transaction.sender_id.in_(list(distinct))).distinct()).all())
+    new_payers = distinct - known
+    from .onboarding_intel import RISKY_OPENING_SCORE, opening_risk
+
+    pref = session.get(PaymentPreference, account)
+    young = bool(pref and pref.opened_at and pref.opened_at >= _cutoff(90 * 24))
+    opening = opening_risk(session, account) if young else None
+    if opening and opening["score"] >= RISKY_OPENING_SCORE:
+        out.append(_reason("RISKY_OPENING_RECEIVING", 20, detail=(
+            f"Money is arriving at an account opened {opening['opened_at'][:10]} whose opening was flagged "
+            f"({', '.join(opening['flags'][:3]) or 'high risk'})")))
+    received = sum(a for _, a in payers) + txn.amount
+    if young and len(new_payers) >= 3 and received >= float(rules.get("pass_through_min_amount", 0) or 0):
+        out.append(_reason("NEW_ACCOUNT_COLLECTING", 25, detail=f"An account opened in the last 90 days has received "
+                           f"money from {len(new_payers)} new payers today: the shape of a mule account"))
+    elif len(new_payers) >= 5:
+        out.append(_reason("INBOUND_FAN_IN", 15, detail=f"Money from {len(new_payers)} new payers in 24 hours"))
+    return out
 
 
 # ─────────────────────────────── Pipeline ───────────────────────────────
@@ -321,6 +775,7 @@ class DecisionEngine:
     def decide(self, session: Session, txn: Transaction, rules: Dict[str, Any],
                shadow_rules: Optional[Dict[str, Any]] = None, evaluate_policy: bool = True) -> Decision:
         reasons: List[Dict[str, Any]] = []
+        txn = _in_reporting_currency(txn, reasons)
         inflow = (getattr(txn, "direction", None) or "outflow") == "inflow"
         lock_customer(session, txn.receiver_id if inflow else txn.sender_id)
         sender = session.get(AccountProfile, txn.sender_id)
@@ -366,13 +821,13 @@ class DecisionEngine:
         if inflow and rules.get("profile_anomaly_enabled", True):
             ip = inflow_profile(session, txn.receiver_id)
             if ip["count"] >= 5 and txn.amount > max(ip["mean_amount"] + 3 * ip["std_amount"], 3 * ip["mean_amount"]) \
-                    and txn.amount > 50_000:
+                    and txn.amount > rules["inflow_spike_min_amount"]:
                 reasons.append(_reason("INFLOW_SPIKE_VS_PROFILE", 15, detail=
                                        f"Incoming amount is {txn.amount / ip['mean_amount']:.1f}x this account's "
                                        f"average receipt of {ip['mean_amount']:,.0f}"))
         if not inflow and rules.get("profile_anomaly_enabled", True):
             n, mean, std = profile["count"], profile["mean_amount"], profile["std_amount"]
-            if n >= 5 and txn.amount > max(mean + 3 * std, 2 * mean) and txn.amount > 10_000:
+            if n >= 5 and txn.amount > max(mean + 3 * std, 2 * mean) and txn.amount > rules["amount_spike_min_amount"]:
                 ratio = txn.amount / mean if mean else 0
                 reasons.append(_reason("AMOUNT_SPIKE_VS_PROFILE", 20,
                                        detail=f"Amount is {ratio:.1f}x this customer's average of {mean:,.0f}"))
@@ -395,9 +850,11 @@ class DecisionEngine:
         # 6a. Rapid pass-through: money received from others moving straight back out (layering)
         if not inflow and not receiver_allowed:
             received, payers = recent_inflows(session, txn.sender_id, int(rules["pass_through_window_minutes"]))
-            if received >= 50_000 and txn.amount >= 0.7 * received:
+            if received >= rules["pass_through_min_amount"] and txn.amount >= 0.7 * received:
+                from .fx import money
+
                 reasons.append(_reason("RAPID_PASS_THROUGH", 25 if payers < 3 else 35, detail=
-                                       f"NGN {received:,.0f} received from {payers} account{'s' if payers != 1 else ''} "
+                                       f"{money(received)} received from {payers} account{'s' if payers != 1 else ''} "
                                        f"in the last {int(rules['pass_through_window_minutes'])} min; "
                                        f"{txn.amount / received:.0%} of it is being sent on"))
 
@@ -411,12 +868,26 @@ class DecisionEngine:
                 if hit["role"] == "receiver" and receiver_allowed:
                     continue
                 n_banks = len(hit["reporters"])
+                # Network score 0-100 (confidence, category, age, reporter track record) -> up to 40 points
+                points = round(40 * hit["score"] / 100)
+                if points < 5:
+                    continue                                   # old or discredited reports alone add nothing
                 reasons.append(_reason(
-                    "CONSORTIUM_REPORTED", min(40, 20 + 10 * (n_banks - 1)),
+                    "CONSORTIUM_REPORTED", points,
                     detail=f"{hit['role'].capitalize()} reported as {' / '.join(c.replace('_', ' ') for c in hit['categories'])} "
-                           f"by {n_banks} other bank{'s' if n_banks != 1 else ''} (latest {hit['latest'][:10]})"))
+                           f"by {n_banks} other bank{'s' if n_banks != 1 else ''} (latest {hit['latest'][:10]}; "
+                           f"network score {hit['score']}/100)"))
 
-        # 7. Screening (PEP / sanctions / known-fraud screening runs in the base rules, step 3)
+        # 6c. Scam typology signals (each needs data the bank may or may not send; skipped when absent)
+        if rules.get("scam_signals_enabled", True):
+            reasons.extend(scam_signals(session, txn, rules, profile, inflow, receiver_allowed,
+                                        {r["code"] for r in reasons}))
+
+        # 7. Screening: payer and payee names against the sanctions lists (account-level PEP / sanctions /
+        #    known-fraud screening runs in the base rules, step 3)
+        if rules.get("sanctions_screening_enabled", True) and (getattr(txn, "sender_name", None)
+                                                              or getattr(txn, "receiver_name", None)):
+            reasons.extend(_sanctions_reasons(session, txn, rules))
         for hit in watched:
             reasons.append(_reason("WATCHLIST_MATCH", 15,
                                    detail=f"{hit['role'].capitalize()} {hit['value']} is on a watch list"
@@ -469,7 +940,10 @@ class DecisionEngine:
 
             pref = session.get(PaymentPreference, txn.sender_id)
             language = (pref.language if pref and pref.language else None) or (signals or {}).get("language")
-            decision.customer_warning = customer_warning(decision.reasons, decision.action.value, language)
+            from .warning_lab import assign
+
+            decision.customer_warning = assign(customer_warning(decision.reasons, decision.action.value, language),
+                                               txn.sender_id)
 
         # 8b. Shadow: thresholds-only candidates are replayed; anything touching signal logic is re-run in full.
         if shadow_rules and needs_full_rerun(rules, shadow_rules):
@@ -495,7 +969,10 @@ class DecisionEngine:
                 shadow_rules: Optional[Dict], hard_stop: bool) -> Decision:
         if hard_stop:
             score = max(score, rules["auto_freeze_score"])
+        if any(r["code"] in REVIEW_FLOOR_CODES | COMPLIANCE_HOLD_CODES for r in reasons):
+            score = max(score, rules["review_threshold_score"])
         level, action = recommend(score, rules)
+        level, action = _apply_floors(score, reasons, rules, level, action)
         flags = []
         for r in reasons:
             if r["points"] >= 0 or r["code"] == "ALLOWLISTED_BENEFICIARY":

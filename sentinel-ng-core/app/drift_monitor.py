@@ -216,7 +216,7 @@ class DriftMonitor:
 
         from .decisioning import stored_reasons
         from .model_registry import ModelVersion, featurize, feature_names
-        from .models import RiskAssessment, Transaction
+        from .models import RiskAssessment, Transaction, amount_in_reporting
 
         mv = session.exec(select(ModelVersion).where(ModelVersion.status == "champion")).first()
         if mv is None:
@@ -238,7 +238,7 @@ class DriftMonitor:
                     "window_size": len(rows), "needed": 50}
         served: Dict[str, List[float]] = {n: [] for n in drift["edges"]}
         for assessment, txn in rows:
-            vector = featurize(txn.amount, txn.timestamp, txn.channel, stored_reasons(assessment), codes)
+            vector = featurize(amount_in_reporting(txn), txn.timestamp, txn.channel, stored_reasons(assessment), codes)
             for name, value in zip(names, vector):
                 if name in served:
                     served[name].append(value)

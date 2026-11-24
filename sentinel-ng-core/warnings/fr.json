@@ -1,0 +1,102 @@
+{
+ "language": "fr",
+ "name": "French",
+ "status": "draft",
+ "reviewed_by": null,
+ "note": "Draft by SentinelNG. A native speaker on the bank's fraud or customer team must review it and set status to \"reviewed\" and reviewed_by before production uses it. Written in standard French for West and Central Africa; adapt vocabulary per market.",
+ "direction": "ltr",
+ "ussd_options": {
+  "cancel": "Annuler",
+  "continue": "Continuer"
+ },
+ "templates": [
+  {
+   "code": "REMOTE_ACCESS",
+   "title": "Quelqu'un peut voir ou contrôler votre téléphone",
+   "message": "Une application de partage d'écran ou de contrôle à distance est active. Votre banque ne vous demandera jamais de l'installer ni de partager votre écran. Fermez-la et raccrochez avant de continuer.",
+   "confirm_label": "J'ai compris, continuer",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : une appli de partage d'écran est active sur votre téléphone. Nous ne demandons jamais de l'installer. Raccrochez et fermez-la avant de payer."
+  },
+  {
+   "code": "SAFE_ACCOUNT_CALL",
+   "title": "Quelqu'un vous demande d'envoyer cet argent ?",
+   "message": "Des fraudeurs se font passer pour la banque, la police, une administration ou un proche, et vous pressent de déplacer votre argent vers un « compte sécurisé ». Si vous êtes en ligne avec quelqu'un, raccrochez et appelez votre banque au numéro inscrit au dos de votre carte.",
+   "confirm_label": "Personne ne me l'a demandé, continuer",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : quelqu'un au téléphone vous demande de déplacer de l'argent ? Raccrochez. Nous ne demandons jamais de virer vers un 'compte sécurisé'."
+  },
+  {
+   "code": "REPORTED_RECEIVER",
+   "title": "Ce compte a été signalé pour fraude",
+   "message": "D'autres clients ou banques ont signalé ce compte. Une fois l'argent chez un fraudeur, il est très difficile de le récupérer. Ne continuez que si vous connaissez cette personne et avez vérifié le numéro de compte directement avec elle.",
+   "confirm_label": "Je connais cette personne, continuer",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : le compte que vous payez a été signalé pour fraude. Payez seulement si vous connaissez la personne et avez vérifié le numéro avec elle."
+  },
+  {
+   "code": "COLLECTION_ACCOUNT",
+   "title": "Beaucoup de personnes viennent de payer ce compte",
+   "message": "Ce compte a reçu de l'argent de nombreuses personnes différentes en une journée, comme le font les comptes d'arnaque. Assurez-vous de savoir qui vous payez avant de continuer.",
+   "confirm_label": "Je sais qui je paie",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : beaucoup de personnes ont payé ce compte aujourd'hui, comme les comptes d'arnaque. Vérifiez que vous savez qui vous payez."
+  },
+  {
+   "code": "SIM_SWAPPED",
+   "title": "Votre carte SIM a été changée récemment",
+   "message": "Si ce n'est pas vous qui avez changé de SIM, quelqu'un a peut-être pris votre numéro pour recevoir vos codes. Ne continuez pas : appelez votre banque et votre opérateur maintenant.",
+   "confirm_label": "C'est moi qui ai changé de SIM, continuer",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : votre SIM a été changée récemment. Si ce n'est pas vous, arretez et appelez-nous ainsi que votre opérateur."
+  },
+  {
+   "code": "BANK_DETAILS_CHANGED",
+   "title": "Ces coordonnées bancaires ne sont pas celles d'avant",
+   "message": "Vous avez déjà payé ce bénéficiaire sur un autre compte. Les escrocs envoient de « nouvelles coordonnées bancaires » depuis des e-mails piratés. Appelez la personne à un numéro que vous connaissez déjà avant de payer.",
+   "confirm_label": "J'ai vérifié par téléphone, continuer",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : les coordonnées bancaires de ce bénéficiaire ont changé. Appelez-le à un numéro que vous avez déjà avant de payer."
+  },
+  {
+   "code": "NAME_MISMATCH",
+   "title": "Le nom ne correspond pas à ce compte",
+   "message": "Le nom du titulaire du compte n'est pas celui que vous avez saisi. Beaucoup d'arnaques ressemblent à cela. Vérifiez les coordonnées avec la personne que vous payez, par un moyen de contact sûr.",
+   "confirm_label": "J'ai vérifié, continuer",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : le nom du compte ne correspond pas au nom saisi. Vérifiez avec la personne avant de payer."
+  },
+  {
+   "code": "SEND_BACK_REQUEST",
+   "title": "On vous demande de renvoyer de l'argent ?",
+   "message": "Si de l'argent est arrivé sur votre compte « par erreur », demandez à votre banque de le retourner. Ne l'envoyez jamais vers un autre compte : il peut s'agir d'argent volé, et vous pourriez perdre le vôtre.",
+   "confirm_label": "Personne ne me l'a demandé, continuer",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : l'argent recu par erreur est retourné par votre banque. Ne l'envoyez jamais vers un autre compte."
+  },
+  {
+   "code": "APPROVE_TO_PAY",
+   "title": "Approuver cette demande envoie de l'argent",
+   "message": "Vous n'avez jamais besoin d'approuver une demande, de saisir votre code PIN ou de scanner un code pour recevoir de l'argent.",
+   "confirm_label": "Je veux payer, continuer",
+   "cancel_label": "Refuser la demande",
+   "sms": "Alerte banque : approuver cette demande ENVOIE de l'argent. Aucun PIN ni validation n'est nécessaire pour recevoir de l'argent."
+  },
+  {
+   "code": "URGENT_REQUEST",
+   "title": "Un message qui vous presse de payer peut être une arnaque",
+   "message": "Les messages qui vous pressent de payer vite (gain, compte bloqué, urgence familiale) sont le début de nombreuses arnaques. Prenez un moment pour vérifier auprès de la personne par un autre moyen.",
+   "confirm_label": "Continuer",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : etre pressé de payer vite est un signe d'arnaque courant. Vérifiez d'abord avec la personne par un autre moyen."
+  },
+  {
+   "code": "UNUSUAL_PAYMENT",
+   "title": "Ce paiement est inhabituel pour vous",
+   "message": "Il est plus élevé que vos paiements habituels et va vers un nouveau bénéficiaire. Assurez-vous de connaître cette personne et de lui faire confiance.",
+   "confirm_label": "Continuer",
+   "cancel_label": "Annuler le paiement",
+   "sms": "Alerte banque : ce paiement est plus élevé que d'habitude et va vers un nouveau bénéficiaire. Assurez-vous de le connaitre."
+  }
+ ]
+}

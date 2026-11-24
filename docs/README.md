@@ -52,7 +52,7 @@ SentinelNG is an **autonomous fraud prevention platform** that:
 
 - Docker & Docker Compose
 - Kubernetes (for production)
-- Python 3.11+
+- Python 3.12+
 - Go 1.21+ (for the ingestion service)
 
 ### Running Locally

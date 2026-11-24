@@ -69,7 +69,7 @@ def test_crypto_wallet_screening_fails_closed_without_provider(monkeypatch):
     scorer = CryptoScorer.__new__(CryptoScorer)
     scorer.chain_provider_configured = False
     scorer.vasp_reputation = {}
-    result = scorer.score_crypto_request({"wallet_address": "bc1qrealwallet", "asset": "BTC"})
+    result = scorer.score_crypto_request({"wallet_address": "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "asset": "BTC"})
     assert any(f.startswith("CHAIN_INTEL_UNAVAILABLE") for f in result["flags"])
     assert "SANCTIONED_WALLET_MATCH" not in result["flags"]
 
@@ -79,7 +79,7 @@ def test_crypto_static_rules_still_apply(monkeypatch):
     scorer.chain_provider_configured = False
     scorer.vasp_reputation = {}
     result = scorer.score_crypto_request({
-        "wallet_address": "bc1qwallet",
+        "wallet_address": "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
         "asset": "XMR",
         "vasp_jurisdiction": "IR",
     })
@@ -112,7 +112,7 @@ def test_crypto_wallet_hit_from_provider(monkeypatch):
     monkeypatch.setattr(cm.cache, "get_json", lambda key: None)
     monkeypatch.setattr(cm.cache, "set_json", lambda *a, **k: True)
 
-    result = scorer.score_crypto_request({"wallet_address": "bc1qbaddress", "asset": "BTC"})
+    result = scorer.score_crypto_request({"wallet_address": "bc1q9h7garjhj3hdfpwmdzhnuyc0ntvxlqk8qjg5ta", "asset": "BTC"})
     assert "SANCTIONED_WALLET_MATCH" in result["flags"]
     assert result["recommendation"] == "BLOCK"
 

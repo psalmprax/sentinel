@@ -1,0 +1,82 @@
+# Distributed load test: N generator pods drive /v1/score at once, from different nodes.
+# Use a staging namespace with production-sized PostgreSQL, PgBouncer and API pods; never production.
+#
+#   kubectl create configmap sentinel-loadtest --from-file=loadtest/bench_score.py
+#   kubectl apply -f infra/k8s/loadtest-job.yaml
+#   kubectl wait --for=condition=complete job/sentinel-load --timeout=30m
+#   kubectl logs -l job-name=sentinel-load --tail=-1 | python loadtest/aggregate.py
+#
+# Raise parallelism/completions and --concurrency step by step until p99 or errors break your target; the
+# backend HPA (hpa.yaml) should add API pods as you go. Watch PgBouncer's cl_waiting (SHOW POOLS) and
+# PostgreSQL CPU: they show which tier saturates first.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sentinel-load
+spec:
+  completionMode: Indexed               # sets JOB_COMPLETION_INDEX, so each pod draws its own payments
+  completions: 8
+  parallelism: 8
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: sentinel-gateway           # allowed to reach the API by sentinel-backend-isolation
+        role: loadtest
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  role: loadtest
+      containers:
+      - name: generator
+        image: python:3.12-slim
+        command: ["sh", "-c"]
+        args:
+        - >-
+          pip install --quiet --no-cache-dir --target /tmp/deps httpx==0.28.1 &&
+          PYTHONPATH=/tmp/deps python /loadtest/bench_score.py --url http://sentinel-backend:8000
+          --key "$SENTINEL_API_KEY" --concurrency 32 --duration 300 --warmup 30 --compact
+        env:
+        - name: SENTINEL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: sentinel-api-key
+        - name: HOME
+          value: /tmp
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: "1"
+            memory: 256Mi
+          limits:
+            cpu: "2"
+            memory: 512Mi
+        volumeMounts:
+        - name: script
+          mountPath: /loadtest
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: script
+        configMap:
+          name: sentinel-loadtest
+      - name: tmp
+        emptyDir: {}

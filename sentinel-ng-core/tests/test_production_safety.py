@@ -8,7 +8,6 @@ import pytest
 from app.config import ConfigurationError, validate_production_config
 from app.liveness_service import LivenessService
 from app.nibss_adapter import BVNVerifier
-from app.threeds_adapter import ThreeDSAdapter, ThreeDSStatus
 
 
 def production_env(monkeypatch, tmp_path):
@@ -18,6 +17,8 @@ def production_env(monkeypatch, tmp_path):
     }))
     values = {
         "ENV": "production",
+        "ATTACHMENT_DIR": "/var/lib/sentinel/attachments",
+        "MODEL_DIR": "/var/lib/sentinel/models",
         "SENTINEL_API_KEY": "prod-test-master-key-0123456789abcdef",
         "JWT_SECRET": "x" * 32,
         "DATABASE_URL": "postgresql://user:pass@db:5432/sentinel?sslmode=verify-full",
@@ -79,10 +80,6 @@ async def test_liveness_rejects_invalid_signature(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_external_adapters_fail_closed_without_provider(monkeypatch, tmp_path):
     production_env(monkeypatch, tmp_path)
-    monkeypatch.setenv("THREEDS_ENABLED", "true")
-    result = await ThreeDSAdapter().authenticate("hashed-pan", 10, "NGN")
-    assert result.status == ThreeDSStatus.UNAVAILABLE
-
     monkeypatch.delenv("NIBSS_BVN_API_KEY", raising=False)
     verifier = BVNVerifier()
     result = await verifier.verify("12345678901")
@@ -123,3 +120,25 @@ def test_notifications_accept_any_real_channel(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMII_API_KEY", "k")
     monkeypatch.setenv("TERMII_SENDER_ID", "BANK")
     validate_production_config()
+
+
+def test_tmp_storage_refused_in_production(monkeypatch, tmp_path):
+    from app.config import ConfigurationError, validate_production_config
+
+    production_env(monkeypatch, tmp_path)
+    for name in ("ATTACHMENT_DIR", "MODEL_DIR"):
+        monkeypatch.setenv(name, "/tmp/sentinel_x")
+        with pytest.raises(ConfigurationError, match=name):
+            validate_production_config()
+        monkeypatch.setenv(name, f"/var/lib/sentinel/{name.lower()}")
+
+
+def test_bare_postgres_urls_use_psycopg2():
+    # SQLAlchemy 2.1 maps a bare postgresql:// to psycopg 3, which prepares statements server-side and
+    # breaks behind PgBouncer in transaction mode; the driver must not change with a library upgrade.
+    from app.database import engine_url
+
+    assert engine_url("postgresql://u:p@db/s?sslmode=verify-full") == "postgresql+psycopg2://u:p@db/s?sslmode=verify-full"
+    assert engine_url("postgres://u:p@db/s") == "postgresql+psycopg2://u:p@db/s"
+    assert engine_url("postgresql+asyncpg://u:p@db/s") == "postgresql+asyncpg://u:p@db/s"
+    assert engine_url("sqlite:///x.db") == "sqlite:///x.db"

@@ -21,7 +21,7 @@ from pathlib import Path
 
 logger = logging.getLogger("sentinel.ml.h2o")
 
-MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))
+MODEL_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))  # nosec B108 - development default; production config refuses /tmp (app/config.py)
 H2O_MODEL_PATH = MODEL_DIR / "h2o_automl"
 
 

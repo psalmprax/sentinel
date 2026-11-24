@@ -73,13 +73,14 @@ class TestExplainability:
         from datetime import datetime, timedelta, timezone
         from sqlmodel import Session, select
         from app.database import engine
-        from app.models import RiskAssessment
+        from app.models import RiskAssessment, Transaction
         for i in range(4):  # established customers, paid the shop last week
             score(sender_id=f"REGULAR_{i}", receiver_id="CORNER_SHOP")
+        week_ago = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
         with Session(engine) as s:
-            for a in s.exec(select(RiskAssessment)).all():
-                a.created_at = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
-                s.add(a)
+            for row in [*s.exec(select(RiskAssessment)).all(), *s.exec(select(Transaction)).all()]:
+                setattr(row, "created_at" if isinstance(row, RiskAssessment) else "scored_at", week_ago)
+                s.add(row)
             s.commit()
         repeat = [score(sender_id=f"REGULAR_{i}", receiver_id="CORNER_SHOP") for i in range(4)]
         assert all("MULE_FAN_IN_PATTERN" not in codes(r) for r in repeat)
@@ -128,7 +129,7 @@ class TestLists:
         r = client.post("/v1/admin/lists/import", json={"list_type": "block", "csv_text": csv_text}, headers=MASTER)
         assert r.json()["added"] == 2 and len(r.json()["errors"]) == 1
         entries = client.get("/v1/admin/lists/", params={"entity_type": "phone"}, headers=MASTER).json()["entries"]
-        assert entries[0]["value"] == "08031234567"
+        assert entries[0]["value"] == "+2348031234567"                 # stored in E.164
         assert client.delete(f"/v1/admin/lists/{entries[0]['id']}", headers=MASTER).status_code == 200
         assert client.delete(f"/v1/admin/lists/{entries[0]['id']}", headers=MASTER).status_code == 404
 

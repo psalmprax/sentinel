@@ -16,11 +16,19 @@ from sqlmodel import Session
 
 logger = logging.getLogger("sentinel.voice_biometrics")
 
-_IS_PRODUCTION = os.getenv("ENV", "development").lower() == "production"
-_VOICE_PROVIDER_CONFIGURED = bool(
-    os.getenv("VOICE_PROVIDER_URL", "").strip()
-    and os.getenv("VOICE_PROVIDER_API_KEY", "").strip()
-)
+def _production() -> bool:
+    return os.getenv("ENV", "development").lower() == "production"
+
+
+def _provider() -> Optional[tuple]:
+    url, key = os.getenv("VOICE_PROVIDER_URL", "").strip().rstrip("/"), os.getenv("VOICE_PROVIDER_API_KEY", "").strip()
+    return (url, key) if url and key else None
+
+
+def _unavailable(account_id: str, method: str, flag: str = "VOICE_ANALYSIS_UNAVAILABLE") -> Dict[str, Any]:
+    return {"account_id": account_id, "available": False, "is_deepfake": False, "risk_score": 0.0,
+            "flags": [flag], "recommendation": "MANUAL_REVIEW", "method": method}
+
 
 class VoiceScorer:
     """
@@ -40,17 +48,15 @@ class VoiceScorer:
         - jitter: short-term variations in pitch (often low in deepfakes)
         - shimmer: short-term variations in amplitude
         """
-        if _IS_PRODUCTION and not _VOICE_PROVIDER_CONFIGURED:
+        if os.getenv("VOICE_PROVIDER", "").strip().lower() == "resemble":
+            # Resemble analyses the recording itself: POST it to /v1/voice/deepfake-check
+            return _unavailable(account_id, "AUDIO_REQUIRED", "VOICE_RECORDING_REQUIRED")
+        provider = _provider()
+        if provider:
+            return self._analyze_with_provider(account_id, audio_metadata, *provider)
+        if _production():
             logger.warning("[VOICE] Heuristic voice analysis refused in production; configure VOICE_PROVIDER_URL/VOICE_PROVIDER_API_KEY")
-            return {
-                "account_id": account_id,
-                "available": False,
-                "is_deepfake": False,
-                "risk_score": 0.0,
-                "flags": ["VOICE_ANALYSIS_UNAVAILABLE"],
-                "recommendation": "MANUAL_REVIEW",
-                "method": "NOT_CONFIGURED",
-            }
+            return _unavailable(account_id, "NOT_CONFIGURED")
 
         # Detection Heuristics
         is_deepfake = False
@@ -73,7 +79,9 @@ class VoiceScorer:
             risk_score += 20
             flags.append("SYNTHETIC_SILENCE_DETECTED")
 
-        # 3. Speaker Verification (requires prior enrollment)
+        # 3. Speaker Verification (requires prior enrollment). Development only: equality of an SDK-issued
+        # template identifier. Real speaker verification compares embeddings with a similarity threshold,
+        # which is the provider's job (two recordings of the same voice never hash the same).
         # Compare against the enrolled voiceprint hash; when the account has
         # no active enrollment the check cannot run and is reported as such.
         stored_voiceprint_hash = self._get_stored_voiceprint(account_id)
@@ -101,6 +109,34 @@ class VoiceScorer:
             "recommendation": "BLOCK_VOICE_AUTH" if risk_score > 70 else "ALLOW",
             "method": "HEURISTIC_DEV_ONLY",
         }
+
+    @staticmethod
+    def _analyze_with_provider(account_id: str, audio_metadata: Dict[str, Any], url: str, key: str) -> Dict[str, Any]:
+        """POST {url}/analyze -> {"is_deepfake": bool, "risk_score": 0-100, "speaker_match": bool|null,
+        "flags": [...]}. Any failure is an explicit unavailable result, never a pass."""
+        import httpx
+
+        timeout = float(os.getenv("VOICE_PROVIDER_TIMEOUT_SECONDS", "3"))
+        try:
+            response = httpx.post(f"{url}/analyze", json={"account_id": account_id, **audio_metadata},
+                                  headers={"Authorization": f"Bearer {key}"}, timeout=timeout)
+            response.raise_for_status()
+            data = response.json()
+            risk = max(0.0, min(float(data.get("risk_score", 0) or 0), 100.0))
+            flags = [str(f)[:64] for f in (data.get("flags") or [])][:20]
+            is_deepfake = bool(data.get("is_deepfake", False))
+        except Exception as exc:  # noqa: BLE001 - network, HTTP status, JSON and type errors all fail closed
+            logger.error("[VOICE] Provider analysis failed: %s", type(exc).__name__)
+            return _unavailable(account_id, "PROVIDER_ERROR", "VOICE_PROVIDER_UNAVAILABLE")
+        if data.get("speaker_match") is False:
+            risk = max(risk, 60.0)
+            flags.append("SPEAKER_IDENTITY_MISMATCH")
+        if is_deepfake:
+            risk = max(risk, 75.0)
+            flags.append("VOICE_DEEPFAKE_DETECTED")
+        return {"account_id": account_id, "available": True, "is_deepfake": is_deepfake, "risk_score": risk,
+                "flags": list(dict.fromkeys(flags)),
+                "recommendation": "BLOCK_VOICE_AUTH" if risk > 70 else "ALLOW", "method": "PROVIDER"}
 
     def _get_stored_voiceprint(self, account_id: str) -> Optional[str]:
         """

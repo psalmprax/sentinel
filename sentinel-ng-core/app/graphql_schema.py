@@ -156,13 +156,14 @@ if HAS_STRAWBERRY:
             )
 
         @strawberry.mutation
-        def resolve_case(self, case_id: str, resolution: str) -> bool:
+        def resolve_case(self, case_id: str, resolution: str, outcome: str) -> bool:
             from app.case_management import CaseStatus, case_service
 
             return case_service.update_case(
                 case_id=case_id,
                 status=CaseStatus.RESOLVED,
                 resolution=resolution,
+                outcome=outcome,
             )
 
     schema = strawberry.Schema(query=Query, mutation=Mutation)

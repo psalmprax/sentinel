@@ -13,6 +13,7 @@ from sqlmodel import Session, select
 
 from .decisioning import describe, stored_reasons
 from .models import (
+    reporting_amount,
     AccountProfile,
     AccountStatus,
     Action,
@@ -57,7 +58,7 @@ def overview(session: Session, hours: int = 24) -> Dict[str, Any]:
         by_action[_enum(action)] = count
 
     value_at_risk = session.exec(
-        select(func.coalesce(func.sum(Transaction.amount), 0.0))
+        select(func.coalesce(func.sum(reporting_amount()), 0.0))
         .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
         .where(in_window, RiskAssessment.risk_level.in_(ELEVATED_LEVELS))
     ).one()
@@ -119,7 +120,7 @@ def overview(session: Session, hours: int = 24) -> Dict[str, Any]:
         if response in ("cancelled", "proceeded"):
             entry[response] += n
     cancelled_value = session.exec(
-        select(func.coalesce(func.sum(Transaction.amount), 0.0))
+        select(func.coalesce(func.sum(reporting_amount()), 0.0))
         .join(RiskAssessment, RiskAssessment.transaction_id == Transaction.transaction_id)
         .where(RiskAssessment.created_at >= cutoff_iso, RiskAssessment.warning_response == "cancelled")
     ).one()
@@ -216,5 +217,5 @@ def count_recent_for_sender(session: Session, sender_id: str, window_hours: int)
         select(func.count())
         .select_from(RiskAssessment)
         .join(Transaction, RiskAssessment.transaction_id == Transaction.transaction_id)
-        .where(Transaction.sender_id == sender_id, RiskAssessment.created_at >= cutoff)
+        .where(Transaction.sender_id == sender_id, Transaction.scored_at >= cutoff)
     ).one()

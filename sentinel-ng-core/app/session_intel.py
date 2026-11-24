@@ -97,6 +97,10 @@ class Signals(BaseModel):
     hidden_ms: Optional[int] = PField(None, ge=0, le=86_400_000)
     timezone: Optional[str] = PField(None, max_length=64)
     language: Optional[str] = PField(None, max_length=32)
+    # Coaching cues: a victim on the phone pauses to listen and types details as they are read out
+    payee_added_this_session: Optional[bool] = None
+    longest_pause_ms: Optional[int] = PField(None, ge=0, le=86_400_000)   # longest gap between inputs
+    beneficiary_typing: Optional[TypingRhythm] = None                    # rhythm on the account-number field
 
     @field_validator("remote_access_apps", "pasted_fields")
     @classmethod
@@ -161,6 +165,8 @@ SESSION_REASON_TEXT = {
 }
 
 COACHING_CONTEXT = {"FIRST_TIME_BENEFICIARY", "AMOUNT_SPIKE_VS_PROFILE", "SOCIAL_ENGINEERING_MARKER",
+                    "SCAM_NARRATIVE", "PAYEE_NAME_MISMATCH", "ACCOUNT_DRAIN", "REFUND_REQUEST_PATTERN",
+                    "IMPERSONATING_PAYEE_NAME", "AT_LIMIT_PAYMENT", "REFUND_WITHOUT_RECEIPT",
                     "MULE_FAN_IN_PATTERN", "CONSORTIUM_REPORTED"}
 
 
@@ -218,7 +224,25 @@ def session_reasons(signals: Optional[Dict[str, Any]], context_codes: set, make_
                                       f"({signals['hidden_ms'] // 1000} s away) during the payment"))
         pressure = pressure or bool(pasted)
 
+    # Coaching cues (each has innocent explanations: they weigh little alone and mostly add context)
+    typing = signals.get("beneficiary_typing") or {}
+    dictated = (typing.get("keystrokes") or 0) >= 6 and (typing.get("mean_interval_ms") or 0) >= 900
+    if dictated:
+        out.append(make_reason("DICTATED_PAYEE_DETAILS", 8, detail=(
+            f"Account number typed one character at a time (about {typing['mean_interval_ms'] / 1000:.1f} s per "
+            "key), as if read out by someone else")))
+    hesitated = (signals.get("longest_pause_ms") or 0) >= 15_000
+    if hesitated:
+        out.append(make_reason("HESITATION_ON_PAYMENT", 5, detail=(
+            f"Paused {signals['longest_pause_ms'] // 1000} s on the payment screen")))
+    if signals.get("payee_added_this_session"):
+        out.append(make_reason("PAYEE_ADDED_IN_SESSION", 5, detail="The payee was added in this same session"))
+    if signals.get("on_call") and (dictated or hesitated):
+        pressure = True  # on a call, and behaving like someone being talked through it
+
     context = context_codes & COACHING_CONTEXT
+    if signals.get("payee_added_this_session"):
+        context = context | {"PAYEE_ADDED_IN_SESSION"}
     if pressure and context:
         out.append(make_reason("SCAM_COACHING_PATTERN", 15,
                                detail="Pressure signals during the session plus "
@@ -235,36 +259,71 @@ DEFAULT_WARNINGS: List[Dict[str, Any]] = [
      "title": "Someone may be able to see or control your phone",
      "message": "A screen-sharing or remote-control app is running. Your bank will never ask you to install one "
                 "or to share your screen. Close it and end any call before you continue.",
-     "confirm_label": "I understand, continue", "cancel_label": "Cancel payment"},
+     "confirm_label": "I understand, continue", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: a screen-sharing app is running on your phone. We never ask you to install one. End any call and close it before paying."},
     {"code": "SAFE_ACCOUNT_CALL", "when": ["SCAM_COACHING_PATTERN"], "severity": "stop",
      "title": "Is someone telling you to make this payment?",
-     "message": "Fraudsters pretend to be bank staff, police, EFCC or a relative and ask you to move money "
+     "message": "Fraudsters pretend to be bank staff, the police, a government office or a relative and ask you to move money "
                 "urgently or to a 'safe account'. If you are on a call, hang up and phone your bank on the "
                 "number on the back of your card.",
-     "confirm_label": "Nobody asked me to, continue", "cancel_label": "Cancel payment"},
+     "confirm_label": "Nobody asked me to, continue", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: is someone on the phone telling you to move money? Hang up. We never ask you to move money to a 'safe account'."},
     {"code": "REPORTED_RECEIVER", "when": ["CONSORTIUM_REPORTED", "WATCHLIST_MATCH"],
      "severity": "stop",
      "title": "This account has been linked to fraud",
      "message": "Other customers or banks have reported problems with this receiving account. Money sent to a "
                 "fraudster is very hard to recover. Only continue if you know the person and have checked the "
                 "account number with them directly.",
-     "confirm_label": "I know this person, continue", "cancel_label": "Cancel payment"},
+     "confirm_label": "I know this person, continue", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: the account you are paying was reported for fraud. Only pay if you know the person and checked the number with them."},
     {"code": "COLLECTION_ACCOUNT", "when": ["MULE_FAN_IN_PATTERN"], "severity": "caution",
      "title": "Many people have just paid this account",
      "message": "This account has received money from many different people in the last day, which is how "
                 "scam collection accounts behave. Check you know who you are paying before you continue.",
-     "confirm_label": "I know who I'm paying", "cancel_label": "Cancel payment"},
+     "confirm_label": "I know who I'm paying", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: many people paid this account today, like scam accounts do. Check you know who you are paying."},
+    {"code": "SIM_SWAPPED", "when": ["SIM_SWAP_RECENT"], "severity": "stop",
+     "title": "Your SIM card was changed recently",
+     "message": "If you didn't change your SIM, someone may have taken over your number to get your codes. "
+                "Don't continue: call your bank and your mobile operator now.",
+     "confirm_label": "I changed my SIM, continue", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: your SIM was changed recently. If not by you, stop and call us and your network now."},
+    {"code": "BANK_DETAILS_CHANGED", "when": ["PAYEE_DETAILS_CHANGED"], "severity": "stop",
+     "title": "These bank details are different from last time",
+     "message": "You've paid this name before, at a different account. Criminals send 'new bank details' from "
+                "hacked e-mail accounts. Call the payee on a number you already have to confirm before paying.",
+     "confirm_label": "I've confirmed by phone, continue", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: this payee's bank details changed. Call them on a number you already have before paying."},
+    {"code": "NAME_MISMATCH", "when": ["PAYEE_NAME_MISMATCH"], "severity": "stop",
+     "title": "The name doesn't match this account",
+     "message": "The account holder's name is not the name you entered. This is how many scams look. Check the "
+                "details with the person you're paying, using contact details you already trust.",
+     "confirm_label": "I've checked, continue", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: the account name does not match the name you entered. Check with the person before paying."},
+    {"code": "SEND_BACK_REQUEST", "when": ["REFUND_REQUEST_PATTERN"], "severity": "stop",
+     "title": "Were you asked to send money back?",
+     "message": "If money arrived 'by mistake', ask your bank to return it. Never send it on to a different "
+                "account: it may be stolen money, and you could lose your own.",
+     "confirm_label": "Nobody asked me to, continue", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: money sent to you by mistake goes back through your bank. Never send it on to another account."},
+    {"code": "APPROVE_TO_PAY", "when": ["REQUEST_TO_PAY_NEW_REQUESTER"], "severity": "stop",
+     "title": "Approving this request sends money",
+     "message": "You never need to approve a request, enter your PIN or scan a code to receive money.",
+     "confirm_label": "I want to pay, continue", "cancel_label": "Decline request",
+     "sms": "Bank alert: approving this request SENDS money. You never approve or enter a PIN to receive money."},
     {"code": "URGENT_REQUEST", "when": ["SOCIAL_ENGINEERING_MARKER"], "severity": "caution",
      "title": "Urgent payment requests are a common scam",
      "message": "Messages that pressure you to pay quickly — a prize, a blocked account, a family emergency — "
                 "are how many scams start. Take a moment to check with the person another way.",
-     "confirm_label": "Continue", "cancel_label": "Cancel payment"},
+     "confirm_label": "Continue", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: pressure to pay fast is a common scam sign. Check with the person another way first."},
     {"code": "UNUSUAL_PAYMENT", "when": ["AMOUNT_SPIKE_VS_PROFILE", "FIRST_TIME_BENEFICIARY"], "all": True,
      "severity": "caution",
      "title": "This payment is unusual for you",
      "message": "It is larger than your usual payments and goes to someone you have not paid before. "
                 "Make sure you know and trust the receiver.",
-     "confirm_label": "Continue", "cancel_label": "Cancel payment"},
+     "confirm_label": "Continue", "cancel_label": "Cancel payment",
+     "sms": "Bank alert: this payment is larger than usual and to a new receiver. Make sure you know and trust them."},
 ]
 
 
@@ -278,21 +337,78 @@ def _load_json(path: str) -> Optional[List[Dict[str, Any]]]:
         return None
 
 
+BUNDLED_WARNINGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "warnings")
+USSD_OPTIONS = {"en": ("Cancel", "Continue")}
+TEXT_DIRECTION = {"en": "ltr"}
+
+
+def _language_file(path: str) -> Optional[List[Dict[str, Any]]]:
+    """A language file: a list in the shape of DEFAULT_WARNINGS, or {"language", "status", "reviewed_by",
+    "ussd_options", "templates": [{"code", "title", "message", ...}]} whose texts are laid over the English
+    templates with the same code. Production refuses files not marked reviewed by a native speaker (status
+    "reviewed") unless WARNING_ALLOW_DRAFTS=true: a badly translated fraud warning can mislead the customer."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            loaded = json.load(fh)
+    except (OSError, ValueError) as exc:
+        logger.error("Could not load warning templates from %s: %s", path, exc)
+        return None
+    if isinstance(loaded, list):
+        return loaded or None
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("templates"), list):
+        return None
+    production = os.getenv("ENV", "development").lower() == "production"
+    if loaded.get("status") != "reviewed" and production and os.getenv("WARNING_ALLOW_DRAFTS", "").lower() != "true":
+        logger.error("Warning templates %s are not reviewed (status %r): using English", path, loaded.get("status"))
+        return None
+    language = str(loaded.get("language") or "en")
+    texts = {t.get("code"): t for t in loaded["templates"] if isinstance(t, dict)}
+    merged = []
+    for base in DEFAULT_WARNINGS:
+        tpl = dict(base)
+        if base["code"] in texts:
+            tpl.update({k: v for k, v in texts[base["code"]].items()
+                        if k in ("title", "message", "confirm_label", "cancel_label", "sms")})
+            tpl["language"] = language
+        merged.append(tpl)
+    options = loaded.get("ussd_options") or {}
+    if options.get("cancel") and options.get("continue"):
+        USSD_OPTIONS[language] = (str(options["cancel"]), str(options["continue"]))
+    TEXT_DIRECTION[language] = "rtl" if loaded.get("direction") == "rtl" else "ltr"
+    return merged
+
+
+def ussd_text(warning: Dict[str, Any]) -> Optional[str]:
+    """The warning as a USSD screen: the SMS text and two numbered choices, within one screen (182 GSM
+    characters, or 80 when the text needs UCS-2)."""
+    from .sms_text import length, ussd_limit
+
+    text = warning.get("sms")
+    if not text:
+        return None
+    cancel, go_on = USSD_OPTIONS.get(warning.get("language", "en"), USSD_OPTIONS["en"])
+    menu = f"\n1 {cancel}\n2 {go_on}"
+    limit = ussd_limit(text + menu)
+    while text and length(text + menu) > limit:
+        text = text[:-1]
+    return text.rstrip() + menu
+
+
 def _templates(language: Optional[str] = None) -> List[Dict[str, Any]]:
     """Templates for the customer's language.
 
-    ``WARNING_TEMPLATES_DIR`` holds one file per language (``en.json``, ``pcm.json``, ``yo.json``,
-    ``ha.json``, ``ig.json``…), each in the shape of ``DEFAULT_WARNINGS``. The customer's language comes
-    from their payment settings or the session SDK; English is the fallback. ``WARNING_TEMPLATES_PATH``
-    (a single file) is still honoured.
+    ``WARNING_TEMPLATES_DIR`` (default: the bundled ``warnings/`` directory) holds one file per language
+    (``pcm.json``, ``yo.json``, ``ha.json``, ``ig.json``…). The customer's language comes from their payment
+    settings or the session SDK; English is the fallback. ``WARNING_TEMPLATES_PATH`` (a single file) is still
+    honoured.
     """
-    directory = os.getenv("WARNING_TEMPLATES_DIR")
+    directory = os.getenv("WARNING_TEMPLATES_DIR") or BUNDLED_WARNINGS_DIR
     if directory and language:
         base = language.lower().split("-")[0]
         for name in (language.lower(), base):
             path = os.path.join(directory, f"{name}.json")
             if os.path.exists(path):
-                loaded = _load_json(path)
+                loaded = _language_file(path)
                 if loaded:
                     return loaded
     if directory and os.path.exists(os.path.join(directory, "en.json")):
@@ -325,8 +441,35 @@ def customer_warning(reasons: List[Dict[str, Any]], action: str, language: Optio
         wanted = set(tpl.get("when", []))
         hit = wanted <= codes if tpl.get("all") else bool(wanted & codes)
         if hit:
-            out = {k: tpl[k] for k in ("code", "severity", "title", "message", "confirm_label", "cancel_label")
+            out = {k: tpl[k] for k in ("code", "severity", "title", "message", "confirm_label", "cancel_label", "sms")
                    if k in tpl}
             out["language"] = tpl.get("language", "en")
-            return out
+            out["direction"] = TEXT_DIRECTION.get(out["language"], "ltr")
+            if out.get("sms"):
+                from .sms_text import encoding
+
+                out["sms_encoding"] = encoding(out["sms"])
+                out["ussd"] = ussd_text(out)
+            return _with_scam_type(out, reasons)
+    # No template fits, but the signals name a scam: warn about that scam specifically.
+    if action != "APPROVE":
+        from .typologies import infer
+
+        for typ in infer(reasons):
+            if typ.get("warning") and typ["confidence"] >= 0.4:
+                return {"code": f"SCAM_TYPE:{typ['code']}", "severity": "caution", "title": f"This may be: {typ['name']}",
+                        "message": typ["warning"], "confirm_label": "Continue", "cancel_label": "Cancel payment",
+                        "language": "en", "scam_type": typ["code"]}
     return None
+
+
+def _with_scam_type(warning: Dict[str, Any], reasons: List[Dict[str, Any]]) -> Dict[str, Any]:
+    try:
+        from .typologies import infer
+
+        top = infer(reasons, limit=1)
+    except Exception:
+        top = []
+    if top:
+        warning["scam_type"] = top[0]["code"]
+    return warning

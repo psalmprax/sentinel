@@ -96,7 +96,10 @@ async def process_risk_alert(msg):
             "transaction_id": txn_id,
             "risk_score": score,
             "action": action_enum.value,
-            "ai_narrative": narrative,
+            # Never the investigation narrative: it can mention a suspicious-activity report, and telling the
+            # account holder that is "tipping off" (e.g. UK POCA s.333A, US 31 U.S.C. 5318(g)(2)). Analysts
+            # read the narrative in the case queue.
+            "message": "We are checking a recent payment on your account. We may contact you about it.",
         })
 
         try:
@@ -106,6 +109,7 @@ async def process_risk_alert(msg):
                 action=action_enum,
                 amount=payload.get("amount", 0.0),
                 location=payload.get("location") or "Unknown Location",
+                currency=payload.get("currency"),  # the customer sees the currency they paid in
             )
         except Exception as exc:
             logger.error("Notification dispatch failed for %s: %s", txn_id, exc)
