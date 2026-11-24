@@ -145,8 +145,10 @@ class TestMulesAndMotifs:
             last = score(sender_id=sender, receiver_id=uid("NEW"), amount=9_000.0)
         assert "FAN_OUT_BURST" in codes(last)
 
-    def test_new_account_collecting_money(self):
+    def test_new_account_collecting_money(self, monkeypatch):
         from app.payment_controls import PaymentPreference
+
+        monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")   # as in production: no simulated signals help
 
         mule = uid("MULE")
         with Session(engine) as s:

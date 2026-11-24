@@ -175,6 +175,7 @@ def test_scoring_does_not_block_the_event_loop():
 
 class TestExperimentalGate:
     def test_simulated_modules_do_not_score_when_off(self, monkeypatch):
+        monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "true")
         on = score(sender_id="X_1", receiver_id="bc1qwalletxyz", description="buy bitcoin", channel="SWIFT",
                    location="OFFSHORE", terminal_id="T-1", amount=900_000)
         monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
@@ -185,8 +186,10 @@ class TestExperimentalGate:
 
     def test_experimental_endpoints_are_off(self, monkeypatch):
         monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
-        r = client.post("/v1/voice/analyze", json={}, headers=MASTER)
+        r = client.post("/v1/crypto/verify", json={}, headers=MASTER)
         assert r.status_code == 404 and "experimental" in r.json()["detail"]
+        # Validated features under experimental prefixes stay on (account opening, vendor-backed checks)
+        assert client.post("/v1/identity/onboard", json={}, headers=MASTER).status_code == 422
         assert client.post("/v1/score", json=txn(), headers=MASTER).status_code == 200
 
     def test_crypto_needs_a_real_word(self):
