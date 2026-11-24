@@ -78,6 +78,11 @@ spec:
                 secretKeyRef:
                   name: {{ include "sentinel-ng.fullname" . }}-secrets
                   key: entity-link-pepper
+            - name: MODEL_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sentinel-ng.fullname" . }}-secrets
+                  key: model-signing-key
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

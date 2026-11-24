@@ -30,6 +30,7 @@ def production_env(monkeypatch, tmp_path):
         "SENTINEL_EXPERIMENTAL": "false",
         "ONBOARDING_HASH_KEY": "o" * 32,
         "ENTITY_LINK_PEPPER": "e" * 32,
+        "MODEL_SIGNING_KEY": "m" * 32,
     }
     for key, value in values.items():
         monkeypatch.setenv(key, value)

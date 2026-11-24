@@ -64,6 +64,11 @@ spec:
             secretKeyRef:
               name: sentinel-secrets
               key: entity-link-pepper
+        - name: MODEL_SIGNING_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: model-signing-key
         - name: REDIS_URL
           valueFrom:
             secretKeyRef:

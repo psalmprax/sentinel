@@ -158,6 +158,9 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
         problems = federation_errors()
         if problems:
             raise ConfigurationError("Federation is half-configured: " + "; ".join(problems))
+    if len(os.getenv("MODEL_SIGNING_KEY", "").strip()) < 32:
+        raise ConfigurationError("MODEL_SIGNING_KEY must be set to a secret of at least 32 characters in production "
+                                 "(trained models are signed with it; see app/artifact_signing.py)")
     for name, purpose in HASHING_KEYS.items():
         if len(os.getenv(name, "").strip()) < 32:
             raise ConfigurationError(

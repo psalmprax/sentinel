@@ -89,6 +89,7 @@ class TestStartupGateParsesFile:
         monkeypatch.setenv("SENTINEL_LLM_PROVIDER", "none")
         monkeypatch.setenv("ONBOARDING_HASH_KEY", "o" * 32)
         monkeypatch.setenv("ENTITY_LINK_PEPPER", "e" * 32)
+        monkeypatch.setenv("MODEL_SIGNING_KEY", "m" * 32)
         if file_content is None:
             monkeypatch.delenv("KYC_WATCHLIST_PATH", raising=False)
         else:

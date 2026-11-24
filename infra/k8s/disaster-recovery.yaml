@@ -187,6 +187,11 @@ spec:
                 secretKeyRef:
                   name: sentinel-dr-secrets
                   key: entity-link-pepper
+            - name: MODEL_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: model-signing-key
             - name: ENV
               value: "standby"
             - name: READONLY_MODE

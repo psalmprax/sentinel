@@ -139,6 +139,7 @@ class TestMTLSStartupGate:
         monkeypatch.setenv("SENTINEL_LLM_PROVIDER", "none")
         monkeypatch.setenv("ONBOARDING_HASH_KEY", "o" * 32)
         monkeypatch.setenv("ENTITY_LINK_PEPPER", "e" * 32)
+        monkeypatch.setenv("MODEL_SIGNING_KEY", "m" * 32)
         monkeypatch.setenv("KYC_WATCHLIST_PATH", str(watchlist))
 
     def test_missing_cert_file_blocks_startup(self, monkeypatch, tmp_path):
