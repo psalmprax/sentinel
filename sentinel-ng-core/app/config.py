@@ -120,6 +120,11 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
     _require_url("DATABASE_URL", ("postgresql", "postgres"))
     _require_url("NATS_URL", ("tls",))
     _require_url("REDIS_URL", ("rediss",))
+    for name in ("NATS_CA_FILE", "REDIS_CA_FILE"):
+        # A private CA that can't be read would only show up later as failed TLS handshakes
+        path = os.getenv(name, "").strip()
+        if path and not os.path.isfile(path):
+            raise ConfigurationError(f"{name} points to {path}, which does not exist")
     for name in ("ATTACHMENT_DIR", "MODEL_DIR"):
         # Case evidence and model files: not in /tmp, which is cleared on restart and shared by local users
         path = os.path.realpath(os.getenv(name, "/tmp"))  # nosec B108 - this is the /tmp check itself

@@ -42,7 +42,15 @@ func InitBroker() {
 	}
 	if strings.HasPrefix(natsURL, "tls://") {
 		natsURL = "nats://" + strings.TrimPrefix(natsURL, "tls://")
-		options = append(options, nats.Secure())
+		cfg, err := withCA(nil, "NATS_CA_FILE") // the cluster's private CA, when the certificate comes from one
+		if err != nil {
+			log.Fatalf("NATS TLS: %v", err)
+		}
+		if cfg != nil {
+			options = append(options, nats.Secure(cfg))
+		} else {
+			options = append(options, nats.Secure())
+		}
 	}
 
 	conn, err := nats.Connect(natsURL, options...)

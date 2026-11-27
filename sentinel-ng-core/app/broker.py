@@ -47,9 +47,16 @@ class SentinelBroker:
 
         if not NATS_AVAILABLE:
             raise RuntimeError("nats-py is not installed")
+        tls = None
+        ca = os.getenv("NATS_CA_FILE", "").strip()
+        if ca and self.nats_url.startswith("tls://"):
+            import ssl
+
+            tls = ssl.create_default_context(cafile=ca)   # the cluster's private CA (nats-tls Secret)
         return await asyncio.wait_for(
             nats.connect(
                 self.nats_url,
+                tls=tls,
                 connect_timeout=2,
                 reconnect_time_wait=2,
                 max_reconnect_attempts=-1,

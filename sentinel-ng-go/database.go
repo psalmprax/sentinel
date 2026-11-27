@@ -76,6 +76,13 @@ func InitRedis() {
 		opts = &redis.Options{Addr: raw}
 	}
 	applyRedisTimeouts(opts, 500*time.Millisecond, 200*time.Millisecond)
+	if opts.TLSConfig != nil { // rediss://: trust the cluster's private CA when REDIS_CA_FILE is set
+		cfg, err := withCA(opts.TLSConfig, "REDIS_CA_FILE")
+		if err != nil {
+			log.Fatalf("Redis TLS: %v", err)
+		}
+		opts.TLSConfig = cfg
+	}
 	RDB = redis.NewClient(opts)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

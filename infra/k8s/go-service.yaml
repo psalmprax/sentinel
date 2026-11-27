@@ -63,6 +63,10 @@ spec:
               key: core-api-key
         - name: EDGE_CORE_TIMEOUT_MS
           value: "150"
+        volumeMounts:
+        - name: cluster-ca
+          mountPath: /etc/sentinel/tls
+          readOnly: true
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -87,6 +91,21 @@ spec:
             port: 8081
           initialDelaySeconds: 10
           periodSeconds: 10
+      volumes:
+      # The private CAs behind the nats-tls and redis-tls certificates (NATS_CA_FILE, REDIS_CA_FILE)
+      - name: cluster-ca
+        projected:
+          sources:
+          - secret:
+              name: nats-tls
+              items:
+              - key: ca.crt
+                path: nats-ca.crt
+          - secret:
+              name: redis-tls
+              items:
+              - key: ca.crt
+                path: redis-ca.crt
 ---
 apiVersion: v1
 kind: Service

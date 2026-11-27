@@ -1,0 +1,63 @@
+name: Release images
+
+# Builds every image the Kubernetes manifests deploy and pushes it to GitHub Container Registry when a
+# release tag (v2.9.0) is pushed. The tag must equal APP_VERSION, which the manifests already reference
+# (infra/validate_manifests.py enforces that in CI).
+#
+# Images: ghcr.io/<owner>/sentinel-{backend,worker,gateway,frontend,go-ingestion}:<version>, sentinel-pgbouncer:1.22.
+# The manifests name sentinel-registry.local/<image>:<version>; point them at your registry when deploying
+# (kustomize "images:" or Helm image.repository), or mirror these images there.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version
+        id: version
+        run: |
+          V=$(python3 -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('sentinel-ng-core/app/config.py').read()).group(1))")
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$V" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match APP_VERSION $V" >&2; exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+      - name: Log in to GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push
+        env:
+          V: ${{ steps.version.outputs.version }}
+          REG: ${{ steps.version.outputs.registry }}
+        run: |
+          set -euo pipefail
+          build() {   # image context [dockerfile]
+            local ref="$REG/sentinel-$1:$V"
+            docker build --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+              --label "org.opencontainers.image.version=$V" --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              -t "$ref" ${3:+-f "$3"} "$2"
+            docker push "$ref"
+          }
+          build backend sentinel-ng-core
+          docker tag "$REG/sentinel-backend:$V" "$REG/sentinel-worker:$V" && docker push "$REG/sentinel-worker:$V"
+          build go-ingestion sentinel-ng-go
+          build gateway . gateway/Dockerfile
+          build frontend sentinel-ng
+          # pgbouncer follows its upstream version, as in infra/k8s/pgbouncer.yaml
+          docker build -t "$REG/sentinel-pgbouncer:1.22" infra/pgbouncer && docker push "$REG/sentinel-pgbouncer:1.22"
+      - name: Scan the pushed backend image (high/critical gate)
+        # Pinned by commit (v0.36.0), as in ci.yml.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ${{ steps.version.outputs.registry }}/sentinel-backend:${{ steps.version.outputs.version }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: "true"

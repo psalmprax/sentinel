@@ -1,6 +1,10 @@
 # Kubernetes Deployment
 
-The manifests intentionally do not include deployable `Secret` objects. Create `sentinel-secrets`, `nats-tls`, and `redis-tls` through an external secrets manager or with real values before applying workloads. The TLS Secrets must contain `tls.crt`, `tls.key`, and `ca.crt` and the certificates must cover the Kubernetes service DNS names.
+The manifests intentionally do not include deployable `Secret` objects. Create `sentinel-secrets`, `nats-tls`, and `redis-tls` through an external secrets manager or with real values before applying workloads. The TLS Secrets must contain `tls.crt`, `tls.key`, and `ca.crt` and the certificates must cover the Kubernetes service DNS names. The backend, worker and Go edge mount both `ca.crt` files and trust them for NATS and Redis (`NATS_CA_FILE`, `REDIS_CA_FILE` in the configmap); before 2.9 they only trusted publicly issued certificates.
+
+`infra/ci/kind-smoke.sh` deploys these manifests on a throwaway kind cluster in CI and checks migrations, readiness, scoring through the core and the edge, JetStream durability across a worker outage and a NATS restart, degraded mode and the edge's fallback. Release images are built and pushed by `.github/workflows/release.yml` on a `v<version>` tag.
+
+PostgreSQL runs as its own user (uid 70) with its data in `pgdata/` on the volume. On upgrade from an earlier version, the `pgdata-layout` init container moves the existing data directory into `pgdata/` once, as that user; nothing else changes.
 
 Required keys:
 

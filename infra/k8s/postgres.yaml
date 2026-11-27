@@ -15,15 +15,51 @@ spec:
       labels:
         app: postgres
     spec:
+      # PostgreSQL runs as its own user (uid 70 in the Alpine image) from the start, never as root.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      # The data lives in pgdata/ under the volume (a fresh volume's lost+found blocks initdb at its root).
+      # Volumes from before 2.9 hold the data at the root: move it into pgdata/ once, as the postgres user.
+      - name: pgdata-layout
+        image: postgres:15.10-alpine
+        command:
+        - sh
+        - -ec
+        - |
+          cd /var/lib/postgresql/data
+          if [ -f PG_VERSION ] && [ ! -d pgdata ]; then
+            mkdir pgdata.moving && chmod 700 pgdata.moving
+            for f in $(ls -A); do
+              case "$f" in pgdata.moving|lost+found) ;; *) mv "$f" pgdata.moving/ ;; esac
+            done
+            mv pgdata.moving pgdata
+            echo "moved the existing data directory into pgdata/"
+          fi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {cpu: 100m, memory: 64Mi}
+        volumeMounts:
+        - name: postgres-data
+          mountPath: /var/lib/postgresql/data
       containers:
       - name: postgres
         image: postgres:15.10-alpine
-        # The entrypoint starts as root to prepare the data directory, then drops to the postgres user;
-        # dropping privileges still works with escalation disabled.
         securityContext:
           allowPrivilegeEscalation: false
-          seccompProfile:
-            type: RuntimeDefault
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
         resources:
           requests:
             cpu: 250m
@@ -32,6 +68,8 @@ spec:
             cpu: 2000m
             memory: 4Gi
         env:
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
         - name: POSTGRES_USER
           valueFrom:
             secretKeyRef:
@@ -62,6 +100,16 @@ spec:
         volumeMounts:
         - name: postgres-data
           mountPath: /var/lib/postgresql/data
+        # Writable locations under the read-only root filesystem: the socket directory and scratch space
+        - name: run
+          mountPath: /var/run/postgresql
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: run
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
   volumeClaimTemplates:
   - metadata:
       name: postgres-data

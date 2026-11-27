@@ -459,3 +459,16 @@ def test_dormant_account_moving_money_again():
     client.post("/v1/score", headers=MASTER, json={**body, "transaction_id": _id("A1"), "receiver_id": active})
     again = client.post("/v1/score", headers=MASTER, json={**body, "transaction_id": _id("A2"), "receiver_id": active})
     assert "DORMANT_ACCOUNT" not in {r["code"] for r in again.json()["reason_codes"]}
+
+
+def test_private_ca_reaches_every_redis_client():
+    from app.tls_env import redis_url_with_ca
+
+    url = redis_url_with_ca("rediss://:pw@redis-service:6379/0", "/etc/sentinel/tls/redis-ca.crt")
+    assert url == "rediss://:pw@redis-service:6379/0?ssl_ca_certs=%2Fetc%2Fsentinel%2Ftls%2Fredis-ca.crt"
+    assert redis_url_with_ca("redis://localhost:6379/0", "/ca.crt") == "redis://localhost:6379/0"
+    kept = redis_url_with_ca("rediss://h:6379/0?ssl_ca_certs=/own.crt", "/ca.crt")
+    assert "own.crt" in kept and "ca.crt&" not in kept
+    import redis
+
+    assert redis.connection.parse_url(url)["ssl_ca_certs"] == "/etc/sentinel/tls/redis-ca.crt"

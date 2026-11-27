@@ -102,6 +102,9 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 5
         volumeMounts:
+        - name: cluster-ca
+          mountPath: /etc/sentinel/tls
+          readOnly: true
         - name: tmp
           mountPath: /tmp
         - name: models
@@ -112,6 +115,20 @@ spec:
         - name: attachments
           mountPath: /data/attachments
       volumes:
+      # The private CAs behind the nats-tls and redis-tls certificates (NATS_CA_FILE, REDIS_CA_FILE)
+      - name: cluster-ca
+        projected:
+          sources:
+          - secret:
+              name: nats-tls
+              items:
+              - key: ca.crt
+                path: nats-ca.crt
+          - secret:
+              name: redis-tls
+              items:
+              - key: ca.crt
+                path: redis-ca.crt
       - name: tmp
         emptyDir: {}
       - name: models
