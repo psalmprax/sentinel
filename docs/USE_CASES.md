@@ -1,70 +1,87 @@
-# 🛡️ SentinelNG: Use Cases, Threats & Categorizations
+# Use cases: threats and what SentinelNG does about them
 
-This document provides a comprehensive catalog of the fraud use cases, threat types, and risk categorizations handled by the SentinelNG ecosystem.
+Each row names the reason code a decision carries, so you can find it in a score response, a report or
+the code. Points, thresholds and on/off switches are rules (`GET /v1/admin/rules`) a bank tunes, not
+fixed values. The full scam catalogue, with typologies and indicators, is [SCAM_TYPOLOGIES.md](SCAM_TYPOLOGIES.md).
 
----
+## Authorised push-payment scams (the customer is paying)
 
-## 1. Transaction Monitoring (Digital & Mobile)
-*Core real-time defense against digital payment fraud.*
+| Threat | What is checked | Reason codes |
+|---|---|---|
+| Coached payment: customer on the phone with a "bank official" | Session SDK signals during the payment combined with a new or unusual payee | `ACTIVE_CALL_DURING_PAYMENT`, `SCAM_COACHING_PATTERN` |
+| Remote-control or screen-share takeover of the session | Remote-access apps, screen capture | `REMOTE_ACCESS_TOOL`, `SCREEN_BEING_SHARED` |
+| Payee details read out or pasted from a chat | Typing rhythm on the account field, pasted fields | `DICTATED_PAYEE_DETAILS`, `PASTED_PAYMENT_DETAILS` |
+| Scam story in the narration | Approved scam phrases (mined per language) | `SCAM_NARRATIVE`, `SOCIAL_ENGINEERING_MARKER` |
+| Payee name doesn't match the account | The scheme's name check (NIP name inquiry, CoP, VoP) | `PAYEE_NAME_MISMATCH` |
+| Impersonation in the payee name | "Bank", "support desk", authority names | `IMPERSONATING_PAYEE_NAME` |
+| Draining the account | Amount relative to balance and to the customer's history | `ACCOUNT_DRAIN`, `AMOUNT_SPIKE_VS_PROFILE` |
 
-| Threat Type | Category | Detection Logic | Sentinel Response |
-| :--- | :--- | :--- | :--- |
-| **High Value Anomaly** | Financial | Txn > ₦1,000,000 | Critical Risk + Multi-Stage Scoring |
-| **Social Engineering** | Behavioral | Metadata: "Urgently", "Business" markers | LLM Investigation for NLP intent analysis |
-| **APP Fraud** | Behavioral | Excessive withdrawal vs deposit velocity | Real-time Monitor + Fraud Alert |
-| **Mule Account Link** | Network | Receiver ID match in Unified Mule Mesh | Immediate Block + Federated Alert |
-| **Self-Transfer Drift** | Behavioral | Web channel self-transfers > ₦15,000 | Flag for manual review |
+When scam signals are present the response carries a `customer_warning` for the app to show before release,
+and the customer's choice is recorded (`/v1/session/warning-response`).
 
----
+## Mule accounts (receiving the money)
 
-## 2. Channel-Specific Risks (ATM & POS)
-*Edge heuristics for physical point-of-sale and automated teller machines.*
+| Threat | What is checked | Reason codes |
+|---|---|---|
+| Collection account | Many first-time payers into one account | `MULE_FAN_IN_PATTERN`, `INBOUND_FAN_IN` |
+| New account collecting | A recently opened account receiving from new payers | `NEW_ACCOUNT_COLLECTING` |
+| Sold or hired dormant account | No activity for months, then money moves | `DORMANT_ACCOUNT` |
+| Reported by another bank | Consortium indicators (hashed), shared alerts | `CONSORTIUM_REPORTED` |
+| Mule farm at account opening | The same ID, device or phone behind several openings | `/v1/identity/onboard` findings |
+| Laundering motifs | Fan-out, layering chains, rings (stored graph, per bank) | `FAN_OUT_BURST`, `/v1/admin/graph/analyze` |
 
-| Threat Type | Category | Detection Logic | Sentinel Response |
-| :--- | :--- | :--- | :--- |
-| **ATM Velocity Burst** | Physical | Multiple ATM txns > ₦2,000 in short window | Temporary Edge Freeze |
-| **Inter-City POS Anomaly** | Geographic | POS txn in different city from profile history | MFA Challenge |
-| **Blacklisted Terminal** | Infrastructure | Terminal ID prefix `TERM_BLACK_` | Immediate Transaction Rejection |
-| **Card Not Present Drift** | Card Risk | Metadata indicators of manual entry on POS | Enhanced Behavioral Scoring |
+Traced fraud money can be held where it sits (`RECOVERY_HOLD_ACTIVE`) and recalled from other banks.
 
----
+## Account takeover and step-up
 
-## 3. Insider Threat Management
-*The "Revolutionary" pillar: Protecting the institution from within.*
+| Threat | What is checked | Where |
+|---|---|---|
+| Login from a new device or network | Devices and networks the account used before | `POST /v1/auth/session-check`: `NEW_DEVICE_LOGIN`, `NEW_NETWORK` |
+| Credential stuffing | Failed logins in 15 minutes | `FAILED_LOGIN_VELOCITY`, `CREDENTIAL_STUFFING_VELOCITY` |
+| SIM swap before a takeover | The operator's SIM-swap API, when configured | `RECENT_SIM_SWAP` |
+| Step-up the fraudster can intercept | No SMS OTP after a SIM swap or during a call or remote control; no device factor on a new device | `POST /v1/authorize` |
 
-| Threat Type | Category | Detection Logic | Sentinel Response |
-| :--- | :--- | :--- | :--- |
-| **Unusual Database Dump** | Data Security | Massive record export by non-DBA staff | Immediate Staff Account Suspension |
-| **Privileged Access Anomaly** | Identity | Access at unusual hours (Night-shift admin) | Auditor Alert + Session Kill |
-| **Behavioral Drift (Staff)** | HR/Risk | Score > 75 based on activity patterns | HR Investigation Trigger |
+## Cards and terminals
 
----
+| Threat | What is checked | Reason codes |
+|---|---|---|
+| Card testing | Share of the terminal's recent payments below the local small-amount threshold | `POSSIBLE_CARD_TESTING` |
+| Cloned terminal | Terminal used away from its registered location | `TERMINAL_LOCATION_MISMATCH` |
+| Bust-out merchant | A terminal registered this week taking a reportable volume within an hour | `MERCHANT_BUST_OUT_PATTERN` |
+| High-risk category on a new terminal | Quasi-cash, gambling, money transfer, crypto MCCs | `HIGH_RISK_MCC_NEW_TERMINAL` |
+| Block-listed terminal | Analyst block list | `BLACKLISTED_TERMINAL` |
 
-## 4. Infrastructure & Identity Integrity
-*Defense against spoofing, clones, and infrastructure attacks.*
+## Cross-border and crypto
 
-| Threat Type | Category | Detection Logic | Sentinel Response |
-| :--- | :--- | :--- | :--- |
-| **Hardware IMEI Mismatch** | Identity | New device IMEI for established profile | Device Binding Validation |
-| **Device Fingerprint Drift** | Identity | Massive browser/OS changes | Step-up Authentication |
-| **Geo-IP Location Drift** | Infrastructure | IP mismatch + High-risk region (Lagos Offshore) | Blacklist Proxy Entry |
-| **High-Risk Jurisdiction** | Geopolitical | Russia, North Korea, Iran, etc. | Automatic 100% Risk Score |
+| Threat | What is checked | Reason codes |
+|---|---|---|
+| Counterparty in a FATF-listed country | Call for action, increased monitoring (lists updated by the operator) | `CALL_FOR_ACTION_JURISDICTION`, `INCREASED_MONITORING_JURISDICTION` |
+| Nested correspondent exposure | Intermediary or correspondent BIC registered in a call-for-action country | `CORRESPONDENT_IN_CALL_FOR_ACTION_JURISDICTION` |
+| Long correspondent chains | Three or more intermediaries | `POTENTIAL_AML_LAYERING_PATTERN` |
+| Untraceable wire | UETR missing or malformed where the message type requires one | `UETR_MISSING`, `UETR_MALFORMED` |
+| Sanctioned or high-risk wallet | Chain-analysis provider, when configured | `SANCTIONED_WALLET_MATCH`, `CHAIN_INTEL_HIGH_RISK_WALLET` |
+| Sanctioned party | UN, EU, UK, OFAC and local lists | `SANCTIONS_HIT` |
 
----
+## Insider risk
 
-## 5. Next-Gen Auth (The OTP Killer)
-*Revolutionary differentiators in user verification.*
+Staff audit events from core banking (`POST /v1/staff-activity`) produce leads for investigators; nothing
+acts against an employee automatically.
 
-*   **OTP Bypass / Device Binding**: Instead of vulnerable SMS OTPs, Sentinel uses cryptographic device binding via the Mobile SDK.
-*   **Biometric Passkeys**: Direct integration with hardware biometrics for high-value transactions.
-*   **Zero-Trust Session Tracking**: Continuous re-validation of identity throughout the session, not just at login.
+| Pattern | Finding |
+|---|---|
+| Accounts looked up, then defrauded within 14 days | `TOUCHED_THEN_DEFRAUDED` |
+| Contact details changed before a takeover | `CHANGED_THEN_DEFRAUDED` |
+| Lookups or overrides far above peers | `LOOKUP_VOLUME_ANOMALY`, `OVERRIDE_ANOMALY` |
+| Bulk exports | `BULK_EXPORT` |
+| Activity on the staff member's own linked accounts | `SELF_DEALING` |
+| Off-hours activity | `OFF_HOURS_ACCESS` |
 
----
+## When a dependency is down
 
-## 6. Federated Intelligence Mesh
-*Cross-institutional threat intelligence.*
+| Dependency | Policy (production) |
+|---|---|
+| Redis | Larger payments are held for review while shared counters are unavailable: `DEGRADED_SHARED_STATE` |
+| NATS | Decisions unchanged; alerts wait in the outbox |
+| Core, seen from the Go edge | The edge decides with its rules and queues the payment for the core: `DECIDED_AT_EDGE_FIRST` |
 
-Sentinel doesn't just look at internal data. It queries the **Federated Intelligence Mesh**:
-1.  **Peer Node Query**: Check if a receiver ID has been flagged at Zenith, FirstBank, or other mesh nodes.
-2.  **Mule Cluster Identification**: Identifying groups of accounts moving money in synchronized patterns across institutions.
-3.  **Threat Level Propagation**: Critical threats detected at one node are instantly shared across the mesh (Federation).
+Drills rehearse these without an outage (`POST /v1/admin/degraded/drills`).

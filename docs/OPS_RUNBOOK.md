@@ -11,11 +11,12 @@ This runbook provides operational guidance for the SentinelNG fraud detection pl
 
 1. [Incident Response](#incident-response)
 2. [Common Issues](#common-issues)
-3. [Maintenance Tasks](#maintenance-tasks)
-4. [Scaling Procedures](#scaling-procedures)
-5. [Backup & Recovery](#backup--recovery)
-6. [Security Procedures](#security-procedures)
-7. [Monitoring](#monitoring)
+3. [Degraded Mode](#degraded-mode)
+4. [Maintenance Tasks](#maintenance-tasks)
+5. [Scaling Procedures](#scaling-procedures)
+6. [Backup & Recovery](#backup--recovery)
+7. [Security Procedures](#security-procedures)
+8. [Monitoring](#monitoring)
 
 ---
 
@@ -123,6 +124,30 @@ nats consumer info <subject>
 1. Scale up worker pods
 2. Check worker pod logs for errors
 3. Restart stuck workers
+
+---
+
+## Degraded Mode
+
+`GET /v1/admin/degraded` shows which dependencies are down (probed every 5 s, or in a drill) and the policy in force.
+
+| Dependency down | What happens | What to do |
+|---|---|---|
+| Redis | Scoring continues on in-process counters; payments at or above the review amount (a tenth of the jurisdiction's large-transaction threshold, `DEGRADED_REVIEW_AMOUNT`) go to review with `DEGRADED_SHARED_STATE`. The core reconnects in the background. | Restore Redis; review the held payments; expect a larger queue meanwhile |
+| NATS | Decisions unchanged; alerts and webhook events wait in the outbox (`outbox_backlog` on `/v1/ready`) | Restore NATS; the backlog drains by itself |
+| Core (seen from the Go edge) | The edge decides with its rules within its 150 ms budget, stops calling the core for 30 s after 5 failures, and queues each payment (`rescore_backlog` on the edge's `/ready`); the core scores them when it is back and marks them `DECIDED_AT_EDGE_FIRST` | Restore the core; watch `rescore_backlog` fall to zero; review re-scored payments that would have been held, since the money has already moved |
+| Database | The core answers 503 | Restore the database; the edge has decided and queued meanwhile |
+
+**Drills.** Rehearse the policy and the alerting without an outage. Platform administrators only; in production
+they also need `ALLOW_DEGRADED_DRILLS=true`.
+
+```bash
+curl -X POST "$CORE/v1/admin/degraded/drills" -H "X-Sentinel-Key: $PLATFORM_ADMIN_KEY" \
+     -H "Content-Type: application/json" -d '{"dependency": "redis", "minutes": 10}'
+curl -X DELETE "$CORE/v1/admin/degraded/drills" -H "X-Sentinel-Key: $PLATFORM_ADMIN_KEY"
+```
+
+Decisions made during a drill carry `DEGRADED_SHARED_STATE` with `DEGRADED_DRILL`.
 
 ---
 

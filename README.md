@@ -11,20 +11,22 @@
 
 ## Overview
 
-SentinelNG is a dual-stack fraud detection platform built for Nigerian banks and adaptable to any financial institution. It combines **high-throughput Go ingestion** with **Python AI/ML scoring** to detect fraud in real-time with sub-100ms latency.
+SentinelNG is a dual-stack fraud detection platform built for Nigerian banks and adaptable to any financial institution. It combines **high-throughput Go ingestion** with **Python AI/ML scoring** to detect fraud in real time (measured figures: [docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
 
 ### Key Differentiators
 
 | Feature | Description |
 |---------|-------------|
 | 🏦 **Multi-Bank Federation** | Inter-bank fraud intelligence sharing via NATS/Kafka |
-| 🤖 **Ensemble ML + H2O AutoML** | XGBoost + RF + Neural Net + H2O auto-tuned models |
+| 🤖 **Models trained on the bank's own outcomes** | Versioned registry, out-of-time evaluation, signed models, shadow replay before promotion |
+| 🎯 **APP scams and mules** | Session signals, scam wording, customer warnings, fan-in, new and dormant collecting accounts |
+| 🔑 **Risk-based authentication** | Step-up that skips SMS OTP during calls, remote control or after a SIM swap |
+| 👤 **Insider risk** | Leads from staff audit events: accounts touched then defrauded, overrides, exports |
 | 🧠 **LLM Investigations** | Google Gemini-powered narrative investigation reports |
-| 🕸️ **Graph Network Analysis** | Fraud ring detection, mule chain tracing, smurfing detection |
-| 🧬 **LSTM Sequence Detection** | Temporal fraud patterns (velocity, dormancy break, escalation) |
+| 🕸️ **Graph Network Analysis** | Fraud rings, mule chains, smurfing, per bank from stored payments |
 | 🌍 **Geo Intelligence** | Impossible travel detection, device territory profiling |
 | 🔐 **3D Secure 2.0 + Biometrics** | EMVCo 3DS, Face ID, Fingerprint, Voice, BVN integration |
-| 📱 **Mobile SDK** | Bank app integration with device registration and push alerts |
+| 📱 **Session SDK** | Device binding and in-session signals from the bank's web and mobile apps |
 | 💳 **Chargeback Management** | Mastercard/Visa/Verve lifecycle with representment |
 | 📋 **CBN Compliance** | Automated CBN-F-102 regulatory reporting |
 
@@ -58,7 +60,7 @@ trade-off is acceptable. The edge has its own keys (`EDGE_API_KEYS`), never the 
 |-----------|------------|---------|
 | **Edge Ingestion** | Go + Fiber | Optional rules-only fast path (sub-100 ms) |
 | **Core API** | Python + FastAPI | AI investigation, admin, federation |
-| **ML Engine** | XGBoost, scikit-learn | Ensemble fraud classification |
+| **ML Engine** | XGBoost, scikit-learn | Fraud classification trained on confirmed outcomes |
 | **Message Broker** | NATS + Kafka | Real-time streaming & durable replay |
 | **Database** | PostgreSQL | Persistent storage |
 | **Frontend** | Vite + Vanilla JS | Analyst dashboard |
@@ -167,18 +169,12 @@ curl -X POST "http://localhost:8010/v1/admin/ml/score?amount=500000&channel=WEB&
   -H "X-Sentinel-Key: your_api_key"
 ```
 
-### Train ML Model
+### Train a model on your own outcomes
 
 ```bash
-curl -X POST "http://localhost:8010/v1/admin/ml/train?n_samples=50000" \
-  -H "X-Sentinel-Key: your_api_key"
-```
-
-### Train on PaySim African Mobile Money Data
-
-```bash
-curl -X POST "http://localhost:8010/v1/admin/ml/paysim/train?n_samples=50000" \
-  -H "X-Sentinel-Key: your_api_key"
+# Needs resolved cases and claims (confirmed fraud and legitimate); evaluates on the newest 25%
+curl -X POST "http://localhost:8000/v1/admin/models/train" -H "X-Sentinel-Key: your_api_key"
+curl "http://localhost:8000/v1/admin/models" -H "X-Sentinel-Key: your_api_key"
 ```
 
 ### Graph Network Analysis
@@ -242,22 +238,21 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | Module | File | Description |
 |--------|------|-------------|
 | Static Rules Scorer | `scorers.py` | Heuristic-based risk rules |
-| ML Scorer | `ml_scorer.py` | Hybrid ML + rules dynamic scoring |
-| Ensemble Scorer | `ensemble_scorer.py` | 4-model stack with soft voting |
-| LSTM Sequence Detector | `lstm_model.py` | Temporal fraud pattern detection (7 patterns) |
+| Decision pipeline | `decisioning.py` | Lists, rules, behaviour, mules, scams, policy, reasons |
 | Feature Engineering | `feature_engineering.py` | 35 ML features across 6 categories |
 | Feature Store | `feature_store.py` | Versioned feature management (21 features) |
-| ML Pipeline | `ml_pipeline.py` | XGBoost training with synthetic data |
-| PaySim Loader | `paysim_loader.py` | African mobile money data (6.3M transactions) |
-| H2O AutoML | `h2o_adapter.py` | Automatic best-model selection |
-| Real-Time Trainer | `realtime_trainer.py` | Self-improving from analyst feedback |
+| Model artifacts | `ml_pipeline.py`, `model_governance.py` | Approved, integrity-checked model files |
 | Champion/challenger | `model_registry.py`, `shadow_replay.py` | Train, compare on held-out outcomes, replay history, promote or roll back |
 
 ### Analysis & Intelligence
 
 | Module | File | Description |
 |--------|------|-------------|
-| Graph Network | `graph_network.py` | Fraud ring, mule chain, smurfing detection |
+| Graph Network | `graph_network.py`, `graph_store.py` | Fraud ring, mule chain, smurfing detection per bank |
+| Access risk | `access_risk.py` | Login takeover and risk-based authentication |
+| Insider risk | `insider_risk.py` | Staff activity analytics |
+| Cross-border | `cross_border_adapter.py` | FATF lists, correspondent exposure, UETR |
+| Degraded mode | `degraded_mode.py` | Policy and drills for Redis, NATS and database outages |
 | Geo Intelligence | `geo_intelligence.py` | Impossible travel, device territory profiling |
 | KYC Screening | `kyc_screening.py` | PEP/sanctions/fraud watchlist checks |
 | Merchant Analytics | `merchant_analytics.py` | POS terminal fraud detection |
@@ -272,7 +267,6 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | Kafka Adapter | `kafka_adapter.py` | Durable event streaming |
 | 3DS risk-based authentication | `threeds_rba.py` | Issuer ACS risk decision for EMV 3DS 2.2 AReqs (`POST /v1/3ds/authentication-risk`) |
 | Biometric Adapter | `biometric_adapter.py` | Face ID, fingerprint, voice, BVN verification |
-| Mobile SDK | `mobile_sdk.py` | Bank app integration, push notifications |
 | Core Banking | `core_banking_adapter.py` | Transaction reversal integration |
 | OAuth2 Provider | `oauth2.py` | OAuth2/OIDC for bank integrations |
 | Webhooks | `webhooks.py` | External notification system |
@@ -319,7 +313,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `CORS_ALLOWED_ORIGINS` | Explicit comma-separated trusted origins (`*` refused in production) | `http://localhost:7400` |
 | `TRUSTED_PROXY_HOPS` | Reverse proxies in front of the core whose `X-Forwarded-For` entry is trusted | `0` |
 | `GEMINI_MODEL` | Gemini model used for investigation narratives | `gemini-2.5-flash` |
-| `ALLOW_CHAOS` | Allow chaos-injection endpoints when `ENV=production` | `false` |
+| `ALLOW_DEGRADED_DRILLS` | Allow degraded-mode drills when `ENV=production` | `false` |
 | `EDGE_RATE_LIMIT_PER_MINUTE` | Go edge: requests per client per minute | `600` |
 | `EDGE_CRITICAL_AMOUNT` / `EDGE_HIGH_AMOUNT` / `EDGE_ELEVATED_AMOUNT` | Go edge amount bands (NGN) | `1000000` / `500000` / `100000` |
 | `TRUSTED_PROXIES` | Go edge: CIDRs allowed to set `X-Real-IP` | — |
@@ -340,7 +334,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `LOG_REDACTION` | Mask card numbers, BVN, phones and emails in logs | `true` |
 | `WARNING_TEMPLATES_PATH` | Custom wording (and languages) for customer scam warnings | built-in English |
 | `MODEL_MIN_LABELS` | Labelled outcomes needed before a model can be trained | `200` |
-| `SENTINEL_EXPERIMENTAL` | Enable simulated/demonstration modules (never in production) | `false` |
+| `SENTINEL_EXPERIMENTAL` | Let client-supplied voice and video signals add to scores (never in production) | `false` |
 | `SENTINEL_MASTER_KEY_ENABLED` | Accept the deployment master key; switch off after `python -m app.bootstrap` | `true` |
 | `SENTINEL_API_KEY_PREVIOUS` / `_UNTIL` | Previous master key accepted until a cut-off, for rotation | — |
 | `SCORER_MULE_ACCOUNTS` / `SCORER_BLACKLISTED_LOCATIONS` | Extra static rules (prefer block/watch lists) | empty |
@@ -353,7 +347,6 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `API_KEY_CACHE_TTL_SECONDS` | How long a verified managed key is cached per process (revocation clears it at once locally) | `60` |
 | `ENV` | Environment (development/production) | `development` |
 | `MODEL_DIR` | ML model persistence directory | `/tmp/sentinel_models` |
-| `PAYSIM_CSV_PATH` | Path to PaySim CSV dataset | `/tmp/paysim/PS_*.csv` |
 | `THREEDS_PAN_KEY` | Key (32+ characters) used to pseudonymise card numbers in 3DS requests; required in production | — |
 | `BIOMETRIC_ENABLED` | Enable biometric auth | `false` |
 | `BIOMETRIC_PROVIDER` | Configured biometric service provider (must be real when enabled) | — |
@@ -377,7 +370,6 @@ sentinel/
 │       ├── models.py          # SQLModel data models
 │       ├── scorers.py         # Rule-based scoring
 │       ├── ml_scorer.py       # ML dynamic scoring
-│       ├── ensemble_scorer.py # Ensemble model stacking
 │       ├── ml_pipeline.py     # Training pipeline
 │       ├── feature_engineering.py
 │       ├── graph_network.py   # Fraud ring detection
@@ -476,14 +468,8 @@ sentinel/
 The repository contains development fixtures and optional provider adapters. It is not a production certification; use `anti_hullicination.md` and the deployment runbook as the release gate.
 
 
-| Category | Score | Details |
-|----------|-------|---------|
-| Core Fraud Detection | 96% | Rules + ML + Graph + Geo + LSTM sequence detection |
-| ML/AI Sophistication | 92% | Ensemble + LSTM + H2O AutoML + PaySim training + Feature Store |
-| Multi-Bank Federation | 95% | Inter-bank alerts, case referrals, shared intelligence |
-| Production Hardening | In progress | K8s, dependency-aware readiness, rate limiting, JWT, and explicit release gates |
-| Authentication | 95% | 3DS 2.0, biometrics (voice/face/fingerprint), mobile SDK |
-| Compliance | 95% | CBN-F-102, PCI-DSS mapped, KYC/AML, audit CSV export |
+What has been verified, and how, is in [docs/CHANGELOG.md](docs/CHANGELOG.md) for each release. Detection quality
+has not yet been measured on a bank's own history: [docs/BENCHMARK.md](docs/BENCHMARK.md) describes how.
 
 ---
 

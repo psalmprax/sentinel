@@ -1,161 +1,77 @@
-# SentinelNG ML Guide
+# SentinelNG ML guide
 
-Guide to the machine learning pipeline, model training, and dynamic scoring.
+SentinelNG decides with rules first and lets a model add to them only once the model has shown, on the
+bank's own outcomes, that it catches more fraud than the rules at the same alert volume.
 
----
+## What the model learns from
 
-## Overview
+`app/model_registry.py` builds the training set from what the bank actually knows:
 
-SentinelNG uses a **hybrid scoring architecture**:
+| Label | Source |
+|---|---|
+| Fraud (1) | Investigations an analyst confirmed; disputes approved or refunded; recalls for fraud |
+| Legitimate (0) | Investigations an analyst dismissed; disputes denied; optionally, payments older than `maturity_days` (30) that were never alerted or disputed |
 
-```
-Transaction → Feature Extraction (35 features)
-                    │
-           ┌───────┴───────┐
-           ▼               ▼
-      ML Model (70%)  Rule Flags (10%)
-           │               │
-           └───────┬───────┘
-                   │
-            Context Boosts (20%)
-           (KYC + Geo + Merchant)
-                   │
-                   ▼
-           Final Score (0-100)
-```
+`GET /v1/admin/models/labels` shows how many labelled outcomes there are, by source. Training refuses to run
+with fewer than `MODEL_MIN_LABELS` (200) labelled payments or fewer than twice `MODEL_MIN_TEST_FRAUD` (5)
+confirmed frauds.
 
----
+**Features** are the decision's own reason codes (points per signal), plus amount (in the reporting
+currency), hour and channel. Serving computes them the same way from the live reasons, so there is no
+training/serving skew. Adding a new detection automatically gives the model a new feature.
 
-## Feature Categories
+## Training and evaluation
 
-### 1. Transaction Features (9)
-- `amount`, `amount_log`, `amount_normalized`
-- `is_round_amount`, `is_small_test`, `is_large`
-- `channel_code`, `is_card_not_present`, `currency_risk`
-
-### 2. Temporal Features (9)
-- `hour_of_day`, `hour_sin`, `hour_cos` (cyclical encoding)
-- `day_of_week`, `is_weekend`, `is_night`
-- `is_business_hours`, `is_month_end`, `is_month_start`
-
-### 3. Behavioral Features (7)
-- `withdrawal_deposit_ratio`, `projected_ratio_after_txn`
-- `is_ratio_spike`, `amount_deviation_from_avg`
-- `account_status_risk`, `is_dormant_account`, `is_high_velocity`
-
-### 4. Geographic Features (6)
-- `has_location`, `has_ip`, `ip_changed`
-- `is_cross_border`, `distance_from_home_km`, `regional_risk_score`
-
-### 5. Device Features (5)
-- `has_imei`, `has_device_fp`
-- `imei_changed`, `device_changed`, `both_device_and_ip_changed`
-
-### 6. Network Features (4)
-- `is_self_transfer`, `is_new_recipient`
-- `has_terminal`, `is_blacklisted_terminal`
-
----
-
-## Ensemble Model Architecture
-
-| Model | Weight | Purpose |
-|-------|--------|---------|
-| XGBoost/GradientBoosting | 40% | Primary – highest individual accuracy |
-| Random Forest (50 stumps) | 25% | Decorrelated from boosting for diversity |
-| Neural Network (2-layer MLP) | 25% | Captures non-linear interactions |
-| Logistic Regression | 10% | Stable linear baseline |
-
-**Consensus Levels:**
-- `UNANIMOUS_FRAUD` — All 4 models agree: fraud
-- `STRONG_FRAUD_SIGNAL` — 3 of 4 models agree
-- `MIXED_SIGNAL` — 2 of 4 models agree
-- `UNANIMOUS_LEGITIMATE` — All models agree: safe
-
----
-
-## Training
-
-### Bootstrap with Synthetic Data
-
-```bash
-curl -X POST "http://localhost:8010/v1/admin/ml/train?n_samples=50000" \
-  -H "X-Sentinel-Key: your_key"
+```http
+POST /v1/admin/models/train?days=180
 ```
 
-### Train Ensemble
+- **Algorithm:** gradient-boosted trees: XGBoost, or scikit-learn's histogram gradient boosting when XGBoost
+  isn't installed. Class imbalance is weighted.
+- **Evaluation is out-of-time:** the newest 25% of labelled payments are held out, as they would be in
+  production.
+- **The candidate is compared with the rules** on that hold-out by:
+  - ROC AUC;
+  - PR AUC;
+  - fraud caught at the rules' alert volume.
+- A candidate that doesn't beat the rules on PR AUC, or whose hold-out has too few frauds to tell, is stored
+  as `rejected`.
 
-```bash
-curl -X POST "http://localhost:8010/v1/admin/ml/ensemble/train?n_samples=50000" \
-  -H "X-Sentinel-Key: your_key"
+## Promotion and serving
+
+```http
+POST /v1/admin/ml/shadow-replay           # replay stored history with the candidate; compare decisions
+POST /v1/admin/models/{version}/promote   # in production, by someone other than the person who trained it
+POST /v1/admin/models/{version}/retire
 ```
 
-### Synthetic Data Generator
+- **Signing.** Every model is signed (HMAC with `MODEL_SIGNING_KEY`, outside the database) and the loader
+  refuses a model whose signature doesn't verify (`app/artifact_signing.py`).
+- **Shared storage.** The model bytes live in the database, so every replica serves the same model.
+- **Blending.** The champion's fraud probability is blended into the score when the `ml_enabled` rule is on,
+  with weight `ml_blend_weight` (0.3). The decision then carries an `ML_MODEL_SIGNAL` reason with the model
+  version.
+- **Drift.** Monitoring compares live feature distributions with the training reference
+  (`app/drift_monitor.py`, `/v1/admin/drift`).
 
-Generates realistic labeled data across 6 fraud types:
+## Before a bank has outcomes
 
-| Fraud Type | Key Patterns |
-|-----------|--------------|
-| Account Takeover | Device/IP change, night hours, high amount |
-| Card Fraud | Small test transactions, new device |
-| Mule Transfer | High velocity, new recipient, round amounts |
-| Insider Threat | Account under investigation, elevated status |
-| Social Engineering | Dormant account reactivation, non-business hours |
-| SIM Swap | IMEI change, IP change, cross-border |
+A new deployment has no labels, so it runs on rules alone. Labels accumulate as analysts resolve
+investigations and disputes. A pilot can load history and outcomes up front (`/v1/pilot`, see
+[pilot/RUNBOOK.md](pilot/RUNBOOK.md)), and `scripts/benchmark.py` measures detection against the bank's
+incumbent system on that history ([BENCHMARK.md](BENCHMARK.md)).
 
-Fraud prevalence is set to **3%** — matching real Nigerian banking fraud rates.
+Public datasets help develop and test the pipeline, but they say little about a given bank's fraud. See
+[ML_MODELS.md](ML_MODELS.md).
 
----
+## Network analysis
 
-## Real-Time Retraining
+Graph patterns run per bank over stored payments:
+- fan-in and fan-out;
+- mule chains;
+- rings;
+- smurfing;
+- rapid layering;
+- communities found by label propagation.
 
-The `realtime_trainer.py` module provides continuous model improvement:
-
-1. **Labeled data sources**: Analyst resolutions, claim outcomes, 3DS failures
-2. **Buffer threshold**: Retrains when 5,000 labeled samples accumulate
-3. **Champion-Challenger**: New model only deployed if F1 improves ≥0.5%
-4. **Concept Drift Detection**: Emergency retrain if F1 drops >10%
-
-```bash
-# Check retraining status
-curl http://localhost:8010/v1/admin/ml/retrain/status \
-  -H "X-Sentinel-Key: your_key"
-
-# Force retrain
-curl -X POST http://localhost:8010/v1/admin/ml/retrain \
-  -H "X-Sentinel-Key: your_key"
-```
-
----
-
-## Graph Network Analysis
-
-Detects 6 structural fraud patterns:
-
-| Pattern | Detection | Risk Score |
-|---------|-----------|------------|
-| Fan-Out | 1 sender → 5+ receivers | Up to 50 |
-| Fan-In | 5+ senders → 1 receiver | Up to 50 |
-| Mule Chain | A→B→C forwarding ≥80% | Up to 75 |
-| Fraud Ring | Circular flow (DFS) | Up to 90 |
-| Smurfing | Amounts near ₦5M CBN threshold | Up to 80 |
-| Rapid Layering | Multi-hop within 30 min | 60 |
-
-```bash
-# Analyze full graph
-curl http://localhost:8010/v1/admin/graph/analyze \
-  -H "X-Sentinel-Key: your_key"
-```
-
----
-
-## Scoring Thresholds
-
-| Score | Risk Level | Action |
-|-------|-----------|--------|
-| 85-100 | CRITICAL | BLOCK |
-| 70-84 | HIGH | ACCOUNT_FREEZE |
-| 50-69 | HIGH | MANUAL_REVIEW |
-| 30-49 | MEDIUM | MFA_REQUIRED |
-| 15-29 | LOW | MONITOR |
-| 0-14 | LOW | APPROVE |
+They run per request (`GET /v1/admin/graph/analyze`), and the investigator uses the same per-bank graph.

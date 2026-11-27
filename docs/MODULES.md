@@ -34,7 +34,7 @@
 | `investigator.py` | Case narratives (LLM with a deterministic fallback) |
 | `compliance.py` | Log redaction, retention, data-subject export |
 | `geo_intelligence.py`, `merchant_analytics.py` | Observed geography (impossible travel, device territory) and terminal history in the base rules; the fixed regional risk table only scores when experimental modules are on |
-| `entity_resolution.py`, `graph_store.py`, `funds_tracer.py` | Identifier clusters, the persisted transaction graph (restored at start-up) and follow-the-money tracing |
+| `entity_resolution.py`, `graph_store.py`, `funds_tracer.py` | Identifier clusters, the persisted transaction graph (analysed per bank) and follow-the-money tracing |
 | `payment_hold.py` | Holds for payments decided `MANUAL_REVIEW`: one-winner decisions, expiry sweeper, `sentinel.hold.decided` events |
 | `explainer.py` | Line-by-line score explanations from the base rules' trace |
 | `behavioral_biometrics.py` | Per-account typing and navigation baselines |
@@ -68,21 +68,33 @@
 | `customer_profiles.py`, `fincen_preflight.py`, `goaml.py` | KYC details for filings, sealed with AES-256-GCM (`CUSTOMER_DATA_KEYS`); FinCEN business-rule checks; goAML reports with per-FIU lookups |
 | `cbn_reporter.py`, `sar_generator.py`, `regulatory_reporter.py` | Produce report files; filing is done by the bank |
 
+## Rebuilt for production in 2.9 (formerly experimental)
+
+| Module | Role |
+|---|---|
+| `cross_border_adapter.py`, `high_risk_jurisdictions.py` | Wire scoring: FATF lists (dated, overridable), correspondent exposure, UETR rules; also in `/v1/score` |
+| `crypto_monitor.py` | VASP and wallet risk; chain analysis when a provider is configured |
+| `merchant_risk_scorer.py`, `amount_scale.py` | Bust-out from stored hourly volume; high-risk MCCs on new terminals; thresholds scaled to the local currency |
+| `access_risk.py` | Login takeover (`/v1/auth/session-check`) and risk-based authentication (`/v1/authorize`) |
+| `insider_risk.py` | Staff-activity leads from the bank's audit events (`/v1/staff-activity`, `/v1/insider-score`) |
+| `sar_generator.py` | The investigation's goAML report, with completeness and schema checks |
+| `degraded_mode.py` | Dependency probes, the degraded-mode policy and drills (replaces chaos injection) |
+| `graph_network.py`, `graph_store.py`, `graph_agent_tool.py` | Graph analytics built per bank from stored edges; used by the investigator tools |
+
 ## Experimental (off by default)
 
 | Module | Why it is experimental |
 |---|---|
-| `voice_biometrics.py`, `deepfake_video_detector.py`, `liveness_service.py`, `identity_scorer.py`, `biometric_adapter.py` | Score from fixed or hashed placeholder values; no biometric vendor connected |
-| `crypto_monitor.py`, `cross_border_adapter.py` | Hard-coded asset and jurisdiction inputs |
-| `merchant_risk_scorer.py` | Assumed every terminal was one day old |
-| `chaos_mesh_defender.py` | Can silently adjust scores under simulated stress |
-| `ato_scorer.py`, insider and mesh endpoints in `main.py` | Demonstration scoring |
-| `graph_network.py`, `graph_agent_tool.py` | In-memory, unbounded graph per process (fed only when experimental modules are on); the funds tracer uses persisted edges (`graph_store.py`) and `insights.py` the database-backed entity graph |
-| `ml_pipeline.py`, `ml_scorer.py`, `ensemble_scorer.py`, `lstm_model.py`, `realtime_trainer.py`, `paysim_loader.py`, `h2o_adapter.py`, `feature_store.py` | Synthetic-data training. The bundled model remains only as a fallback when no outcome-trained model is promoted, and is labelled "synthetic" in the console. |
-| `ab_testing.py` | In-memory A/B harness; shadow mode replaces it for rules |
+| `voice_biometrics.py`, `deepfake_video_detector.py` (contributions to `/v1/score`) | Score client-supplied signals; the vendor-backed `/v1/voice` and `/v1/identity` checks are production features |
 | `council_of_investigators.py`, `red_team_agent.py`, `mpc_federation.py`, `mcp_server.py`, `agent_guard.py` | Agent and MPC demonstrations |
 | `federation_service.py` | Simulated peer mesh; the consortium (`consortium.py`) is the real exchange |
-| `mobile_sdk.py` | In-memory sessions; the session SDK (`session_intel.py`) replaces it |
+| `ml_pipeline.py`, `ensemble_scorer.py`, `feature_engineering.py` | The legacy feature set behind approved model files (`model_governance.py`); outcome-trained models in `model_registry.py` are the production path |
+
+## Removed in 2.9
+
+`ato_scorer.py` and `chaos_mesh_defender.py` (rebuilt as `access_risk.py` and `degraded_mode.py`), `ml_scorer.py`,
+`lstm_model.py`, `realtime_trainer.py`, `paysim_loader.py`, `h2o_adapter.py` and their synthetic-data training endpoints
+(the governed registry is `/v1/admin/models`), and `mobile_sdk.py` (device binding and the session SDK replace it).
 
 ## Removed in 2.8
 
