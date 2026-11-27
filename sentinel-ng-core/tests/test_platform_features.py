@@ -46,11 +46,11 @@ class TestGraphStore:
             total = len(s.exec(select(GraphEdge)).all())
         assert total >= 1
 
-        from app.graph_network import FraudGraphAnalyzer
-        fresh = FraudGraphAnalyzer()
-        restored = graph_store.restore_into(fresh)
-        # Already-restored singleton returns 0 on second call; use a fresh flag
-        assert restored == 0 or fresh.edges, "restore must load edges at least once"
+        # Analytics are built per bank from the stored edges
+        from app.graph_store import tenant_graph
+        with Session(engine) as s:
+            graph, meta = tenant_graph(s, days=30)
+        assert meta["edges"] >= 1 and graph.edges
 
     def test_communities_detect_cluster(self):
         from app.graph_network import FraudGraphAnalyzer

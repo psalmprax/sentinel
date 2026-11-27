@@ -1,43 +1,30 @@
-"""Experimental and simulated features, off unless explicitly enabled.
+"""Experimental features, off unless explicitly enabled.
 
-Several modules were built as demonstrations: they score from fixed or random
-values rather than real data (voice biometrics, deepfake video, crypto/VASP
-screening, merchant terminal tenure, cross-border heuristics, chaos-mode score
-adjustment, the in-memory graph, the legacy synthetic ML endpoints, A/B
-harness, ATO/insider/mesh demos). Left on,
-they would add points to real customers' scores for reasons that are not true.
+Until 2.9 this gated a set of demonstration modules. Each was rebuilt on real data and moved to production
+(wire, crypto and merchant scoring; login takeover and risk-based authentication; staff-activity insider risk;
+consortium mesh queries; goAML SARs; degraded mode in place of chaos injection; per-bank graph analytics) or
+removed (the synthetic-data ML endpoints, superseded by the governed registry at /v1/admin/models, and the
+in-memory mobile registry, superseded by device binding and session signals).
 
-With ``SENTINEL_EXPERIMENTAL`` unset or false:
-  * their endpoints answer 404 with an explanation;
-  * the scorer does not call them, so they contribute nothing to live scores.
+Still experimental: the contribution of client-supplied voice and video signals to /v1/score (app.scorers).
+The vendor-backed /v1/voice and /v1/identity checks themselves are production features.
 
-See docs/MODULES.md for the status of every module.
+With ``SENTINEL_EXPERIMENTAL`` unset or false the scorer skips those contributions, and any path listed in
+EXPERIMENTAL_PREFIXES (none at present; the mechanism stays for future work) answers 404 with an explanation.
 """
 import os
 
-EXPERIMENTAL_PREFIXES = (
-    "/v1/mesh-query", "/v1/insider-score", "/v1/authorize", "/v1/identity/onboard", "/v1/identity/liveness",
-    "/v1/identity/video", "/v1/voice", "/v1/cross-border", "/v1/crypto", "/v1/auth/session-check",
-    "/v1/admin/merchant", "/v1/admin/chaos", "/v1/admin/graph", "/v1/admin/ml/", "/v1/admin/ab",
-    "/v1/admin/mobile", "/v1/admin/investigation/",
-)
+EXPERIMENTAL_PREFIXES: tuple = ()
 
 
 def experimental_enabled() -> bool:
     return os.getenv("SENTINEL_EXPERIMENTAL", "false").lower() in ("1", "true", "yes", "on")
 
 
-# Real features that happen to live under an experimental prefix.
-VALIDATED_PATHS = (
-    "/v1/admin/ml/shadow-replay",  # replays stored history against a candidate model (model_governance)
-    # Account opening: national-ID checks, NIBSS/identity-provider verification and mule-farm detection
-    # (onboarding_intel). Until 2.8 it answered 404 in production, so those defences never ran there.
-    "/v1/identity/onboard",
-    # Vendor-backed checks (Rekognition liveness, Resemble voice/video). Without a configured provider they
-    # answer "unavailable" in production; their metadata heuristics run only in development.
-    "/v1/identity/liveness", "/v1/identity/video", "/v1/voice",
-)
+# Real features that live under an experimental prefix.
+VALIDATED_PATHS: tuple = ()
 
 
 def is_experimental_path(path: str) -> bool:
-    return path.startswith(EXPERIMENTAL_PREFIXES) and not path.startswith(VALIDATED_PATHS)
+    return bool(EXPERIMENTAL_PREFIXES) and path.startswith(EXPERIMENTAL_PREFIXES) and \
+        not path.startswith(VALIDATED_PATHS)

@@ -1,10 +1,10 @@
 """
 Persistent Graph Store
 ======================
-The in-memory FraudGraphAnalyzer (app.graph_network) loses everything on
-restart, which is fatal for network analysis that only becomes useful with
-history. This module persists every ingested edge to the database and
-restores the in-memory graph at boot.
+Every scored payment is persisted as an edge, per bank (tenant-scoped). Graph
+analytics build a fresh FraudGraphAnalyzer from the calling bank's stored edges
+(tenant_graph), so every worker answers the same and no bank sees another
+bank's network.
 
 It also provides label-propagation community detection over the undirected
 projection of the transaction graph — dense clusters in payment graphs are
@@ -22,8 +22,6 @@ from sqlmodel import Field, SQLModel, select
 
 logger = logging.getLogger("sentinel.graph_store")
 
-# Cap the boot-time restore so a very large history cannot stall startup.
-RESTORE_LIMIT = int(os.getenv("GRAPH_RESTORE_LIMIT", "100000"))
 
 
 class GraphEdge(SQLModel, table=True):
@@ -49,7 +47,6 @@ class GraphStore:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._restored = False
 
     def persist_edge(
         self,
@@ -82,43 +79,6 @@ class GraphStore:
         except Exception as exc:
             logger.error("[GRAPH_STORE] Edge persistence failed for %s: %s", transaction_id, exc)
             return False
-
-    def restore_into(self, analyzer) -> int:
-        """
-        Rebuild the in-memory analyzer from persisted edges. Safe to call
-        multiple times; only the first call after process start does work.
-        """
-        with self._lock:
-            if self._restored:
-                return 0
-            self._restored = True
-        restored = 0
-        try:
-            from .database import engine
-            from sqlmodel import Session
-            statement = (
-                select(GraphEdge)
-                .order_by(GraphEdge.id.desc())
-                .limit(RESTORE_LIMIT)
-            )
-            with Session(engine) as session:
-                edges = session.exec(statement).all()
-            # Oldest first so time-ordered analytics read forward.
-            for edge in reversed(edges):
-                analyzer.add_transaction(
-                    sender=edge.sender,
-                    receiver=edge.receiver,
-                    amount=edge.amount,
-                    timestamp=edge.timestamp or edge.created_at,
-                    transaction_id=edge.transaction_id,
-                    channel=edge.channel or "",
-                )
-                restored += 1
-            if restored:
-                logger.info("[GRAPH_STORE] Restored %d edges into the in-memory graph", restored)
-        except Exception as exc:
-            logger.warning("[GRAPH_STORE] Graph restore skipped: %s", exc)
-        return restored
 
 
 def detect_communities(analyzer, max_iterations: int = 20, min_size: int = 3) -> Dict:
@@ -190,3 +150,59 @@ def detect_communities(analyzer, max_iterations: int = 20, min_size: int = 3) ->
 
 
 graph_store = GraphStore()
+
+
+# ─────────────────────────────── Per-bank analysis ───────────────────────────────
+
+ANALYSIS_LIMIT = int(os.getenv("GRAPH_ANALYSIS_LIMIT", "200000"))
+_analysis_cache: Dict[tuple, tuple] = {}
+_analysis_lock = threading.Lock()
+
+
+def tenant_graph(session, days: int = 30):
+    """A fresh analyzer over the calling bank's stored edges from the last ``days`` days.
+
+    Built from the database (reused for up to 60 s while the bank has no new edges), so every worker answers
+    the same and a bank never sees another bank's network: the session's queries are tenant-scoped. The
+    process-wide in-memory graph is not used here; it mixes every bank's payments.
+    """
+    import time
+    from datetime import timedelta
+
+    from .graph_network import FraudGraphAnalyzer
+    from .tenancy import current_tenant
+
+    from sqlalchemy import func
+
+    # The newest edge id is part of the key, so a new payment is visible at once; unchanged data is reused.
+    newest = session.exec(select(func.max(GraphEdge.id))).one()
+    key = (current_tenant(), days, newest)
+    now = time.monotonic()
+    with _analysis_lock:
+        hit = _analysis_cache.get(key)
+        if hit and now - hit[0] < 60:
+            return hit[1], hit[2]
+        for stale in [k for k, v in _analysis_cache.items() if now - v[0] >= 60]:
+            del _analysis_cache[stale]
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    edges = session.exec(select(GraphEdge).where(GraphEdge.created_at >= since)
+                         .order_by(GraphEdge.id.desc()).limit(ANALYSIS_LIMIT)).all()
+    analyzer = FraudGraphAnalyzer()
+    for edge in reversed(edges):
+        analyzer.add_transaction(sender=edge.sender, receiver=edge.receiver, amount=edge.amount,
+                                 timestamp=edge.timestamp or edge.created_at, transaction_id=edge.transaction_id,
+                                 channel=edge.channel or "")
+    meta = {"edges": len(edges), "window_days": days, "truncated": len(edges) >= ANALYSIS_LIMIT}
+    with _analysis_lock:
+        _analysis_cache[key] = (now, analyzer, meta)
+    return analyzer, meta
+
+
+def current_graph(days: int = 30):
+    """The calling bank's graph (see tenant_graph), for code without a request session."""
+    from sqlmodel import Session
+
+    from .database import engine
+
+    with Session(engine) as session:
+        return tenant_graph(session, days)[0]

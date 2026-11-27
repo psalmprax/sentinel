@@ -11,6 +11,9 @@ Required keys:
 - `edge-api-keys`: the Go edge's own key(s), comma-separated, at least 32 characters each. The edge no
   longer receives the core master key. When upgrading, set it to the current `sentinel-api-key`, move the
   channels that call `/ingest` to a new edge key, then remove the old one.
+- `core-api-key`: the key the Go edge uses to ask the core for each decision. Create it in the core with
+  only the `score` scope (`POST /v1/admin/api-keys` with `{"name": "go-edge", "scopes": ["score"]}`) and
+  store the returned key. Without the core, the edge decides with its rules only.
 - `model-signing-key` (at least 32 characters): signs trained models, so a model written straight into the
   database is not loaded. After adding it to an existing deployment, sign the stored models once with
   `python -m app.artifact_signing --sign-existing` (or set `MODEL_ALLOW_UNSIGNED=true` until you do).
@@ -32,6 +35,7 @@ kubectl create secret generic sentinel-secrets \
   --from-literal=entity-link-pepper="$ENTITY_LINK_PEPPER" \
   --from-literal=model-signing-key="$MODEL_SIGNING_KEY" \
   --from-literal=edge-api-keys="$EDGE_API_KEYS" \
+  --from-literal=core-api-key="$CORE_API_KEY" \
   --from-literal=gemini-api-key="$GEMINI_API_KEY" \
   --from-literal=database-url="$DATABASE_URL" \
   --from-literal=database-direct-url="$DATABASE_DIRECT_URL" \

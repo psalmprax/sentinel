@@ -20,6 +20,10 @@ RENAMED_COLUMNS = [
 ]
 
 ADDITIVE_COLUMNS = [
+    ("transaction", "wire_message_type", "VARCHAR(24)"),     # 2.9.0: cross-border wires
+    ("transaction", "uetr", "VARCHAR(36)"),
+    ("transaction", "intermediary_bics", "VARCHAR(200)"),
+    ("transaction", "correspondent_bic", "VARCHAR(11)"),
     ("modelversion", "signature", "VARCHAR(64)"),
     ("onboardingrecord", "id_type", "VARCHAR(32) NOT NULL DEFAULT 'NG_BVN'"),
     ("transaction", "branch_id", "VARCHAR(20)"),

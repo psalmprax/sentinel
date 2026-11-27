@@ -64,6 +64,11 @@ services:
       REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
       ENV: ${ENV:?ENV must be set}
       EDGE_API_KEYS: ${EDGE_API_KEYS:?EDGE_API_KEYS must be set}
+      # The edge asks the core for the full decision and falls back to its rules when the core can't answer.
+      # CORE_API_KEY: a core key with the "score" scope (POST /v1/admin/api-keys).
+      CORE_SCORE_URL: ${CORE_SCORE_URL:-http://backend:8000/v1/score}
+      CORE_API_KEY: ${CORE_API_KEY:?CORE_API_KEY must be set}
+      EDGE_CORE_TIMEOUT_MS: ${EDGE_CORE_TIMEOUT_MS:-150}
       EDGE_RATE_LIMIT_PER_MINUTE: ${EDGE_RATE_LIMIT_PER_MINUTE:-600}
       # The gateway lives on the private compose network
       TRUSTED_PROXIES: 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16

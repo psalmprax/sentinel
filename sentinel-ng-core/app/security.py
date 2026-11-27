@@ -311,19 +311,21 @@ def authenticate(api_key: Optional[str] = None, bearer: Optional[str] = None) ->
 
 SCORE_PREFIXES = (
     "/v1/score", "/v1/3ds/", "/v1/ussd/", "/v1/voice/", "/v1/cross-border/", "/v1/crypto/",
-    "/v1/auth/session-check", "/v1/identity/", "/v1/authorize/", "/v1/session/", "/v1/channel/",
+    "/v1/auth/session-check", "/v1/identity/", "/v1/authorize", "/v1/session/", "/v1/channel/",
     "/v1/sanctions/screen", "/v1/consortium/network-score",
 )
 ADMIN_PREFIXES = (
-    "/v1/admin/api-keys", "/v1/admin/rules/reset", "/v1/admin/rules/shadow/promote", "/v1/admin/chaos",
-    "/v1/admin/ml/", "/v1/admin/ab/", "/v1/admin/lists/import",
+    "/v1/admin/api-keys", "/v1/admin/rules/reset", "/v1/admin/rules/shadow/promote", "/v1/admin/degraded",
+    "/v1/admin/ml/", "/v1/admin/lists/import",
     "/v1/admin/consortium/", "/v1/admin/models/", "/v1/admin/compliance/", "/v1/admin/integrations/",
     "/v1/admin/model-artifacts/", "/v1/admin/drift/", "/v1/admin/bulk/", "/v1/oauth/clients",
     "/v1/admin/fx/", "/v1/admin/sanctions/",
 )
 # Admin even for reads: credentials, and everything held about one person (data subject access).
 ADMIN_ALWAYS_PREFIXES = ("/v1/admin/api-keys", "/v1/admin/compliance/subject", "/v1/oauth/clients",
-                         "/v1/admin/regulatory/export")
+                         "/v1/admin/regulatory/export",
+                         # Leads about named employees and their linked accounts: admins only, even to read.
+                         "/v1/insider-score", "/v1/staff/")
 
 
 def required_scope(method: str, path: str) -> Optional[str]:
@@ -397,85 +399,3 @@ def current_actor(request: Request, fallback: Optional[str] = None) -> Optional[
     if principal:
         return principal.get("name")
     return None
-
-
-# ─────────────────────────────── Insider risk ───────────────────────────────
-
-class SentinelInsider:
-    """Insider (employee) risk analytics.
-
-    Only observed facts count: staff on the operator's watchlist (SUSPICIOUS_STAFF_IDS),
-    a bulk export reported by DLP, access to a restricted branch (RESTRICTED_BRANCH_IDS)
-    and off-hours access. No random or synthetic inputs, so analysts can reproduce a result.
-    """
-
-    RESTRICTED_BRANCHES = {
-        b.strip() for b in os.getenv("RESTRICTED_BRANCH_IDS", "B099").split(",") if b.strip()
-    }
-
-    def __init__(self):
-        self.staff_list = ["STAFF_001", "STAFF_002", "STAFF_ADMIN"]
-        self.suspicious_staff = {
-            value.strip()
-            for value in os.getenv("SUSPICIOUS_STAFF_IDS", "").split(",")
-            if value.strip()
-        }
-
-    def score_staff(
-        self,
-        staff_id: str,
-        branch_id: str = "HQ",
-        access_time: Optional[int] = None,
-        bulk_export: bool = False,
-    ) -> Dict:
-        """Score observable insider indicators without random or synthetic inputs."""
-        risk_score = 0
-        alerts = []
-
-        if staff_id in self.suspicious_staff:
-            risk_score += 60
-            alerts.append("HISTORICAL_SUSPICIOUS_BEHAVIOR")
-
-        if bulk_export:
-            risk_score += 40
-            alerts.append("POTENTIAL_DATA_EXFILTRATION_BULK_EXPORT")
-
-        if branch_id in self.RESTRICTED_BRANCHES:
-            risk_score += 30
-            alerts.append("RESTRICTED_BRANCH_ACCESS_ATTEMPT")
-
-        if access_time is not None and (access_time < 5 or access_time > 22):
-            risk_score += 25
-            alerts.append("OFF_HOURS_SYSTEM_ACCESS")
-
-        risk_score = min(risk_score, 100)
-        return {
-            "staff_id": staff_id,
-            "branch_id": branch_id,
-            "risk_score": risk_score,
-            "alerts": alerts,
-            "status": "FLAGGED" if risk_score > 50 else "CLEAN",
-        }
-
-
-class SentinelAuth:
-    """Authentication adapter with no fabricated production approval."""
-
-    def authorize(self, user_id: str) -> Dict:
-        """Return an explicit unavailable state until a real provider is configured."""
-        if os.getenv("ENV", "development").lower() == "production":
-            return {
-                "auth_method": "UNAVAILABLE",
-                "status": "AUTH_PROVIDER_NOT_CONFIGURED",
-                "token_verification": "NONE",
-                "otp_used": False,
-            }
-
-        # This is a deterministic local development fixture, never a production path.
-        return {
-            "auth_method": "DEVELOPMENT_FIXTURE",
-            "status": "AUTH_PROVIDER_NOT_CONFIGURED",
-            "token_verification": "NOT_CONFIGURED",
-            "otp_used": False,
-        }
-

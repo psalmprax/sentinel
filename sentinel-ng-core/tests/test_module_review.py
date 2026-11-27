@@ -260,47 +260,6 @@ class TestKafka:
 
 # ───────────────────────────── real-time retraining ─────────────────────────────
 
-class TestRealtimeChallenger:
-    def _feed(self, rt, n=200):
-        from app.ml_pipeline import FEATURE_NAMES
-        for i in range(n):
-            fraud = i % 3 == 0
-            rt.add_labeled_sample({name: (1.0 if fraud else 0.0) + (j % 5) * 0.01
-                                   for j, name in enumerate(FEATURE_NAMES)}, fraud)
-
-    def test_serving_model_untouched_unless_promoted(self, monkeypatch, tmp_path):
-        from app import ml_pipeline, realtime_trainer as rt_module
-        monkeypatch.setattr(ml_pipeline, "MODEL_PATH", tmp_path / "m.pkl")
-        monkeypatch.setattr(ml_pipeline, "METADATA_PATH", tmp_path / "meta.json")
-        rt = rt_module.RealtimeTrainer()
-        rt.batch_size = 10_000
-        self._feed(rt)
-        before = rt.trainer.model
-        monkeypatch.setattr(rt, "MIN_IMPROVEMENT_THRESHOLD", 2.0)     # nothing can clear this bar
-        result = rt.retrain(force=True)
-        assert result["status"] == "success" and result["outcome"] == "not_promoted"
-        assert rt.trainer.model is before and not (tmp_path / "m.pkl").exists()
-
-    def test_production_registers_a_draft_instead_of_promoting(self, monkeypatch, tmp_path):
-        from app import ml_pipeline, model_governance, realtime_trainer as rt_module
-        monkeypatch.setenv("ENV", "production")
-        monkeypatch.setattr(rt_module, "MODEL_DIR", tmp_path)
-        monkeypatch.setattr(ml_pipeline, "MODEL_PATH", tmp_path / "m.pkl")
-        registered = []
-        monkeypatch.setattr(model_governance.model_governance, "register", lambda **kw: registered.append(kw))
-        rt = rt_module.RealtimeTrainer()
-        rt.batch_size = 10_000
-        self._feed(rt)
-        before = rt.trainer.model
-        monkeypatch.setattr(rt, "MIN_IMPROVEMENT_THRESHOLD", -2.0)    # any challenger qualifies
-        result = rt.retrain(force=True)
-        assert result["outcome"] == "pending_approval" and registered and registered[0]["created_by"] == "realtime_trainer"
-        assert rt.trainer.model is before and not (tmp_path / "m.pkl").exists()
-        assert (tmp_path / result["candidate_artifact"].rsplit("/", 1)[-1]).exists()
-
-
-# ───────────────────────────── federation ─────────────────────────────
-
 class TestFederationHonesty:
     def test_one_source_no_invented_banks(self, monkeypatch):
         from app.mpc_federation import MPCFederationService

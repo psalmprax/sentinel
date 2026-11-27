@@ -102,6 +102,11 @@ class TransactionBase(SQLModel):
     vasp_jurisdiction: Optional[str] = Field(default=None, max_length=8)    # ISO country of VASP HQ
     mcc: Optional[str] = Field(default=None, max_length=8)                  # merchant category code (POS)
     terminal_tenure_days: Optional[int] = Field(default=None, ge=0)         # days since terminal registration
+    # Cross-border wires (SWIFT MT103/MT202 COV, ISO 20022 pacs.008/pacs.009)
+    wire_message_type: Optional[str] = Field(default=None, max_length=24)   # MT103, pacs.008 ...
+    uetr: Optional[str] = Field(default=None, max_length=36)                # gpi / CBPR+ end-to-end reference
+    intermediary_bics: Optional[str] = Field(default=None, max_length=200)  # comma-separated, in routing order
+    correspondent_bic: Optional[str] = Field(default=None, max_length=11)
     video_facial_jitter: Optional[float] = None                             # MOBILE_ONBOARDING signals
     video_texture_entropy: Optional[float] = None
     video_blink_rate_bpm: Optional[float] = None
@@ -246,6 +251,45 @@ class TransactionIn(TransactionBase):
             raise ValueError("sender_phone must be in E.164 form, e.g. +2348031234567")
         return phone
 
+    @field_validator("intermediary_bics", mode="before")
+    @classmethod
+    def _intermediaries(cls, value):
+        if value in (None, "", []):
+            return None
+        from .cross_border_adapter import split_bics
+
+        items = value if isinstance(value, (list, tuple)) else str(value).replace(";", ",").split(",")
+        bics = split_bics(items)
+        if len(bics) != len([i for i in items if str(i).strip()]):
+            raise ValueError("intermediary_bics must be BICs (8 or 11 characters), as a list or comma-separated")
+        return ",".join(bics)
+
+    @field_validator("correspondent_bic", mode="before")
+    @classmethod
+    def _correspondent(cls, value):
+        if value in (None, ""):
+            return None
+        from .high_risk_jurisdictions import normalise_bic
+
+        bic = normalise_bic(value)
+        if not bic:
+            raise ValueError("correspondent_bic must be a BIC (8 or 11 characters)")
+        return bic
+
+    @field_validator("wire_message_type", mode="before")
+    @classmethod
+    def _message_type(cls, value):
+        if value in (None, ""):
+            return None
+        from .cross_border_adapter import normalise_message_type
+
+        return normalise_message_type(value)
+
+    @field_validator("uetr", mode="before")
+    @classmethod
+    def _uetr(cls, value):
+        return str(value).strip().lower() or None if value not in (None, "") else None
+
     @field_validator("direction")
     @classmethod
     def _direction(cls, value: str) -> str:
@@ -333,19 +377,6 @@ class MeshQueryResponse(SQLModel):
     threat_level: str
     peer_nodes_queried: int
     status: str = "NO_FEDERATION_DATA"
-
-class StaffRiskReport(SQLModel):
-    staff_id: str
-    branch_id: str
-    risk_score: int
-    alerts: List[str]
-    status: str
-
-class AuthResponse(SQLModel):
-    user_id: str
-    auth_method: str
-    status: str
-    otp_used: bool
 
 class RegistrationRequest(SQLModel):
     # The customer's identity number. id_type says which (see GET /v1/identity/id-types); bvn alone is the

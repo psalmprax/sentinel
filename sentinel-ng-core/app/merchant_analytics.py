@@ -3,6 +3,8 @@ Merchant Fraud Detection & POS Terminal Analytics
 Tracks merchant terminal behavior to detect POS cloning, collusion, and skimming attacks.
 """
 import logging
+
+from .amount_scale import is_small_payment
 from typing import Optional, List
 from sqlmodel import SQLModel, Field, Session
 
@@ -33,7 +35,8 @@ class MerchantAnalyticsService:
     - Chargeback fraud (high chargeback ratio)
     """
 
-    def analyze_terminal(self, terminal_id: str, amount: float, location: str, profile: Optional[MerchantProfile] = None) -> dict:
+    def analyze_terminal(self, terminal_id: str, amount: float, location: str, profile: Optional[MerchantProfile] = None,
+                         currency: Optional[str] = None) -> dict:
         flags = []
         risk_boost = 0
 
@@ -60,7 +63,8 @@ class MerchantAnalyticsService:
                     risk_boost += 15
 
             # Card testing pattern (many small transactions)
-            if amount < 100 and profile.total_transactions > 20:
+            # "Small" is scaled to the local currency (app.amount_scale), not a fixed 100.
+            if is_small_payment(amount, currency) and profile.total_transactions > 20:
                 recent_small_ratio = self._get_recent_small_ratio(terminal_id)
                 if recent_small_ratio is not None and recent_small_ratio > 0.2:
                     flags.append("POSSIBLE_CARD_TESTING")
@@ -116,8 +120,11 @@ class MerchantAnalyticsService:
             if len(recent) < 10:
                 return None
 
-            small_count = sum(1 for txn in recent if txn.amount < 100)
-            ratio = round(small_count / len(recent), 4)
+            verdicts = [is_small_payment(txn.amount, txn.currency) for txn in recent]
+            comparable = [v for v in verdicts if v is not None]
+            if len(comparable) < 10:
+                return None
+            ratio = round(sum(comparable) / len(comparable), 4)
             cache.set_json(cache_key, {"ratio": ratio}, ttl=300)
             return ratio
         except Exception as exc:

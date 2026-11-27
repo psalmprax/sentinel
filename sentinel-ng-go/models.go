@@ -88,4 +88,5 @@ type ScoreResponse struct {
 	Analysis          string   `json:"analysis"`
 	LatencyMs         float64  `json:"latency_ms"`
 	ScoredBy          string   `json:"scored_by"`
+	CoreRescore       string   `json:"core_rescore,omitempty"` // "queued" when the edge decided without the core
 }

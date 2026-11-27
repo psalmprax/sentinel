@@ -450,187 +450,25 @@ def generate_cbn_report(request: Request, session: Session = Depends(get_session
         headers={"Content-Disposition": "attachment; filename=CBN-F-102-Report.csv"}
     )
 
-# ──────────────────────── ML Model Management ────────────────────────
-
-@router.post("/ml/train")
-def train_ml_model(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
-    """
-    Triggers ML model training with synthetic data.
-    In production: train on real historical transaction data from Kafka.
-    """
-    from .ml_pipeline import train_initial_model
-    metrics = train_initial_model(n_samples=n_samples)
-    return {"status": "success", "metrics": metrics}
-
-@router.post("/ml/score")
-def ml_score_transaction(
-    amount: float = Query(..., ge=0, le=1e12),
-    currency: str = "NGN",
-    channel: str = "WEB",
-    timestamp: str = None,
-    sender_id: str = "UNKNOWN",
-    receiver_id: str = "UNKNOWN",
-):
-    """
-    Scores a transaction using the ML dynamic scoring engine.
-    Returns probability-based risk assessment.
-    """
-    from datetime import datetime, timezone
-    from .ml_scorer import ml_scorer
-
-    if not ml_scorer.provenance()["ml_available"]:
-        raise HTTPException(status_code=503, detail="ML_MODEL_UNAVAILABLE")
-
-    result = ml_scorer.score_transaction(
-        amount=amount,
-        currency=currency,
-        channel=channel,
-        timestamp=timestamp or datetime.now(timezone.utc).isoformat(),
-        sender_id=sender_id,
-        receiver_id=receiver_id,
-    )
-    return result
-
-@router.get("/ml/status")
-def ml_model_status():
-    """Returns the current ML model status, provenance, and metadata."""
-    from .ml_pipeline import METADATA_PATH
-    from .ml_scorer import ml_scorer
-    import json
-
-    provenance = ml_scorer.provenance()
-    if METADATA_PATH.exists():
-        with open(METADATA_PATH) as f:
-            metadata = json.load(f)
-        return {"status": "loaded" if provenance["ml_available"] else "unavailable", "provenance": provenance, "metadata": metadata}
-    else:
-        return {
-            "status": "no_model",
-            "provenance": provenance,
-            "message": "No model trained yet. Call POST /v1/admin/ml/train",
-        }
-
-# ──────────────────────── Ensemble Scoring ────────────────────────
-
-@router.post("/ml/ensemble/train")
-def train_ensemble(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
-    """Train the 4-model ensemble (XGBoost + RF + NN + Logistic)."""
-    from .ml_pipeline import SyntheticDataGenerator
-    from .ensemble_scorer import ensemble_scorer
-    gen = SyntheticDataGenerator(n_samples=n_samples)
-    X, y = gen.generate_dataset()
-    metrics = ensemble_scorer.train(X, y)
-    return {"status": "success", "metrics": metrics}
-
-@router.post("/ml/ensemble/score")
-def ensemble_score(amount: float = Query(..., ge=0, le=1e12), channel: str = Query("WEB", max_length=20),
-                         currency: str = Query("NGN", max_length=5)):
-    """Score a transaction with the ensemble model and get per-model breakdown."""
-    from .feature_engineering import feature_extractor
-    from .ensemble_scorer import ensemble_scorer
-    from .ml_pipeline import FEATURE_NAMES
-    from datetime import datetime, timezone
-    features = feature_extractor.extract_all_features(
-        amount=amount, currency=currency, channel=channel,
-        timestamp=datetime.now(timezone.utc).isoformat(), sender_id="TEST", receiver_id="TEST"
-    )
-    vector = [features.get(f, 0.0) for f in FEATURE_NAMES]
-    return ensemble_scorer.predict_with_breakdown(vector)
-
 # ──────────────────────── Graph Network Analysis ────────────────────────
 
 @router.get("/graph/analyze")
-def analyze_graph():
-    """Run full graph pattern analysis on the in-memory transaction network."""
-    from .graph_network import fraud_graph
-    return fraud_graph.analyze_all_patterns()
+def analyze_graph(days: int = Query(30, ge=1, le=365), session: Session = Depends(get_session)):
+    """Fan-in/fan-out, mule chains, rings, smurfing and rapid layering across this bank's stored payments."""
+    from .graph_store import detect_communities, tenant_graph
+
+    graph, meta = tenant_graph(session, days)
+    return {**graph.analyze_all_patterns(), "communities": detect_communities(graph), "source": meta}
+
 
 @router.get("/graph/account/{account_id}")
-def graph_account_risk(account_id: str):
-    """Get graph-based risk assessment for a specific account."""
-    from .graph_network import fraud_graph
-    return fraud_graph.get_account_risk_from_graph(account_id)
+def graph_account_risk(account_id: str, days: int = Query(30, ge=1, le=365), session: Session = Depends(get_session)):
+    """Network risk of one account from this bank's stored payments."""
+    from .graph_store import tenant_graph
 
-@router.post("/graph/ingest")
-def ingest_to_graph(sender: str, receiver: str, amount: float, transaction_id: str, channel: str = "WEB"):
-    """Add a transaction to the in-memory graph for network analysis."""
-    from .graph_network import fraud_graph
-    from datetime import datetime, timezone
-    fraud_graph.add_transaction(sender, receiver, amount, datetime.now(timezone.utc).isoformat(), transaction_id, channel)
-    return {"status": "ingested", "total_nodes": len(fraud_graph.nodes), "total_edges": len(fraud_graph.edges)}
+    graph, meta = tenant_graph(session, days)
+    return {**graph.get_account_risk_from_graph(account_id), "source": meta}
 
-# ──────────────────────── Real-Time Retraining ────────────────────────
-
-@router.post("/ml/retrain")
-def trigger_retrain():
-    """Manually trigger model retraining with buffered samples."""
-    from .realtime_trainer import realtime_trainer
-    return realtime_trainer.retrain(force=True)
-
-@router.get("/ml/retrain/status")
-def retrain_status():
-    """Get the real-time retraining service status."""
-    from .realtime_trainer import realtime_trainer
-    return realtime_trainer.get_status()
-
-# ──────────────────────── LSTM Sequence Analysis ────────────────────────
-
-@router.post("/ml/lstm/score")
-def lstm_score_sequence(account_id: str, session: Session = Depends(get_session)):
-    """
-    Score a transaction sequence using the LSTM model.
-    Builds the sequence from the account's real transaction history; refuses
-    to score accounts with fewer than two recorded transactions.
-    """
-    from .lstm_model import sequence_detector
-
-    statement = (
-        select(Transaction)
-        .where(Transaction.sender_id == account_id)
-        .order_by(Transaction.timestamp.desc())
-        .limit(10)
-    )
-    txns = list(session.exec(statement).all())
-
-    if len(txns) < 2:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": "INSUFFICIENT_TRANSACTION_HISTORY",
-                "detail": f"Account {account_id} has {len(txns)} recorded transactions; at least 2 required",
-            },
-        )
-
-    # Oldest → newest so deltas read forward in time.
-    from datetime import datetime, timezone
-
-    txns = list(reversed(txns))
-    known_receivers: set = set()
-    sequence = []
-    previous_ts: datetime | None = None
-    for txn in txns:
-        try:
-            txn_ts = datetime.fromisoformat(txn.timestamp.replace("Z", "+00:00")) if txn.timestamp else None
-        except (ValueError, AttributeError):
-            txn_ts = None
-        delta_hours = 24.0
-        if previous_ts is not None and txn_ts is not None:
-            delta_hours = max((txn_ts - previous_ts).total_seconds() / 3600.0, 0.0)
-        sequence.append({
-            "amount": float(txn.amount),
-            "hour": txn_ts.hour if txn_ts is not None else 12,
-            "channel": (txn.channel or "WEB").upper(),
-            "time_delta_hours": min(delta_hours, 168.0),
-            "is_new_recipient": bool(txn.receiver_id and txn.receiver_id not in known_receivers),
-        })
-        if txn.receiver_id:
-            known_receivers.add(txn.receiver_id)
-        previous_ts = txn_ts
-
-    result = sequence_detector.predict_sequence_risk(sequence)
-    result["account_id"] = account_id
-    result["sequence_size"] = len(sequence)
-    return result
 
 # ──────────────────────── Feature Store ────────────────────────
 
@@ -652,68 +490,6 @@ def get_entity_features(entity_type: str, entity_id: str):
     from .feature_store import feature_store
     return {"entity_type": entity_type, "entity_id": entity_id,
             "features": feature_store.get_all_entity_features(entity_type, entity_id)}
-
-# ──────────────────────── PaySim Training ────────────────────────
-
-@router.post("/ml/paysim/train")
-async def train_on_paysim_data(n_samples: int = Query(50000, ge=1000, le=2_000_000)):
-    """
-    Trigger ML training on PaySim data in the background.
-    Returns a request_id for status tracking.
-    """
-    request_id = str(uuid.uuid4())
-    
-    # Initialize status in Redis
-    cache.set_json(f"ml_train:{request_id}", {
-        "status": "PENDING",
-        "n_samples": n_samples,
-        "started_at": time.time()
-    }, ttl=86400)
-
-    # Publish to NATS
-    broker = SentinelBroker()
-    await broker.publish_event("sentinel.ml.train", {
-        "request_id": request_id,
-        "n_samples": n_samples
-    })
-
-    return {
-        "status": "accepted",
-        "request_id": request_id,
-        "message": "Training started in background. Use the status endpoint to track progress."
-    }
-
-@router.get("/ml/train/status/{request_id}")
-def get_training_status(request_id: str):
-    """Check the status of a background ML training request."""
-    status_data = cache.get_json(f"ml_train:{request_id}")
-    if not status_data:
-        raise HTTPException(status_code=404, detail="Training request not found or expired.")
-    return status_data
-
-# ──────────────────────── H2O AutoML ────────────────────────
-
-@router.post("/ml/h2o/train")
-def train_h2o_automl(n_samples: int = Query(50000, ge=1000, le=2_000_000),
-                           max_runtime_secs: int = Query(300, ge=30, le=3600)):
-    """Train H2O AutoML for automatic best-model selection."""
-    from .h2o_adapter import h2o_adapter
-    from .paysim_loader import paysim_loader
-    from .ml_pipeline import FEATURE_NAMES
-    X, y = paysim_loader.load_and_transform(max_samples=n_samples)
-    return h2o_adapter.train(X, y, FEATURE_NAMES, max_runtime_secs=max_runtime_secs)
-
-@router.get("/ml/h2o/leaderboard")
-def h2o_leaderboard():
-    """Get H2O AutoML model leaderboard."""
-    from .h2o_adapter import h2o_adapter
-    return {"leaderboard": h2o_adapter.get_leaderboard(), "metrics": h2o_adapter.metrics}
-
-@router.get("/ml/h2o/importance")
-def h2o_feature_importance():
-    """Get feature importance from the best H2O model."""
-    from .h2o_adapter import h2o_adapter
-    return h2o_adapter.get_variable_importance()
 
 # ──────────────────────── Audit Reports ────────────────────────
 
@@ -805,27 +581,6 @@ def resolve_chargeback(chargeback_id: str, winner: str = Query(..., max_length=1
 
     return _chargeback_call(chargeback.resolve_chargeback, session, chargeback_id, winner, resolution_amount, notes)
 
-
-# ──────────────────────── Mobile SDK ────────────────────────
-
-@router.get("/mobile/config")
-def mobile_sdk_config():
-    """Returns SDK configuration for mobile app initialization."""
-    from .mobile_sdk import mobile_sdk
-    return mobile_sdk.get_sdk_config()
-
-@router.post("/mobile/register")
-def register_mobile_device(account_id: str, device_id: str,
-                                   push_token: str = None, os_type: str = ""):
-    """Register a mobile device for push notifications and session management."""
-    from .mobile_sdk import mobile_sdk
-    return mobile_sdk.register_device(account_id, device_id, push_token, os_type=os_type)
-
-@router.get("/mobile/stats")
-def mobile_stats():
-    """Get mobile SDK service statistics."""
-    from .mobile_sdk import mobile_sdk
-    return mobile_sdk.get_stats()
 
 # ──────────────────────── Voice Biometrics ────────────────────────
 

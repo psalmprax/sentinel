@@ -38,8 +38,8 @@ class GraphAgentTool(BaseTool):
         # Graph operations are CPU-bound in the in-memory analyzer; production
         # deployments must provide a real graph backend before enabling this path.
         try:
-            from .graph_network import fraud_graph
-            result = self._execute_operation(operation, account_id, depth, fraud_graph, **kwargs)
+            from .graph_store import current_graph
+            result = self._execute_operation(operation, account_id, depth, current_graph(), **kwargs)
             return self._format_result(result, operation, account_id)
         except Exception as e:
             logger.error(f"Graph tool async error: {str(e)}")
@@ -59,8 +59,8 @@ class GraphAgentTool(BaseTool):
             JSON string with analysis results
         """
         try:
-            from .graph_network import fraud_graph
-            result = self._execute_operation(operation, account_id, depth, fraud_graph, **kwargs)
+            from .graph_store import current_graph
+            result = self._execute_operation(operation, account_id, depth, current_graph(), **kwargs)
             return self._format_result(result, operation, account_id)
         except ImportError:
             logger.error("Graph analyzer is unavailable")

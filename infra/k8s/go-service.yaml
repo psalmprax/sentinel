@@ -50,6 +50,19 @@ spec:
             secretKeyRef:
               name: sentinel-secrets
               key: edge-api-keys
+        # Every payment gets the core's full decision (mule, consortium and scam checks): the edge asks the
+        # core within EDGE_CORE_TIMEOUT_MS and decides with its rules only when the core can't answer,
+        # queueing the payment for the core. core-api-key is a core key with the "score" scope
+        # (POST /v1/admin/api-keys with {"scopes": ["score"]}).
+        - name: CORE_SCORE_URL
+          value: http://backend-service:8000/v1/score
+        - name: CORE_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: core-api-key
+        - name: EDGE_CORE_TIMEOUT_MS
+          value: "150"
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true

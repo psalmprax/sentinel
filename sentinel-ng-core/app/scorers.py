@@ -13,12 +13,22 @@ from .cross_border_adapter import cross_border_adapter
 from .crypto_monitor import crypto_scorer
 from .merchant_risk_scorer import merchant_risk_scorer
 from .deepfake_video_detector import video_detector
-from .chaos_mesh_defender import chaos_defender
 from .kyc_screening import kyc_service
 
 logger = logging.getLogger("sentinel.scorer")
 
 _CRYPTO_WORDS = re.compile(r"\b(bitcoin|btc|usdt|crypto|binance|ethereum|eth)\b", re.IGNORECASE)
+
+
+def _is_cross_border(txn: Transaction) -> bool:
+    """A SWIFT/ISO 20022 wire, or a counterparty country outside the deployment's domestic countries."""
+    if (txn.channel or "").upper() == "SWIFT" or txn.wire_message_type or txn.intermediary_bics:
+        return True
+    from .jurisdictions import get_jurisdiction
+
+    domestic = set(get_jurisdiction().countries or ())
+    countries = {c for c in (txn.sender_country, txn.receiver_country) if c}
+    return bool(domestic and countries - domestic)
 
 
 def _env_set(name: str) -> Set[str]:
@@ -144,7 +154,7 @@ class Scorer:
                     if txn.terminal_id:
                         profile = analytics_session.get(MerchantProfile, txn.terminal_id)
                         ma_result = merchant_service.analyze_terminal(
-                            txn.terminal_id, txn.amount, txn.location or "", profile
+                            txn.terminal_id, txn.amount, txn.location or "", profile, txn.currency
                         )
             except Exception as exc:
                 logger.warning("Geo/merchant analytics skipped for %s: %s", txn.transaction_id, exc)
@@ -154,30 +164,18 @@ class Scorer:
             if ma_result and ma_result.get("risk_boost"):
                 contribute(ma_result["risk_boost"], list(ma_result["flags"]))
 
-        # 6-11. Experimental contributors use simulated inputs; they never touch live scores unless enabled.
-        if not experimental_enabled():
-            return min(score, 100), flags, reasons
-
-        # 6. Voice Biometrics (Phase 7)
-        if txn.voice_sample_hash:
-            voice_result = voice_scorer.analyze_voice_sample(txn.sender_id, {
-                "voiceprint_hash": txn.voice_sample_hash
-            })
-            if voice_result["recommendation"] == "BLOCK_VOICE_AUTH":
-                contribute(70, list(voice_result["flags"]))
-            elif voice_result["risk_score"] > 0:
-                contribute(voice_result["risk_score"], list(voice_result["flags"]))
-
-        # 7. Cross-border & AML (Phase 8)
-        # Check channel or presence of wire metadata
-        if txn.channel == "SWIFT" or txn.location in {"OFFSHORE", "INTERNATIONAL"}:
-            cb_result = cross_border_adapter.score_wire_transfer(txn.model_dump())
+        # 7. Cross-border wires: FATF-listed counterparties, correspondent exposure, UETR (app.cross_border_adapter).
+        if _is_cross_border(txn):
+            wire = {"transaction_id": txn.transaction_id, "direction": txn.direction,
+                    "sender_country": txn.sender_country, "receiver_country": txn.receiver_country,
+                    "intermediary_bics": txn.intermediary_bics, "correspondent_bic": txn.correspondent_bic,
+                    "wire_message_type": txn.wire_message_type, "uetr": txn.uetr}
+            cb_result = cross_border_adapter.score_wire_transfer(wire)
             if cb_result["risk_score"] > 0:
                 contribute(cb_result["risk_score"], list(cb_result["flags"]))
 
-        # 8. Crypto/VASP Risk (Phase 8)
-        if txn.description and _CRYPTO_WORDS.search(txn.description):
-            # Only what the client actually sent: no assumed asset or jurisdiction.
+        # 8. Crypto/VASP risk: only what the client sent; no assumed asset or jurisdiction.
+        if txn.crypto_asset or txn.vasp_name or (txn.description and _CRYPTO_WORDS.search(txn.description)):
             crypto_payload = {"wallet_address": txn.receiver_id}
             for key in ("crypto_asset", "vasp_name", "vasp_jurisdiction"):
                 value = getattr(txn, key, None)
@@ -187,22 +185,38 @@ class Scorer:
             if crypto_result["risk_score"] > 0:
                 contribute(crypto_result["risk_score"], list(crypto_result["flags"]))
 
-        # 9. Merchant Risk & Terminals (Phase 9) — tenure/MCC only when provided;
-        # the merchant scorer treats missing tenure conservatively (365d default)
-        if txn.terminal_id:
-            terminal_payload = {
-                "volume_hour": txn.amount,
-            }
-            if txn.mcc:
-                terminal_payload["mcc"] = txn.mcc
-                terminal_payload["avg_txn"] = txn.amount
-            if txn.terminal_tenure_days is not None:
-                terminal_payload["tenure_days"] = txn.terminal_tenure_days
-            m_result = merchant_risk_scorer.calculate_merchant_score(txn.receiver_id, terminal_payload)
-            if m_result["risk_score"] > 0:
+        # 9. Merchant bust-out and high-risk categories on new terminals (stored volume, local currency).
+        if txn.terminal_id and (txn.terminal_tenure_days is not None):
+            try:
+                from sqlmodel import Session as _Session
+                from .database import engine
+
+                with _Session(engine) as merchant_session:
+                    m_result = merchant_risk_scorer.calculate_merchant_score(
+                        txn.terminal_id, amount=txn.amount, currency=txn.currency,
+                        tenure_days=txn.terminal_tenure_days, mcc=txn.mcc, timestamp=txn.timestamp,
+                        session=merchant_session)
+            except Exception as exc:
+                logger.warning("Merchant scoring skipped for %s: %s", txn.transaction_id, exc)
+                m_result = None
+            if m_result and m_result["risk_score"] > 0:
                 contribute(m_result["risk_score"], list(m_result["flags"]))
 
-        # 10. Deepfake Video & Liveness (Phase 10) — only when the client supplies
+        # Voice and video contributions stay experimental: they score client-supplied signals.
+        if not experimental_enabled():
+            return min(score, 100), flags, reasons
+
+        # 10. Voice biometrics
+        if txn.voice_sample_hash:
+            voice_result = voice_scorer.analyze_voice_sample(txn.sender_id, {
+                "voiceprint_hash": txn.voice_sample_hash
+            })
+            if voice_result["recommendation"] == "BLOCK_VOICE_AUTH":
+                contribute(70, list(voice_result["flags"]))
+            elif voice_result["risk_score"] > 0:
+                contribute(voice_result["risk_score"], list(voice_result["flags"]))
+
+        # 11. Deepfake video and liveness — only when the client supplies
         # actual video analysis signals; never fabricate them here.
         if txn.channel == "MOBILE_ONBOARDING" and (
             txn.video_facial_jitter is not None
@@ -222,13 +236,6 @@ class Scorer:
             v_result = video_detector.analyze_video_stream(txn.sender_id, video_metadata)
             if v_result["risk_score"] > 0:
                 contribute(v_result["risk_score"], list(v_result["flags"]))
-
-        # 14. Chaos Mesh Resilience (Phase 10)
-        # Apply 'Safe-Fail' logic if the system is under stress
-        resilient = chaos_defender.get_resilient_score(score, {"txn_id": txn.transaction_id})
-        if resilient != score:
-            reasons.append({"code": "SAFE_FAIL_ADJUSTMENT", "points": round(resilient - score, 2), "related": []})
-            score = resilient
 
         # Cap score at 100
         score = min(score, 100)
@@ -289,8 +296,12 @@ class Scorer:
             analysis += "Voice biometric mismatch: Attacker identity suspected. "
         if "UNNATURAL_SPECTRAL_STABILITY" in flags:
             analysis += "Audio analysis flagged potential AI-generated deepfake voice. "
-        if "HIGH_RISK_JURISDICTION_TARGET" in flags:
-            analysis += "International wire targeting a high-risk AML jurisdiction. "
+        if "CALL_FOR_ACTION_JURISDICTION" in flags:
+            analysis += "Counterparty in a FATF call-for-action jurisdiction. "
+        if "INCREASED_MONITORING_JURISDICTION" in flags:
+            analysis += "Counterparty in a FATF increased-monitoring jurisdiction. "
+        if "CORRESPONDENT_IN_CALL_FOR_ACTION_JURISDICTION" in flags:
+            analysis += "Payment routed through a bank in a FATF call-for-action jurisdiction. "
         if "POTENTIAL_AML_LAYERING_PATTERN" in flags:
             analysis += "Suspicious routing detected through multiple intermediary nodes. "
         if "VELOCITY_LIMIT_EXCEEDED" in flags:

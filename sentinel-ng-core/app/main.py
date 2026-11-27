@@ -15,7 +15,7 @@ from fastapi import (Depends, FastAPI, File, Form, HTTPException, Query, Request
                      WebSocketDisconnect)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from prometheus_fastapi_instrumentator import Instrumentator
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -30,26 +30,23 @@ from app.models import (  # noqa: E402
     AccountProfile,
     AccountStatus,
     Action,
-    AuthResponse,
     InvestigationReport,
     MeshQueryResponse,
     OnboardingResponse,
     RegistrationRequest,
     RiskAssessment,
     RiskLevel,
-    StaffRiskReport,
     Transaction,
     TransactionIn,
 )
 
 from .admin import router as admin_router  # noqa: E402
 from .api_key_routes import router as api_key_router  # noqa: E402
-from .ato_scorer import ato_scorer  # noqa: E402
 from .audit import AuditAction, audit_logger  # noqa: E402
 from .audit_routes import router as audit_router  # noqa: E402
 from .broker import SentinelBroker  # noqa: E402
 from .case_routes import router as cases_router  # noqa: E402
-from .chaos_mesh_defender import chaos_defender  # noqa: E402
+from . import access_risk, insider_risk  # noqa: E402
 from .claims import router as claims_router  # noqa: E402
 from .cross_border_adapter import cross_border_adapter  # noqa: E402
 from .crypto_monitor import crypto_scorer  # noqa: E402
@@ -66,7 +63,6 @@ from .metrics_routes import router as metrics_router  # noqa: E402
 from .nibss_adapter import BVNVerificationResult, FraudCheckResult, bvn_verifier, fraud_db, nip_adapter  # noqa: E402
 from .decisioning import decision_engine  # noqa: E402
 from .rules_engine import get_shadow_overrides, rules_provider  # noqa: E402
-from .sar_generator import sar_generator  # noqa: E402
 from .scorers import Scorer  # noqa: E402
 from .insights import router as insights_router  # noqa: E402
 from .lists_routes import router as lists_router  # noqa: E402
@@ -90,13 +86,10 @@ from .bulk_scoring import BulkJob as _BulkJob  # noqa: E402,F401
 from .platform_routes import router as platform_router, admin_router as platform_admin_router  # noqa: E402
 from .jurisdiction_routes import router as jurisdiction_router  # noqa: E402
 from .jurisdictions import get_jurisdiction  # noqa: E402
-from .experimental import experimental_enabled  # noqa: E402
 from . import tenancy  # noqa: E402
 
 tenancy.install()
 from .security import (  # noqa: E402
-    SentinelAuth,
-    SentinelInsider,
     authenticate,
     current_actor,
     has_scope,
@@ -136,8 +129,6 @@ logging.getLogger("uvicorn.access").addFilter(_RedactCredentials())
 scorer = Scorer()
 investigator = SentinelInvestigator()
 federation = SentinelFederation()
-insider = SentinelInsider()
-auth = SentinelAuth()
 broker = SentinelBroker()
 
 
@@ -221,12 +212,6 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Bulk job recovery skipped: %s", exc)
 
-    # Rebuild the in-memory transaction graph from persisted edges so network analysis survives restarts.
-    if experimental_enabled():
-        try:
-            _graph_store.restore_into(_get_fraud_graph())
-        except Exception as exc:
-            logger.warning("Graph restore skipped: %s", exc)
 
     background = [
         asyncio.create_task(broker.start_background_connector()),
@@ -489,13 +474,6 @@ app.include_router(platform_admin_router)
 app.include_router(jurisdiction_router)
 from .global_routes import router as global_router  # noqa: E402
 app.include_router(global_router)
-
-
-def _get_fraud_graph():
-    """Lazy import to avoid circular imports at module load."""
-    from .graph_network import fraud_graph
-
-    return fraud_graph
 
 
 @app.get("/v1/auth/config", tags=["Auth"])
@@ -816,6 +794,13 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         except ScreeningUnavailableError as exc:
             # KYC_FAIL_CLOSED_RUNTIME: refuse rather than wave an unscreened payment through.
             raise HTTPException(status_code=503, detail=f"SCREENING_UNAVAILABLE: {exc}")
+        if request.headers.get("X-Sentinel-Edge-Rescore", "").lower() == "true":
+            # The Go edge already decided this payment with its rules while the core was unavailable:
+            # this decision comes after the fact, so holds and warnings can no longer stop the payment.
+            decision.reasons.append({"code": "DECIDED_AT_EDGE_FIRST", "points": 0.0, "related": [],
+                                     "description": "Decided by the edge's rules while the core was unavailable; "
+                                                    "scored here afterwards"})
+            decision.flags = [*decision.flags, "DECIDED_AT_EDGE_FIRST"]
 
         # Snapshot before commit: committing expires ORM attributes (and refresh costs a round trip).
         txn_data = txn.model_dump()
@@ -939,10 +924,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
             edge = dict(sender=sender_id, receiver=receiver_id, amount=base_amount,
                         timestamp=txn_data.get("timestamp") or "", transaction_id=txn_id,
                         channel=txn_data.get("channel") or "")
-            _graph_store.persist_edge(**edge)  # the funds tracer reads persisted edges
-            if experimental_enabled():
-                # The in-memory pattern graph is experimental (bounded by GRAPH_MAX_EDGES / _AGE_HOURS).
-                _get_fraud_graph().add_transaction(**edge)
+            _graph_store.persist_edge(**edge)  # graph analytics and the funds tracer read persisted edges
         except Exception as exc:
             logger.warning("Enrichment hooks skipped for %s: %s", txn_id, exc)
 
@@ -1045,23 +1027,48 @@ async def investigate_transaction(
 @app.get("/v1/mesh-query/{receiver_id}", response_model=MeshQueryResponse, dependencies=[Depends(get_api_key)],
          tags=["Federation"])
 def query_federated_mesh(receiver_id: str):
+    """Consortium alerts other banks shared about this account (InterBankAlert): hits, contributing banks
+    and a threat level. Never synthetic: no data answers NO_FEDERATION_DATA."""
     res = federation.query_mesh(receiver_id)
     return MeshQueryResponse(receiver_id=receiver_id, **res)
 
 
-@app.get("/v1/insider-score/{staff_id}", response_model=StaffRiskReport, dependencies=[Depends(get_api_key)],
-         tags=["Security"])
-def get_staff_risk(staff_id: str, branch_id: str = "HQ", access_time: Optional[int] = Query(None, ge=0, le=23),
-                         bulk_export: bool = False):
-    res = insider.score_staff(staff_id, branch_id=branch_id, access_time=access_time, bulk_export=bulk_export)
-    return StaffRiskReport(**res)
+@app.post("/v1/auth/session-check", dependencies=[Depends(get_api_key)], tags=["Security"])
+def check_ato_risk(payload: access_risk.SessionCheckIn, session: Session = Depends(get_session)):
+    """Account-takeover risk of a login or session: new device or network for this account, failed-login
+    velocity, session SDK signals (remote control, screen sharing, a call), SIM swap and consortium reports.
+    Report outcomes with ``event`` (login_failure, login_success, step_up_passed) so the history builds."""
+    return access_risk.session_check(session, payload)
 
 
-@app.get("/v1/authorize/{user_id}", response_model=AuthResponse, dependencies=[Depends(get_api_key)],
-         tags=["Security"])
-def authorize_user(user_id: str):
-    res = auth.authorize(user_id)
-    return AuthResponse(user_id=user_id, **res)
+@app.post("/v1/authorize", dependencies=[Depends(get_api_key)], tags=["Security"])
+def authorize_user(payload: access_risk.AuthorizeIn, session: Session = Depends(get_session)):
+    """Risk-based authentication for an action (login, add_beneficiary, change_phone, change_email,
+    reset_credentials, enrol_device, high_value_payment): ALLOW, STEP_UP with the methods that are still safe,
+    or DENY. SMS OTP is never offered after a SIM swap or during a call, remote control or screen sharing."""
+    return access_risk.authorize(session, payload)
+
+
+@app.post("/v1/staff-activity", dependencies=[Depends(get_api_key)], tags=["Security"])
+def ingest_staff_activity(batch: insider_risk.StaffActivityBatch, session: Session = Depends(get_session)):
+    """Staff audit events from core banking and back-office systems (lookups, contact changes, overrides,
+    exports, logins), up to 5,000 per call."""
+    return {"accepted": insider_risk.ingest(session, batch)}
+
+
+@app.put("/v1/staff/{staff_id}/profile", dependencies=[Depends(get_api_key)], tags=["Security"])
+def put_staff_profile(staff_id: str, body: insider_risk.StaffProfileIn, session: Session = Depends(get_session)):
+    """Accounts linked to a staff member (their own, relatives') and whether they are on the watch list."""
+    profile = insider_risk.upsert_profile(session, staff_id, body)
+    return {"staff_id": profile.staff_id, "linked_accounts": len((profile.linked_accounts or "").split(",")) if
+            profile.linked_accounts else 0, "watchlisted": profile.watchlisted}
+
+
+@app.get("/v1/insider-score/{staff_id}", dependencies=[Depends(get_api_key)], tags=["Security"])
+def get_staff_risk(staff_id: str, days: int = Query(30, ge=1, le=365), session: Session = Depends(get_session)):
+    """Insider-risk leads for a staff member from their audit events, compared with their peers. Each finding
+    carries its evidence; it is a lead for an investigator, never an automatic action."""
+    return insider_risk.score_staff(session, staff_id, days)
 
 
 # ─────────────────────────────── Identity ───────────────────────────────
@@ -1207,54 +1214,103 @@ async def voice_deepfake_check(audio: UploadFile = File(...)):
     return await _deepfake_upload(audio, "audio")
 
 
+class WireIn(BaseModel):
+    transaction_id: Optional[str] = Field(None, max_length=128)
+    direction: str = "outflow"
+    sender_country: Optional[str] = Field(None, max_length=2)
+    receiver_country: Optional[str] = Field(None, max_length=2)
+    intermediary_bics: Optional[List[str]] = Field(None, max_length=20)
+    correspondent_bic: Optional[str] = Field(None, max_length=11)
+    wire_message_type: Optional[str] = Field(None, max_length=24)
+    uetr: Optional[str] = Field(None, max_length=36)
+
+
 @app.post("/v1/cross-border/score", dependencies=[Depends(get_api_key)], tags=["Channels"])
-def score_cross_border(wire_data: Dict[str, Any]):
-    """ISO-20022/SWIFT wire transfer risk scoring."""
-    return cross_border_adapter.score_wire_transfer(wire_data)
+def score_cross_border(wire: WireIn):
+    """Wire risk before release (MT103/MT202 COV, pacs.008/pacs.009): FATF-listed counterparties,
+    correspondents in call-for-action jurisdictions or on the watch list, long chains, missing UETR.
+    /v1/score applies the same checks to wires sent there."""
+    return cross_border_adapter.score_wire_transfer(wire.model_dump())
+
+
+class CryptoIn(BaseModel):
+    wallet_address: Optional[str] = Field(None, max_length=128)
+    asset: Optional[str] = Field(None, max_length=16)
+    vasp_name: Optional[str] = Field(None, max_length=128)
+    vasp_jurisdiction: Optional[str] = Field(None, max_length=8)
 
 
 @app.post("/v1/crypto/verify", dependencies=[Depends(get_api_key)], tags=["Channels"])
-def verify_crypto(crypto_data: Dict[str, Any]):
-    """VASP and wallet risk scoring."""
-    return crypto_scorer.score_crypto_request(crypto_data)
-
-
-@app.post("/v1/auth/session-check", dependencies=[Depends(get_api_key)], tags=["Security"])
-def check_ato_risk(account_id: str, session_info: Dict[str, Any], session: Session = Depends(get_session)):
-    """Analyze a login session for account-takeover markers."""
-    profile = session.get(AccountProfile, account_id)
-    historical = {
-        "last_known_device_id": profile.last_known_device_id if profile else None,
-        "last_known_ip": profile.last_known_ip if profile else None,
-    }
-    return ato_scorer.analyze_ato_risk(account_id, session_info, historical)
+def verify_crypto(body: CryptoIn):
+    """VASP and wallet risk: sanctioned or high-risk wallets (with a chain-analysis provider configured),
+    privacy assets, high-risk VASP jurisdictions and the operator's VASP reputation list."""
+    return crypto_scorer.score_crypto_request(body.model_dump(exclude_none=True))
 
 
 @app.post("/v1/admin/merchant/verify", dependencies=[Depends(get_api_key)], tags=["Admin"])
-def verify_merchant(merchant_id: str, terminal_data: Dict[str, Any]):
-    """Merchant risk and bust-out scoring."""
-    return merchant_risk_scorer.calculate_merchant_score(merchant_id, terminal_data)
+def verify_merchant(terminal_id: str, tenure_days: Optional[int] = Query(None, ge=0, le=36500),
+                    mcc: Optional[str] = Query(None, max_length=8),
+                    session: Session = Depends(get_session)):
+    """A terminal's current risk from its stored activity: bust-out volume, high-risk category, cloning,
+    chargebacks and card testing."""
+    from .merchant_analytics import MerchantProfile, merchant_service
+
+    bust = merchant_risk_scorer.calculate_merchant_score(terminal_id, tenure_days=tenure_days, mcc=mcc,
+                                                         session=session)
+    profile = session.get(MerchantProfile, terminal_id)
+    history = merchant_service.analyze_terminal(terminal_id, 0.0, profile.location if profile else "", profile)
+    score = min(bust["risk_score"] + history["risk_boost"], 100)
+    return {"terminal_id": terminal_id, "risk_score": score, "flags": bust["flags"] + history["flags"],
+            "details": bust["details"], "merchant_status": history["merchant_status"],
+            "decision": "BLOCK" if score >= 75 else "REVIEW" if score >= 30 else "ALLOW"}
 
 
 @app.post("/v1/admin/investigation/{investigation_id}/sar", dependencies=[Depends(get_api_key)], tags=["Admin"])
-def generate_sar(investigation_id: str, case_data: Dict[str, Any]):
-    """Generate regulatory SAR XML for filing."""
-    return {"status": "SUCCESS", "xml": sar_generator.generate_sar_xml(investigation_id, case_data)}
+def generate_sar(investigation_id: int, session: Session = Depends(get_session)):
+    """The investigation's suspicious transaction report in goAML, with what is missing for a complete
+    filing. An MLRO reviews and submits it; nothing is filed automatically."""
+    from .sar_generator import SARNotConfigured, SARNotFound, sar_for_investigation
+
+    try:
+        return sar_for_investigation(session, investigation_id)
+    except SARNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except SARNotConfigured as exc:
+        raise HTTPException(status_code=409, detail={"message": "goAML is not configured", "missing": exc.errors})
 
 
-@app.post("/v1/admin/chaos/inject", dependencies=[Depends(get_api_key)], tags=["Admin"])
-def inject_chaos(failure_type: str):
-    """Simulate infrastructure failure for resilience testing (disabled in production)."""
-    if os.getenv("ENV") == "production" and os.getenv("ALLOW_CHAOS", "false").lower() != "true":
-        raise HTTPException(status_code=403, detail="Chaos injection is disabled in production")
-    chaos_defender.simulate_failure(failure_type)
-    return {"status": "CHAOS_INJECTED", "failure": failure_type}
+@app.get("/v1/admin/degraded", dependencies=[Depends(get_api_key)], tags=["Admin"])
+def degraded_status():
+    """Which dependencies are down (probed, or in a drill) and the policy applied while they are."""
+    from . import degraded_mode
+
+    return {**degraded_mode.status(force=True), "policy": degraded_mode.policy(),
+            "review_amount": degraded_mode.review_amount()}
 
 
-@app.post("/v1/admin/chaos/clear", dependencies=[Depends(get_api_key)], tags=["Admin"])
-def clear_chaos():
-    chaos_defender.clear_failures()
-    return {"status": "ALL_CLEAR"}
+class DrillIn(BaseModel):
+    dependency: str
+    minutes: int = Field(10, ge=1, le=60)
+
+
+@app.post("/v1/admin/degraded/drills", dependencies=[Depends(get_api_key)], tags=["Admin"])
+def start_degraded_drill(body: DrillIn):
+    """Treat a dependency as down on every worker for a few minutes, to rehearse the degraded-mode policy."""
+    from . import degraded_mode
+
+    try:
+        return degraded_mode.start_drill(body.dependency, body.minutes)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.delete("/v1/admin/degraded/drills", dependencies=[Depends(get_api_key)], tags=["Admin"])
+def stop_degraded_drills():
+    from . import degraded_mode
+
+    return {"stopped": degraded_mode.stop_drills()}
 
 
 # ─────────────────────────────── NIBSS ───────────────────────────────
