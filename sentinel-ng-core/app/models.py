@@ -258,7 +258,14 @@ class TransactionIn(TransactionBase):
             return None
         from .cross_border_adapter import split_bics
 
-        items = value if isinstance(value, (list, tuple)) else str(value).replace(";", ",").split(",")
+        if isinstance(value, (list, tuple)):
+            if not all(isinstance(i, str) for i in value):
+                raise ValueError("intermediary_bics must be BICs (8 or 11 characters), as a list or comma-separated")
+            items = list(value)
+        elif isinstance(value, str):
+            items = value.replace(";", ",").split(",")
+        else:
+            raise ValueError("intermediary_bics must be BICs (8 or 11 characters), as a list or comma-separated")
         bics = split_bics(items)
         if len(bics) != len([i for i in items if str(i).strip()]):
             raise ValueError("intermediary_bics must be BICs (8 or 11 characters), as a list or comma-separated")
@@ -271,7 +278,7 @@ class TransactionIn(TransactionBase):
             return None
         from .high_risk_jurisdictions import normalise_bic
 
-        bic = normalise_bic(value)
+        bic = normalise_bic(value) if isinstance(value, str) else None
         if not bic:
             raise ValueError("correspondent_bic must be a BIC (8 or 11 characters)")
         return bic
@@ -283,12 +290,18 @@ class TransactionIn(TransactionBase):
             return None
         from .cross_border_adapter import normalise_message_type
 
+        if not isinstance(value, str):
+            raise ValueError("wire_message_type must be a string such as MT103 or pacs.008")
         return normalise_message_type(value)
 
     @field_validator("uetr", mode="before")
     @classmethod
     def _uetr(cls, value):
-        return str(value).strip().lower() or None if value not in (None, "") else None
+        if value in (None, ""):
+            return None
+        if not isinstance(value, str):
+            raise ValueError("uetr must be a string (a UUID)")
+        return value.strip().lower() or None
 
     @field_validator("direction")
     @classmethod

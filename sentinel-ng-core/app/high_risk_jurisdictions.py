@@ -52,7 +52,9 @@ def classify(country: Optional[str]) -> Optional[str]:
 
 def normalise_bic(bic: Optional[str]) -> Optional[str]:
     """Upper-case BIC without spaces, or None if it is not a valid ISO 9362 BIC."""
-    value = re.sub(r"\s", "", bic or "").upper()
+    if not isinstance(bic, str):
+        return None
+    value = re.sub(r"\s", "", bic).upper()
     return value if _BIC.match(value) else None
 
 
