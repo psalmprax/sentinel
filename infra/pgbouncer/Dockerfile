@@ -4,7 +4,10 @@
 FROM ubuntu:24.04
 RUN apt-get update \
  && apt-get install -y --no-install-recommends pgbouncer ca-certificates \
- && rm -rf /var/lib/apt/lists/*
-USER postgres
+ && rm -rf /var/lib/apt/lists/* \
+ # A fixed numeric uid, so Kubernetes can verify runAsNonRoot (the package's uid varies)
+ && usermod -u 10070 postgres && groupmod -g 10070 postgres \
+ && chown -R postgres:postgres /etc/pgbouncer /var/log/postgresql /var/run/postgresql
+USER 10070:10070
 EXPOSE 6432
 ENTRYPOINT ["pgbouncer", "/etc/pgbouncer/pgbouncer.ini"]

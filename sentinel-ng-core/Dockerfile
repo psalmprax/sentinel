@@ -25,7 +25,8 @@ COPY . .
 RUN useradd --create-home --uid 10001 sentinel \
     && mkdir -p /app/data /app/models /tmp/sentinel /tmp/sentinel_models /data/attachments \
     && chown -R sentinel:sentinel /app /tmp/sentinel /tmp/sentinel_models /data
-USER sentinel
+# Numeric, so Kubernetes can verify runAsNonRoot (a name cannot be checked)
+USER 10001
 
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \

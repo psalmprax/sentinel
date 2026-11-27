@@ -19,7 +19,8 @@ RUN apk add --no-cache ca-certificates tzdata \
  && adduser -D -u 10001 sentinel
 WORKDIR /home/sentinel
 COPY --from=builder /out/sentinel-go /usr/local/bin/sentinel-go
-USER sentinel
+# Numeric, so Kubernetes can verify runAsNonRoot (a name cannot be checked)
+USER 10001
 
 EXPOSE 8081
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
