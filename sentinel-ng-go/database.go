@@ -48,7 +48,7 @@ func InitDB() {
 		sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	}
 
-	if err := DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{}); err != nil {
+	if err := DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{}, &EdgeRescore{}); err != nil {
 		log.Fatalf("Failed to auto-migrate database: %v", err)
 	}
 	log.Printf("Database ready (%s)", DB.Dialector.Name())
@@ -76,6 +76,13 @@ func InitRedis() {
 		opts = &redis.Options{Addr: raw}
 	}
 	applyRedisTimeouts(opts, 500*time.Millisecond, 200*time.Millisecond)
+	if opts.TLSConfig != nil { // rediss://: trust the cluster's private CA when REDIS_CA_FILE is set
+		cfg, err := withCA(opts.TLSConfig, "REDIS_CA_FILE")
+		if err != nil {
+			log.Fatalf("Redis TLS: %v", err)
+		}
+		opts.TLSConfig = cfg
+	}
 	RDB = redis.NewClient(opts)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -93,6 +100,28 @@ func InitRedis() {
 // coreAccountFrozen checks the Python core's account table, so an analyst
 // freezing an account in the console blocks it at the edge too. Returns false
 // if the core table does not exist (e.g. the edge running standalone).
+// lastKnown is the core's device and network baseline for an account (empty when unknown).
+type lastKnown struct{ IMEI, IP, Device string }
+
+// coreLastKnown reads the core's account baseline, so edge-rule decisions use what the core saw while it
+// was scoring. Empty when the table or the row is absent.
+func coreLastKnown(db *gorm.DB, accountID string) lastKnown {
+	var imei, ip, device *string
+	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
+	err := quiet.Raw(`SELECT last_known_imei, last_known_ip, last_known_device_id FROM accountprofile WHERE account_id = ?`,
+		accountID).Row().Scan(&imei, &ip, &device)
+	if err != nil {
+		return lastKnown{}
+	}
+	deref := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	return lastKnown{IMEI: deref(imei), IP: deref(ip), Device: deref(device)}
+}
+
 func coreAccountFrozen(db *gorm.DB, accountID string) bool {
 	var status string
 	quiet := db.Session(&gorm.Session{Logger: logger.Discard})

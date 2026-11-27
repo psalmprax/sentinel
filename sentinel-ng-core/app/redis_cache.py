@@ -216,7 +216,7 @@ class RedisCache:
         Usage:
             score = cache.get_or_set(
                 "score:ACC001",
-                lambda: ml_scorer.score(txn),
+                lambda: compute_score(txn),
                 ttl=300
             )
         """
@@ -306,12 +306,20 @@ class RedisCache:
     # ──────────────────── Utilities ────────────────────
 
     def _fallback_mode(self):
-        """Switch to fallback mode only for development; production fails closed."""
-        if self.fail_closed:
-            raise RuntimeError("Redis is unavailable in production; refusing in-memory fallback")
+        """Use in-process storage until Redis is back (app.degraded_mode reconnects in the background).
+
+        Scoring keeps working; decisions that depended on shared counters are held for review by the
+        degraded-mode policy and carry DEGRADED_SHARED_STATE, so nothing is silently trusted."""
         if self.use_redis:
             self.use_redis = False
-            logger.warning("[CACHE] Switching to in-memory fallback due to Redis error")
+            log = logger.error if self.fail_closed else logger.warning
+            log("[CACHE] Redis error: in-process fallback until it reconnects (degraded mode)")
+            try:
+                from .degraded_mode import invalidate
+
+                invalidate()
+            except Exception:
+                pass
 
     def reconnect(self) -> bool:
         """Attempt to reconnect to Redis."""

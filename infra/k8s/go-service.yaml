@@ -24,7 +24,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: sentinel-go
-        image: sentinel-registry.local/go-ingestion:2.8.0
+        image: sentinel-registry.local/go-ingestion:2.9.0
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8081
@@ -50,6 +50,23 @@ spec:
             secretKeyRef:
               name: sentinel-secrets
               key: edge-api-keys
+        # Every payment gets the core's full decision (mule, consortium and scam checks): the edge asks the
+        # core within EDGE_CORE_TIMEOUT_MS and decides with its rules only when the core can't answer,
+        # queueing the payment for the core. core-api-key is a core key with the "score" scope
+        # (POST /v1/admin/api-keys with {"scopes": ["score"]}).
+        - name: CORE_SCORE_URL
+          value: http://backend-service:8000/v1/score
+        - name: CORE_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: core-api-key
+        - name: EDGE_CORE_TIMEOUT_MS
+          value: "150"
+        volumeMounts:
+        - name: cluster-ca
+          mountPath: /etc/sentinel/tls
+          readOnly: true
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -74,6 +91,21 @@ spec:
             port: 8081
           initialDelaySeconds: 10
           periodSeconds: 10
+      volumes:
+      # The private CAs behind the nats-tls and redis-tls certificates (NATS_CA_FILE, REDIS_CA_FILE)
+      - name: cluster-ca
+        projected:
+          sources:
+          - secret:
+              name: nats-tls
+              items:
+              - key: ca.crt
+                path: nats-ca.crt
+          - secret:
+              name: redis-tls
+              items:
+              - key: ca.crt
+                path: redis-ca.crt
 ---
 apiVersion: v1
 kind: Service

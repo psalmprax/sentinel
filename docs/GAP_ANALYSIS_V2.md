@@ -1,5 +1,7 @@
 # SentinelNG Gap Analysis: Covered vs Uncovered Use Cases
 
+> **Historical document.** Written for an earlier version and kept for the record; it does not describe the current system. For what exists now see [MODULES.md](MODULES.md), [USE_CASES.md](USE_CASES.md) and the [CHANGELOG](CHANGELOG.md).
+
 > **Last Updated:** 2026-03-07  
 > **Coverage Status:** Staging implementation with provider-dependent production gates
 

@@ -75,6 +75,16 @@ REASON_TEXT = {
     "REQUEST_TO_PAY_NEW_REQUESTER": "Approving a payment request from someone not paid before",
     "SIM_SWAP_RECENT": "The customer's SIM card was changed recently",
     "STRUCTURING_BELOW_THRESHOLD": "Repeated payments just under the reporting threshold (structuring)",
+    "DORMANT_ACCOUNT": "A dormant account is moving money again (a common sign of a sold or hired mule account)",
+    "DEGRADED_SHARED_STATE": "Shared counters were unavailable (Redis down), so a larger payment is held for review",
+    "CALL_FOR_ACTION_JURISDICTION": "Counterparty in a FATF call-for-action jurisdiction",
+    "INCREASED_MONITORING_JURISDICTION": "Counterparty in a FATF increased-monitoring jurisdiction",
+    "CORRESPONDENT_IN_CALL_FOR_ACTION_JURISDICTION": "Routed through a bank in a FATF call-for-action jurisdiction",
+    "CORRESPONDENT_BIC_ON_WATCHLIST": "Routed through a correspondent bank on the watch list",
+    "UETR_MISSING": "Wire without the end-to-end reference (UETR) its message type requires",
+    "UETR_MALFORMED": "Wire with a malformed end-to-end reference (UETR)",
+    "MERCHANT_BUST_OUT_PATTERN": "A terminal registered this week is processing a reportable volume within an hour",
+    "HIGH_RISK_MCC_NEW_TERMINAL": "High-risk merchant category on a terminal registered this month",
     "ESTABLISHED_PAYEE": "Long-standing payee paid similar amounts before",
     "PAYEE_ACCOUNT_NOT_FOUND": "The payee-name check says the account doesn't exist",
     "PAYEE_RISK_HIGH": "The receiving account scores high on a network risk model",
@@ -99,7 +109,7 @@ REASON_TEXT = {
 # Codes raised outside this module (scorers, onboarding, card and voice checks), for coverage reports.
 # tests/test_global.py checks each one is really raised somewhere in app/.
 EXTERNAL_CODES = {"IMPOSSIBLE_TRAVEL", "POSSIBLE_CARD_TESTING", "BLACKLISTED_TERMINAL", "TERMINAL_LOCATION_MISMATCH",
-                  "ROUND_SUM_STRUCTURING_SUSPICION", "POTENTIAL_AML_LAYERING_PATTERN", "DORMANT_ACCOUNT",
+                  "POTENTIAL_AML_LAYERING_PATTERN",
                   "ONBOARDING_VELOCITY_BURST", "THROWAWAY_EMAIL_DOMAIN", "ANONYMOUS_IP_SOURCE",
                   "SIM_SWAP_DETECTED", "BVN_VERIFICATION_FAILED", "SANCTIONED_WALLET_MATCH", "CHAIN_INTEL_HIGH_RISK_WALLET",
                   "HIGH_RISK_CRYPTO_VASP", "KNOWN_MULE_NETWORK_LINK", "BLACKLISTED_IP_GEOGRAPHY", "SANCTIONS_HIT"}
@@ -265,6 +275,17 @@ def inflow_profile(session: Session, account_id: str, days: int = 90, limit: int
 def paid_before(session: Session, sender_id: str, receiver_id: str) -> bool:
     return session.exec(select(Transaction.transaction_id).where(
         Transaction.sender_id == sender_id, Transaction.receiver_id == receiver_id).limit(1)).first() is not None
+
+
+def last_activity(session: Session, account_id: str, exclude_txn: str) -> Optional[str]:
+    """The latest scored payment in or out of ``account_id`` other than ``exclude_txn`` (ISO), or None."""
+    latest = None
+    for column in (Transaction.sender_id, Transaction.receiver_id):
+        value = session.exec(select(func.max(Transaction.scored_at)).where(
+            column == account_id, Transaction.transaction_id != exclude_txn)).one()
+        if value and (latest is None or value > latest):
+            latest = value
+    return latest
 
 
 def sender_velocity(session: Session, sender_id: str, hours: int) -> int:
@@ -821,6 +842,19 @@ class DecisionEngine:
             n_recent = window[0] if window else sender_velocity(session, txn.sender_id, rules["velocity_window_hours"])
             if n_recent >= rules["max_transactions_per_window"]:
                 reasons.append(_reason("VELOCITY_LIMIT_EXCEEDED", 25))
+        # Dormant account moving money again (our customer: the payer, or the payee for an inflow)
+        own = txn.receiver_id if inflow else txn.sender_id
+        last = last_activity(session, own, txn.transaction_id)
+        if last and last < _cutoff(int(rules.get("dormant_account_days", 180)) * 24):
+            from .clock import now as clock_now
+
+            try:
+                seen = datetime.fromisoformat(str(last).replace("Z", "+00:00"))
+                seen = seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)
+                detail = f"No payments in or out for {(clock_now() - seen).days} days"
+            except ValueError:
+                detail = None
+            reasons.append(_reason("DORMANT_ACCOUNT", 20, detail=detail))
         if inflow and rules.get("profile_anomaly_enabled", True):
             ip = inflow_profile(session, txn.receiver_id)
             if ip["count"] >= 5 and txn.amount > max(ip["mean_amount"] + 3 * ip["std_amount"], 3 * ip["mean_amount"]) \
@@ -932,6 +966,14 @@ class DecisionEngine:
                 reasons.append(_reason("ML_MODEL_SIGNAL", blended - score,
                                        detail=f"Fraud probability {ml_score:.0%} from {model_label} (weight {weight:.0%})"))
                 score = max(0.0, min(100.0, blended))
+
+        # Degraded mode (app.degraded_mode): live decisions only, never backtests or shadow replays.
+        if evaluate_policy:
+            from . import degraded_mode
+
+            score, degraded = degraded_mode.adjust(score, txn.amount, txn.currency, rules["review_threshold_score"])
+            if degraded:
+                reasons.append(_reason(degraded["code"], degraded["points"], related=degraded["related"]))
 
         decision = self._finish(score, reasons, rules, txn, shadow_rules, hard_stop=bool(blocked))
         decision.ml_score = ml_score

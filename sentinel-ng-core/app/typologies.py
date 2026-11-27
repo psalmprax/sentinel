@@ -274,7 +274,7 @@ CATALOGUE: List[Typology] = [
        ["ROUND_TRIP_CYCLE", "SCATTER_GATHER_PATTERN", "FAN_OUT_BURST", "RAPID_PASS_THROUGH"]),
     _t("STRUCTURING", "Structuring / smurfing", MULE,
        "Amounts are split to stay just under a reporting threshold.",
-       ["STRUCTURING_BELOW_THRESHOLD", "ROUND_SUM_STRUCTURING_SUSPICION", "FAN_OUT_BURST", "VELOCITY_LIMIT_EXCEEDED"]),
+       ["STRUCTURING_BELOW_THRESHOLD", "FAN_OUT_BURST", "VELOCITY_LIMIT_EXCEEDED"]),
     _t("CRYPTO_CASH_OUT", "Crypto off-ramp / sanctioned wallets", MULE,
        "Proceeds are moved to crypto exchanges, mixers or sanctioned wallets.",
        ["SANCTIONED_WALLET_MATCH", "CHAIN_INTEL_HIGH_RISK_WALLET", "HIGH_RISK_CRYPTO_VASP", "CRYPTO_ON_RAMP",

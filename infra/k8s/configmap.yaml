@@ -5,6 +5,9 @@ metadata:
 data:
   CORS_ALLOWED_ORIGINS: "https://sentinel.example.com"
   NATS_URL: "tls://nats-service:4222"
+  # Trust the cluster's private CA for NATS and Redis TLS (mounted from the nats-tls and redis-tls Secrets)
+  NATS_CA_FILE: "/etc/sentinel/tls/nats-ca.crt"
+  REDIS_CA_FILE: "/etc/sentinel/tls/redis-ca.crt"
   ENV: "production"
   SENTINEL_LLM_PROVIDER: "none"
   THREEDS_ENABLED: "false"

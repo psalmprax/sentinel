@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Deploy the Kubernetes manifests on a throwaway kind cluster and prove they work end to end.
+#
+#   1. migrations run as the migrate Job, then the backend, worker and Go edge become ready
+#   2. a payment scored by the core, and one scored through the Go edge, which asks the core
+#   3. NATS JetStream durability: alerts published while the worker is down survive a NATS restart
+#      and are delivered when the worker comes back
+#   4. degraded mode: with Redis down, a larger payment is held for review (DEGRADED_SHARED_STATE)
+#   5. the edge's fallback: with the core down the edge decides and queues the payment; the queue
+#      drains once the core is back
+#
+# What differs from production, and why:
+#   - ENV is "staging": production requires PostgreSQL over verify-full TLS (pgbouncer and a database
+#     certificate), which a throwaway cluster doesn't have. NATS and Redis do run TLS, with a CA made here.
+#   - The attachments volume is ReadWriteOnce: kind's local storage can't provide ReadWriteMany.
+#   - One replica of each workload, to fit a CI runner.
+# Requires: docker, kind, kubectl, openssl, python3. Images must already be built (see ci.yml).
+set -euo pipefail
+
+VERSION="$(python3 -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('sentinel-ng-core/app/config.py').read()).group(1))")"
+K8S=infra/k8s
+WORK="$(mktemp -d)"
+KEY="ci-master-key-$(openssl rand -hex 16)"
+EDGE_KEY="ci-edge-key-$(openssl rand -hex 16)"
+
+log() { printf '\n== %s\n' "$*"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+dump() {
+  log "diagnostics"
+  kubectl get pods -o wide || true
+  kubectl get events --sort-by=.lastTimestamp | tail -40 || true
+  for app in sentinel-backend sentinel-worker sentinel-go; do
+    echo "--- logs: $app"; kubectl logs -l app=$app --tail=80 --all-containers || true
+  done
+  kubectl logs job/sentinel-migrate --tail=80 || true
+  kubectl logs nats-0 --tail=40 || true
+}
+trap 'dump' ERR
+
+log "cluster"
+kind create cluster --name sentinel --wait 180s
+for image in backend worker go-ingestion; do
+  kind load docker-image --name sentinel "sentinel-registry.local/$image:$VERSION"
+done
+
+log "TLS: a private CA for NATS and Redis"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=sentinel-ci-ca" \
+  -keyout "$WORK/ca.key" -out "$WORK/ca.crt" 2>/dev/null
+cert() {   # name, service
+  local san="DNS:$2,DNS:$2.default,DNS:$2.default.svc,DNS:$2.default.svc.cluster.local,DNS:localhost"
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=$2" -keyout "$WORK/$1.key" -out "$WORK/$1.csr" 2>/dev/null
+  openssl x509 -req -in "$WORK/$1.csr" -CA "$WORK/ca.crt" -CAkey "$WORK/ca.key" -CAcreateserial -days 2 \
+    -extfile <(printf "subjectAltName=%s\nextendedKeyUsage=serverAuth" "$san") -out "$WORK/$1.crt" 2>/dev/null
+  kubectl create secret generic "$1-tls" --from-file=tls.crt="$WORK/$1.crt" --from-file=tls.key="$WORK/$1.key" \
+    --from-file=ca.crt="$WORK/ca.crt"
+}
+cert nats nats-service
+cert redis redis-service
+
+log "secrets and configuration"
+PGPASS="$(openssl rand -hex 16)"
+REDISPASS="$(openssl rand -hex 16)"
+DB_URL="postgresql://sentinel:$PGPASS@postgres-service:5432/sentinel"
+kubectl create secret generic sentinel-secrets \
+  --from-literal=postgres-user=sentinel --from-literal=postgres-password="$PGPASS" --from-literal=postgres-db=sentinel \
+  --from-literal=database-url="$DB_URL" --from-literal=database-direct-url="$DB_URL" \
+  --from-literal=redis-password="$REDISPASS" --from-literal=redis-url="rediss://:$REDISPASS@redis-service:6379/0" \
+  --from-literal=sentinel-api-key="$KEY" --from-literal=core-api-key="$KEY" --from-literal=edge-api-keys="$EDGE_KEY" \
+  --from-literal=onboarding-hash-key="$(openssl rand -hex 32)" --from-literal=entity-link-pepper="$(openssl rand -hex 32)" \
+  --from-literal=model-signing-key="$(openssl rand -hex 32)" --from-literal=gemini-api-key=unused
+echo '{"pep": [], "sanctions": [], "known_fraud": []}' > "$WORK/watchlist.json"
+kubectl create configmap sentinel-kyc-watchlist --from-file=watchlist.json="$WORK/watchlist.json"
+
+kubectl apply -f "$K8S/configmap.yaml"
+kubectl patch configmap sentinel-config --type merge -p '{"data": {"ENV": "staging", "DEGRADED_POLICY": "enforce",
+  "CORS_ALLOWED_ORIGINS": "http://localhost"}}'
+
+log "data services"
+kubectl apply -f "$K8S/postgres.yaml" -f "$K8S/redis.yaml" -f "$K8S/nats.yaml"
+kubectl rollout status statefulset/postgres --timeout=240s
+kubectl rollout status statefulset/redis --timeout=240s
+kubectl rollout status statefulset/nats --timeout=240s
+
+log "migrations (the migrate Job)"
+kubectl apply -f "$K8S/migrate-job.yaml"
+kubectl wait --for=condition=complete job/sentinel-migrate --timeout=300s
+
+log "workloads"
+sed 's/ReadWriteMany/ReadWriteOnce/' "$K8S/backend.yaml" | kubectl apply -f -
+kubectl apply -f "$K8S/worker.yaml" -f "$K8S/go-service.yaml"
+for d in sentinel-backend sentinel-worker sentinel-go; do kubectl scale deployment "$d" --replicas=1; done
+for d in sentinel-backend sentinel-worker sentinel-go; do kubectl rollout status deployment "$d" --timeout=300s; done
+
+log "toolbox pods"
+kubectl run toolbox --image=curlimages/curl:8.11.1 --restart=Never --command -- sleep 7200
+cat <<'EOF' | kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata: {name: natsbox}
+spec:
+  containers:
+  - name: natsbox
+    image: natsio/nats-box:0.14.5
+    command: ["sleep", "7200"]
+    volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+  volumes: [{name: tls, secret: {secretName: nats-tls}}]
+EOF
+kubectl wait --for=condition=Ready pod/toolbox pod/natsbox --timeout=180s
+
+core() {   # method path [json]
+  kubectl exec toolbox -- curl -sS -X "$1" "http://backend-service:8000$2" -H "X-Sentinel-Key: $KEY" \
+    -H "Content-Type: application/json" ${3:+-d "$3"}
+}
+edge() {
+  kubectl exec toolbox -- curl -sS -X POST "http://sentinel-go:8081/v1/score" -H "X-Sentinel-Key: $EDGE_KEY" \
+    -H "Content-Type: application/json" -d "$1"
+}
+payment() {   # id sender amount
+  printf '{"transaction_id": "%s", "sender_id": "%s", "receiver_id": "CI-PAYEE-%s", "amount": %s, "currency": "NGN", "channel": "WEB", "timestamp": "%s"}' \
+    "$1" "$2" "$1" "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+field() { python3 -c "import json,sys; d=json.load(sys.stdin); print(d$1)"; }
+pending() {
+  kubectl exec natsbox -- nats -s tls://nats-service:4222 --tlsca /tls/ca.crt \
+    consumer info SENTINEL sentinel-worker-alerts --json | python3 -c \
+    "import json,sys; d=json.load(sys.stdin); print(d['num_pending'] + d['num_ack_pending'])"
+}
+
+log "1. scoring through the core and through the edge"
+out="$(core POST /v1/score "$(payment CI-1 CI-S1 25000)")"; echo "$out" | head -c 400; echo
+[ "$(echo "$out" | field "['transaction_id']")" = "CI-1" ] || fail "core did not score CI-1"
+out="$(edge "$(payment CI-2 CI-S2 25000)")"; echo "$out" | head -c 400; echo
+[ "$(echo "$out" | field "['scored_by']")" = "sentinel-ng-core" ] || fail "the edge did not get the core's decision"
+
+log "2. JetStream durability across a worker outage and a NATS restart"
+kubectl scale deployment sentinel-worker --replicas=0
+kubectl wait --for=delete pod -l app=sentinel-worker --timeout=120s || true
+before="$(pending)"
+for i in 1 2 3; do core POST /v1/score "$(payment CI-ALERT-$i CI-S3 1500000)" > /dev/null; done
+sleep 5
+queued="$(pending)"; echo "pending before=$before after=$queued"
+[ "$queued" -ge $((before + 3)) ] || fail "alerts were not queued in JetStream while the worker was down"
+kubectl delete pod nats-0
+kubectl rollout status statefulset/nats --timeout=180s
+kubectl wait --for=condition=Ready pod/nats-0 --timeout=180s
+after_restart="$(pending)"; echo "pending after NATS restart=$after_restart"
+[ "$after_restart" -ge 3 ] || fail "queued alerts were lost when NATS restarted"
+kubectl scale deployment sentinel-worker --replicas=1
+kubectl rollout status deployment sentinel-worker --timeout=180s
+for _ in $(seq 1 30); do [ "$(pending)" = "0" ] && break; sleep 4; done
+[ "$(pending)" = "0" ] || fail "the worker did not consume the queued alerts"
+
+log "3. degraded mode: Redis down"
+kubectl scale statefulset redis --replicas=0
+kubectl wait --for=delete pod/redis-0 --timeout=120s || true
+sleep 8
+out=""
+for i in 1 2 3 4 5; do
+  out="$(core POST /v1/score "$(payment CI-DEG-$i CI-DEG-S$i 600000)")"
+  echo "$out" | grep -q DEGRADED_SHARED_STATE && break
+  sleep 6
+done
+echo "$out" | head -c 600; echo
+echo "$out" | grep -q DEGRADED_SHARED_STATE || fail "no degraded-mode hold with Redis down"
+core GET /v1/admin/degraded | head -c 400; echo
+kubectl scale statefulset redis --replicas=1
+kubectl rollout status statefulset/redis --timeout=180s
+
+log "4. the edge decides alone while the core is down, and the core catches up"
+kubectl scale deployment sentinel-backend --replicas=0
+kubectl wait --for=delete pod -l app=sentinel-backend --timeout=120s || true
+out="$(edge "$(payment CI-EDGE-1 CI-S4 25000)")"; echo "$out" | head -c 400; echo
+[ "$(echo "$out" | field "['core_rescore']")" = "queued" ] || fail "the edge did not queue the payment for the core"
+kubectl scale deployment sentinel-backend --replicas=1
+kubectl rollout status deployment sentinel-backend --timeout=300s
+for _ in $(seq 1 30); do
+  backlog="$(kubectl exec toolbox -- curl -sS http://sentinel-go:8081/ready | field "['rescore_backlog']")"
+  [ "$backlog" = "0" ] && break; sleep 4
+done
+[ "$backlog" = "0" ] || fail "the edge's re-score backlog did not drain"
+out="$(core GET "/v1/admin/transactions?q=CI-EDGE-1&limit=5")"
+echo "$out" | grep -q DECIDED_AT_EDGE_FIRST || fail "the core's re-score of CI-EDGE-1 is missing or unmarked"
+
+log "all checks passed"
+trap - ERR

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -52,6 +53,30 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		return errorJSON(c, fiber.StatusUnprocessableEntity, "Invalid transaction", fiber.Map{"errors": problems})
 	}
 
+	// The full decision comes from the core when it answers within the budget (core.go).
+	coreTried := false
+	if core != nil {
+		// A retry of a payment the edge already decided gets that decision back, not a second one.
+		var decided int64
+		if DB.WithContext(ctx).Model(&Transaction{}).Where("transaction_id = ?", req.TransactionID).Count(&decided).Error == nil && decided > 0 {
+			return replayScore(c, Transaction{TransactionID: req.TransactionID, SenderID: req.SenderID,
+				ReceiverID: req.ReceiverID, Amount: req.Amount}, started)
+		}
+		coreTried = true
+		answer, cerr := core.Score(ctx, c.Body(), fmt.Sprint(c.Locals("requestid")))
+		if cerr == nil && answer.Final {
+			c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+			if answer.Status == fiber.StatusOK {
+				return c.Status(answer.Status).Send(withEdgeFields(answer.Body, started))
+			}
+			return c.Status(answer.Status).Send(answer.Body)
+		}
+		if !errors.Is(cerr, errBreakerOpen) {
+			log.Printf("core did not answer for %s (%v): deciding with edge rules", req.TransactionID, cerr)
+		}
+	}
+	original := append([]byte(nil), c.Body()...)
+
 	ts, err := time.Parse(time.RFC3339, req.Timestamp)
 	if err != nil || ts.IsZero() {
 		ts = time.Now().UTC()
@@ -86,6 +111,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		policyDevice = txn.HardwareIMEI
 	}
 	policy := corePolicyFacts(DB, txn.SenderID, policyDevice, time.Now().UTC())
+	known := coreLastKnown(DB, txn.SenderID) // the core's baselines, when the core has been scoring
 
 	var result RiskResult
 	var assessment RiskAssessment
@@ -108,6 +134,15 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 			profile = AccountProfile{AccountID: txn.SenderID, Status: StatusActive}
 		} else if perr != nil {
 			return perr
+		}
+		if profile.LastKnownIMEI == "" {
+			profile.LastKnownIMEI = known.IMEI
+		}
+		if profile.LastKnownIP == "" {
+			profile.LastKnownIP = known.IP
+		}
+		if profile.LastKnownDeviceID == "" {
+			profile.LastKnownDeviceID = known.Device
 		}
 		effectiveStatus := profile.Status
 		if frozenInCore {
@@ -191,6 +226,12 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		if err := tx.Create(&assessment).Error; err != nil {
 			return err
 		}
+		// Decided without the core: queue the payment so the core still scores it (investigations, alerts).
+		if coreTried {
+			if err := enqueueRescore(tx, txn.TransactionID, original); err != nil {
+				return err
+			}
+		}
 		// The alert is committed with the assessment (transactional outbox), so it survives a NATS outage.
 		if result.Score > alertPublishScore {
 			return enqueueEvent(tx, "sentinel.risk.alert", alertPayload(txn, assessment))
@@ -211,7 +252,12 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		FlushOutbox(ctx, DB, 50)
 	}
 
+	scoredBy, rescore := "sentinel-ng-go", ""
+	if coreTried {
+		scoredBy, rescore = "sentinel-ng-go (fallback: core unavailable)", "queued"
+	}
 	return c.JSON(ScoreResponse{
+		CoreRescore:       rescore,
 		TransactionID:     assessment.TransactionID,
 		RiskScore:         assessment.RiskScore,
 		RiskLevel:         assessment.RiskLevel,
@@ -220,7 +266,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		FlagList:          result.Flags,
 		Analysis:          assessment.Analysis,
 		LatencyMs:         float64(time.Since(started).Microseconds()) / 1000.0,
-		ScoredBy:          "sentinel-ng-go",
+		ScoredBy:          scoredBy,
 	})
 }
 

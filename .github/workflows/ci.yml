@@ -114,6 +114,25 @@ jobs:
       - name: Test suite on PostgreSQL
         working-directory: sentinel-ng-core
         run: python3 -m pytest tests/ -q
+      - name: Backup and restore drill (checksum, scratch restore, row counts, audit chain)
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: ci
+          PGPASSWORD: ci
+          PGDATABASE: sentinel
+          SOURCE_DB: sentinel
+        run: |
+          # Client tools matching the server (16): the runner's newer pg_dump writes settings 16 rejects.
+          mkdir -p /tmp/pgbin /tmp/backups
+          for tool in pg_dump pg_restore psql createdb dropdb; do
+            printf '#!/bin/sh\nexec docker run --rm -i --network host -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -v /tmp/backups:/tmp/backups postgres:16-alpine %s "$@"\n' "$tool" > "/tmp/pgbin/$tool"
+            chmod +x "/tmp/pgbin/$tool"
+          done
+          export PATH=/tmp/pgbin:$PATH
+          pg_dump --version
+          bash infra/backup/backup.sh /tmp/backups
+          bash infra/backup/restore_drill.sh /tmp/backups/sentinel_*.dump
 
   kafka-integration:
     # The event stream against a real broker (the official Apache Kafka image, single-node KRaft)
@@ -282,6 +301,27 @@ jobs:
           exit-code: "1"
           ignore-unfixed: "true"
           vuln-type: os,library
+
+  kubernetes-smoke:
+    # The manifests deployed on a throwaway cluster: migrations, readiness, scoring through the core and the
+    # edge, JetStream durability across a worker outage and a NATS restart, degraded mode, edge fallback.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build images
+        run: |
+          V=$(python3 -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('sentinel-ng-core/app/config.py').read()).group(1))")
+          docker build -t sentinel-registry.local/backend:$V sentinel-ng-core
+          docker tag sentinel-registry.local/backend:$V sentinel-registry.local/worker:$V
+          docker build -t sentinel-registry.local/go-ingestion:$V sentinel-ng-go
+      - name: Install kind
+        run: |
+          curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64
+          chmod +x kind && sudo mv kind /usr/local/bin/kind
+          kind version && kubectl version --client
+      - name: Deploy and check
+        run: bash infra/ci/kind-smoke.sh
 
   federation-smoke:
     runs-on: ubuntu-latest

@@ -285,94 +285,111 @@ PUT /v1/claims/{claim_id}/resolve?new_status=REFUNDED&resolution_notes=Approved
 
 ---
 
-### ML & AI Endpoints
+### Models
 
-#### Train Single ML Model
+Models are trained on the bank's own confirmed outcomes (resolved cases, approved claims, recalls), evaluated
+out-of-time on the newest 25%, signed, and promoted only when they beat the rules at the same alert volume.
+
 ```http
-POST /v1/admin/ml/train?n_samples=50000
-```
-
-#### ML Score Transaction
-```http
-POST /v1/admin/ml/score?amount=500000&channel=WEB&currency=NGN
-```
-
-#### ML Model Status
-```http
-GET /v1/admin/ml/status
-```
-
-#### Train Ensemble
-```http
-POST /v1/admin/ml/ensemble/train?n_samples=50000
-```
-
-#### Ensemble Score
-```http
-POST /v1/admin/ml/ensemble/score?amount=500000
-```
-
-#### Get Insider Risk Score
-```http
-GET /v1/insider-score/{staff_id}?branch_id=B102&access_time=2
-```
-
-**Parameters:**
-- `branch_id` (Optional): The branch being accessed (checks for cross-branch anomalies).
-- `access_time` (Optional): Hour of day (0-23) to check for off-hours access.
-
-#### LSTM Sequence Score
-```http
-POST /v1/admin/ml/lstm/score?account_id=ACC001
-```
-
-#### Train on PaySim Data
-```http
-POST /v1/admin/ml/paysim/train?n_samples=50000
-```
-
-#### Train H2O AutoML
-```http
-POST /v1/admin/ml/h2o/train?n_samples=50000&max_runtime_secs=300
-```
-
-#### H2O Leaderboard
-```http
-GET /v1/admin/ml/h2o/leaderboard
-```
-
-#### H2O Feature Importance
-```http
-GET /v1/admin/ml/h2o/importance
-```
-
-#### Manual Retrain
-```http
-POST /v1/admin/ml/retrain
-```
-
-#### Retrain Status
-```http
-GET /v1/admin/ml/retrain/status
+POST /v1/admin/models/train            # train a candidate version
+GET  /v1/admin/models                   # versions, metrics, champion
+GET  /v1/admin/models/labels            # how many labelled outcomes, by source
+POST /v1/admin/models/{version}/promote
+POST /v1/admin/models/{version}/retire
+POST /v1/admin/ml/shadow-replay         # replay stored history against a candidate
 ```
 
 ---
 
-### Graph Network Analysis
+### Graph network analysis
 
-#### Full Network Analysis
+Built per bank from its stored payments (every worker answers the same; no bank sees another's network).
+
 ```http
-GET /v1/admin/graph/analyze
+GET /v1/admin/graph/analyze?days=30              # fan-in/out, mule chains, rings, smurfing, layering, communities
+GET /v1/admin/graph/account/{account_id}?days=30
 ```
 
-#### Account Network Position
+---
+
+### Login takeover and risk-based authentication
+
 ```http
-GET /v1/admin/graph/account/{account_id}
+POST /v1/auth/session-check
+{"account_id": "ACC001", "event": "session_check", "device_id": "D-9", "ip_address": "41.58.1.1",
+ "session_id": "S-123", "phone": "+2348031234567"}
+```
+`event`: `session_check`, `login_success`, `login_failure`, `step_up_passed`, `step_up_failed`. Report outcomes so
+the account's known devices and networks build up. Returns `risk_score`, `flags` and `recommended_action`.
+
+```http
+POST /v1/authorize
+{"account_id": "ACC001", "action": "add_beneficiary", "device_id": "D-9", "session_id": "S-123"}
+```
+`action`: `login`, `high_value_payment`, `add_beneficiary`, `change_phone`, `change_email`, `reset_credentials`,
+`enrol_device`. Returns `decision` (`ALLOW`, `STEP_UP`, `DENY`) and `step_up_methods`, strongest first:
+`passkey`, `in_app_biometric`, `otp_sms`, `verified_callback`. SMS OTP is left out after a SIM swap or during a
+call, remote control or screen sharing; device factors on a new or remote-controlled device. `DENY` with
+`NO_SAFE_STEP_UP` means only a verified call-back is safe.
+
+---
+
+### Insider risk (admin keys only)
+
+```http
+POST /v1/staff-activity
+{"events": [{"staff_id": "S-017", "event_type": "customer_lookup", "account_id": "ACC001",
+             "branch_id": "B12", "occurred_at": "2026-11-20T09:14:00Z"}]}
+```
+`event_type`: `customer_lookup`, `contact_change`, `account_change`, `override`, `export` (with `record_count`),
+`login`. Up to 5,000 events per call: the bank's core-banking and back-office audit trail.
+
+```http
+PUT /v1/staff/{staff_id}/profile    {"linked_accounts": ["ACC777"], "watchlisted": false}
+GET /v1/insider-score/{staff_id}?days=30
+```
+Findings, each with evidence: `CHANGED_THEN_DEFRAUDED`, `TOUCHED_THEN_DEFRAUDED`, `LOOKUP_VOLUME_ANOMALY`,
+`OVERRIDE_ANOMALY`, `BULK_EXPORT`, `OFF_HOURS_ACCESS`, `SELF_DEALING`, `STAFF_WATCHLIST`. Leads for an
+investigator, never automatic action.
+
+---
+
+### Wires, crypto and merchants
+
+```http
+POST /v1/cross-border/score
+{"receiver_country": "AE", "intermediary_bics": ["DEUTDEFF"], "correspondent_bic": "CITIUS33",
+ "wire_message_type": "pacs.008", "uetr": "eb6305c9-1f7f-49de-aed0-16487c27b42d"}
+```
+The same checks run on `/v1/score` for wires (send `wire_message_type`, `uetr`, `intermediary_bics`,
+`correspondent_bic` there). FATF lists: `FATF_CALL_FOR_ACTION`, `FATF_INCREASED_MONITORING` (defaults: 30 October
+2026); watch list: `CORRESPONDENT_BIC_WATCHLIST`.
+
+```http
+POST /v1/crypto/verify        {"wallet_address": "...", "asset": "USDT", "vasp_name": "...", "vasp_jurisdiction": "SC"}
+POST /v1/admin/merchant/verify?terminal_id=T-1&tenure_days=3&mcc=6051
+GET  /v1/mesh-query/{account_id}      # consortium alerts other banks shared about the account
 ```
 
-#### Ingest Transaction into Graph
+---
+
+### Suspicious transaction reports
+
 ```http
-POST /v1/admin/graph/ingest?sender=ACC001&receiver=ACC002&amount=50000
+POST /v1/admin/investigation/{investigation_id}/sar
+```
+The investigation's goAML report: `xml`, `complete`, `missing` (what to add before filing) and `schema_errors`
+when `GOAML_XSD_PATH` is set. In production, 409 until the FIU lookups and reporting-entity settings are
+configured. An MLRO reviews and files it; nothing is filed automatically.
+
+---
+
+### Degraded mode
+
+```http
+GET    /v1/admin/degraded                 # dependencies down (probed or drilled), policy, review amount
+POST   /v1/admin/degraded/drills          {"dependency": "redis", "minutes": 10}   (platform admins)
+DELETE /v1/admin/degraded/drills
 ```
 
 ---
@@ -445,22 +462,10 @@ Unknown scheme or winner: 422.
 
 ---
 
-### Mobile SDK
+### Session SDK and device binding
 
-#### SDK Configuration
-```http
-GET /v1/admin/mobile/config
-```
-
-#### Register Device
-```http
-POST /v1/admin/mobile/register?account_id=ACC001&device_id=DEV123&os_type=android
-```
-
-#### Mobile Stats
-```http
-GET /v1/admin/mobile/stats
-```
+The bank's apps bind devices (`POST /v1/channel/devices/bind`) and send in-session signals
+(`POST /v1/session/signals`); see [SESSION_SDK.md](SESSION_SDK.md).
 
 ---
 

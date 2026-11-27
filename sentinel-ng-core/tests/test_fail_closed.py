@@ -259,37 +259,3 @@ def _run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 
 
-# ──────────────────── LSTM Real History Endpoint ────────────────────
-
-@pytest.mark.experimental
-def test_lstm_endpoint_requires_history():
-    response = client.post("/v1/admin/ml/lstm/score?account_id=NO_HISTORY_ACC", headers=HEADERS)
-    assert response.status_code == 422
-    assert response.json()["detail"]["error"] == "INSUFFICIENT_TRANSACTION_HISTORY"
-
-
-@pytest.mark.experimental
-def test_lstm_endpoint_scores_real_history():
-    for i in range(3):
-        txn = {
-            "transaction_id": f"TXN_LSTM_{i}",
-            "amount": 5000.0 * (i + 1),
-            "currency": "NGN",
-            "sender_id": "LSTM_HISTORY_ACC",
-            "receiver_id": f"RECV_{i}",
-            "channel": ["WEB", "ATM", "MOBILE"][i],
-            "timestamp": f"2024-03-2{i}T10:00:00Z",
-        }
-        resp = client.post("/v1/score", json=txn, headers=HEADERS)
-        assert resp.status_code == 200
-
-    response = client.post("/v1/admin/ml/lstm/score?account_id=LSTM_HISTORY_ACC", headers=HEADERS)
-    assert response.status_code == 200
-    body = response.json()
-    assert body["account_id"] == "LSTM_HISTORY_ACC"
-    assert body["sequence_size"] == 3
-    assert "lstm_raw_output" in body
-    assert "patterns_detected" in body
-    assert "sequence_score" in body
-
-

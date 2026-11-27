@@ -46,6 +46,15 @@ func validateRuntimeConfig() error {
 		}
 	}
 
+	// Payments get the core's full decision (core.go); rules-only is an explicit choice.
+	if strings.TrimSpace(os.Getenv("CORE_SCORE_URL")) == "" {
+		if !strings.EqualFold(strings.TrimSpace(os.Getenv("EDGE_RULES_ONLY")), "true") {
+			return fmt.Errorf("CORE_SCORE_URL must be set in production (or EDGE_RULES_ONLY=true to skip the core's checks)")
+		}
+	} else if len(strings.TrimSpace(os.Getenv("CORE_API_KEY"))) < 32 {
+		return fmt.Errorf("CORE_API_KEY (a core key with the score scope, 32+ characters) must be set with CORE_SCORE_URL")
+	}
+
 	required := []string{"DATABASE_URL", "NATS_URL", "REDIS_URL"}
 	for _, name := range required {
 		if strings.TrimSpace(os.Getenv(name)) == "" {

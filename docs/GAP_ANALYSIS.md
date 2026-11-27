@@ -1,5 +1,7 @@
 # 🔍 SentinelNG: Use Case Gap Analysis (v2.0)
 
+> **Historical document.** Written for an earlier version and kept for the record; it does not describe the current system. For what exists now see [MODULES.md](MODULES.md), [USE_CASES.md](USE_CASES.md) and the [CHANGELOG](CHANGELOG.md).
+
 This document provides a revised evaluation of the SentinelNG ecosystem following the implementation of **Identity Security**, **Merchant Profiling**, and **Regulatory Automation** layers.
 
 ---

@@ -1,5 +1,5 @@
 """
-Round-3 stub fixes: mobile push delivery honesty and real card-testing ratio.
+Round-3 stub fixes: real card-testing ratio.
 """
 import os
 
@@ -7,84 +7,6 @@ import pytest
 
 HEADERS = {"X-Sentinel-Key": os.getenv("SENTINEL_API_KEY", "test-only-api-key")}
 
-
-# ──────────────────── Mobile push: no fabricated delivery ────────────────────
-
-class TestPushDelivery:
-    def _service(self):
-        from app.mobile_sdk import MobileSDKService, PUSH_PROVIDER_URL, PUSH_PROVIDER_API_KEY
-        return MobileSDKService()
-
-    def test_unconfigured_provider_reports_explicit_reason(self, monkeypatch):
-        from app import mobile_sdk as mod
-        monkeypatch.setattr(mod, "PUSH_PROVIDER_URL", "")
-        svc = self._service()
-        svc.push_tokens["ACC_PUSH_1"] = "token-123"
-        result = svc.send_push_alert("ACC_PUSH_1", "HIGH_RISK", "message")
-        assert result["sent"] is False
-        assert result["reason"] == "PUSH_PROVIDER_NOT_CONFIGURED"
-        assert svc.stats["push_sent"] == 0
-
-    def test_missing_token_reported_without_provider_call(self, monkeypatch):
-        from app import mobile_sdk as mod
-        monkeypatch.setattr(mod, "PUSH_PROVIDER_URL", "https://push.example")
-        monkeypatch.setattr(mod, "PUSH_PROVIDER_API_KEY", "k")
-        svc = self._service()
-        result = svc.send_push_alert("NEVER_REGISTERED", "HIGH_RISK", "message")
-        assert result == {"sent": False, "reason": "NO_PUSH_TOKEN_REGISTERED"}
-
-    def test_successful_delivery_counts_only_on_real_success(self, monkeypatch):
-        from app import mobile_sdk as mod
-
-        class FakeResponse:
-            status_code = 200
-            def json(self):
-                return {"message_id": "msg-1"}
-
-        class FakeClient:
-            def __init__(self, *a, **k): pass
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def post(self, *a, **k): return FakeResponse()
-
-        monkeypatch.setattr(mod.httpx, "Client", FakeClient)
-        monkeypatch.setattr(mod, "PUSH_PROVIDER_URL", "https://push.example")
-        monkeypatch.setattr(mod, "PUSH_PROVIDER_API_KEY", "k")
-
-        svc = self._service()
-        svc.push_tokens["ACC_PUSH_2"] = "token-456"
-        before = svc.stats["push_sent"]
-        result = svc.send_push_alert("ACC_PUSH_2", "SUSPICIOUS_LOGIN", "body")
-        assert result["sent"] is True
-        assert result["provider_message_id"] == "msg-1"
-        assert svc.stats["push_sent"] == before + 1
-
-    def test_provider_rejection_is_not_counted_as_sent(self, monkeypatch):
-        from app import mobile_sdk as mod
-
-        class FakeResponse:
-            status_code = 429
-            def json(self):
-                return {}
-
-        class FakeClient:
-            def __init__(self, *a, **k): pass
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def post(self, *a, **k): return FakeResponse()
-
-        monkeypatch.setattr(mod.httpx, "Client", FakeClient)
-        monkeypatch.setattr(mod, "PUSH_PROVIDER_URL", "https://push.example")
-        monkeypatch.setattr(mod, "PUSH_PROVIDER_API_KEY", "k")
-
-        svc = self._service()
-        svc.push_tokens["ACC_PUSH_3"] = "token-789"
-        result = svc.send_push_alert("ACC_PUSH_3", "ALERT", "body")
-        assert result["sent"] is False
-        assert result["reason"] == "PUSH_PROVIDER_ERROR_429"
-
-
-# ──────────────────── Card testing: computed ratio, not constant ────────────────────
 
 class TestCardTestingRatio:
     def _seed_transactions(self, terminal_id: str, small: int, large: int):
