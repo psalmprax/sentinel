@@ -13,7 +13,8 @@ RUN mkdir -p /tmp/client_body_temp /tmp/proxy_temp \
 COPY --from=build-stage /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/nginx.conf
 RUN chown -R nginx:nginx /usr/share/nginx/html /etc/nginx/nginx.conf
-USER nginx
+# nginx is uid 101 in the official Alpine image; numeric so Kubernetes can verify runAsNonRoot
+USER 101:101
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8080/ >/dev/null || exit 1
 CMD ["nginx", "-g", "daemon off;"]

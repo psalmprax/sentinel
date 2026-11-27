@@ -58,7 +58,6 @@ class TestRealSignalWiring:
         _, flags = clean_scorer.calculate_risk(_txn(description="buy crypto now"))
         assert "PRIVACY_ASSET_ANOMALY" not in flags
 
-    @pytest.mark.experimental
     def test_crypto_privacy_coin_detected_when_declared(self, clean_scorer):
         _, flags = clean_scorer.calculate_risk(_txn(description="crypto transfer", crypto_asset="XMR"))
         assert "PRIVACY_ASSET_ANOMALY" in flags
@@ -69,12 +68,16 @@ class TestRealSignalWiring:
         _, flags = clean_scorer.calculate_risk(_txn(channel="POS", terminal_id="T1", amount=900000))
         assert "MERCHANT_BUST_OUT_PATTERN" not in flags
 
-    @pytest.mark.experimental
     def test_terminal_tenure_respected_when_supplied(self, clean_scorer):
+        # A one-day-old terminal taking a reportable amount (NGN 5,000,000) within the hour
         _, flags = clean_scorer.calculate_risk(_txn(
-            channel="POS", terminal_id="T2", amount=900000, terminal_tenure_days=1,
+            channel="POS", terminal_id="T2", amount=6_000_000, terminal_tenure_days=1,
         ))
         assert "MERCHANT_BUST_OUT_PATTERN" in flags
+        _, flags = clean_scorer.calculate_risk(_txn(
+            channel="POS", terminal_id="T3", amount=900_000, terminal_tenure_days=1,
+        ))
+        assert "MERCHANT_BUST_OUT_PATTERN" not in flags
 
 
 # ──────────────────── Fix 2: voiceprint enrollment ────────────────────

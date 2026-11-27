@@ -93,6 +93,10 @@ def retention_policy() -> Dict[str, Any]:
     return {
         "scoring_records_days": int(os.getenv("DATA_RETENTION_DAYS", "1825")),
         "session_signals_days": int(os.getenv("SESSION_SIGNAL_RETENTION_DAYS", "90")),
+        # Login history only needs to cover access_risk's 180-day device and network memory; staff activity
+        # covers the insider-risk windows plus time to investigate.
+        "access_events_days": int(os.getenv("ACCESS_EVENT_RETENTION_DAYS", "180")),
+        "staff_activity_days": int(os.getenv("STAFF_ACTIVITY_RETENTION_DAYS", "730")),
         "legal_hold": ["confirmed fraud (reversed investigations, approved disputes)",
                        "open investigations", "open disputes"],
         "never_purged": ["audit log (hash-chained evidence)"],
@@ -123,9 +127,17 @@ def run_retention(session: Session, dry_run: bool = True, days: int = None, sign
         RiskAssessment.created_at >= cutoff, RiskAssessment.transaction_id.in_(list(old_ids) or [""]))).all())
     purge = sorted(old_ids - recent - held)
     signals = session.exec(select(SessionSignal).where(SessionSignal.created_at < signal_cutoff)).all()
+    from .access_risk import AccessEvent
+    from .insider_risk import StaffEvent
+
+    access_cutoff = (now - timedelta(days=policy["access_events_days"])).isoformat()
+    staff_cutoff = (now - timedelta(days=policy["staff_activity_days"])).isoformat()
+    access = session.exec(select(AccessEvent).where(AccessEvent.created_at < access_cutoff)).all()
+    staff = session.exec(select(StaffEvent).where(StaffEvent.occurred_at < staff_cutoff)).all()
 
     result = {"dry_run": dry_run, "cutoff": cutoff, "signal_cutoff": signal_cutoff,
-              "transactions": len(purge), "on_legal_hold": len(old_ids & held), "session_signals": len(signals)}
+              "transactions": len(purge), "on_legal_hold": len(old_ids & held), "session_signals": len(signals),
+              "access_events": len(access), "staff_events": len(staff)}
     if dry_run:
         return result
 
@@ -140,7 +152,7 @@ def run_retention(session: Session, dry_run: bool = True, days: int = None, sign
         for row in session.exec(select(Transaction).where(Transaction.transaction_id.in_(chunk))).all():
             session.delete(row)
         session.commit()
-    for row in signals:
+    for row in [*signals, *access, *staff]:
         session.delete(row)
     session.commit()
     logger.info("Retention purge removed %d transactions and %d session signal batches", len(purge), len(signals))

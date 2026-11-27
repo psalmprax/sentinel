@@ -1,6 +1,10 @@
 # Kubernetes Deployment
 
-The manifests intentionally do not include deployable `Secret` objects. Create `sentinel-secrets`, `nats-tls`, and `redis-tls` through an external secrets manager or with real values before applying workloads. The TLS Secrets must contain `tls.crt`, `tls.key`, and `ca.crt` and the certificates must cover the Kubernetes service DNS names.
+The manifests intentionally do not include deployable `Secret` objects. Create `sentinel-secrets`, `nats-tls`, and `redis-tls` through an external secrets manager or with real values before applying workloads. The TLS Secrets must contain `tls.crt`, `tls.key`, and `ca.crt` and the certificates must cover the Kubernetes service DNS names. The backend, worker and Go edge mount both `ca.crt` files and trust them for NATS and Redis (`NATS_CA_FILE`, `REDIS_CA_FILE` in the configmap); before 2.9 they only trusted publicly issued certificates.
+
+`infra/ci/kind-smoke.sh` deploys these manifests on a throwaway kind cluster in CI and checks migrations, readiness, scoring through the core and the edge, JetStream durability across a worker outage and a NATS restart, degraded mode and the edge's fallback. Release images are built and pushed by `.github/workflows/release.yml` on a `v<version>` tag.
+
+PostgreSQL runs as its own user (uid 70) with its data in `pgdata/` on the volume. On upgrade from an earlier version, the `pgdata-layout` init container moves the existing data directory into `pgdata/` once, as that user; nothing else changes.
 
 Required keys:
 
@@ -11,6 +15,9 @@ Required keys:
 - `edge-api-keys`: the Go edge's own key(s), comma-separated, at least 32 characters each. The edge no
   longer receives the core master key. When upgrading, set it to the current `sentinel-api-key`, move the
   channels that call `/ingest` to a new edge key, then remove the old one.
+- `core-api-key`: the key the Go edge uses to ask the core for each decision. Create it in the core with
+  only the `score` scope (`POST /v1/admin/api-keys` with `{"name": "go-edge", "scopes": ["score"]}`) and
+  store the returned key. Without the core, the edge decides with its rules only.
 - `model-signing-key` (at least 32 characters): signs trained models, so a model written straight into the
   database is not loaded. After adding it to an existing deployment, sign the stored models once with
   `python -m app.artifact_signing --sign-existing` (or set `MODEL_ALLOW_UNSIGNED=true` until you do).
@@ -32,6 +39,7 @@ kubectl create secret generic sentinel-secrets \
   --from-literal=entity-link-pepper="$ENTITY_LINK_PEPPER" \
   --from-literal=model-signing-key="$MODEL_SIGNING_KEY" \
   --from-literal=edge-api-keys="$EDGE_API_KEYS" \
+  --from-literal=core-api-key="$CORE_API_KEY" \
   --from-literal=gemini-api-key="$GEMINI_API_KEY" \
   --from-literal=database-url="$DATABASE_URL" \
   --from-literal=database-direct-url="$DATABASE_DIRECT_URL" \

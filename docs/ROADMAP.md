@@ -1,5 +1,7 @@
 # SentinelNG Roadmap
 
+> **Historical document.** Written for an earlier version and kept for the record; it does not describe the current system. For what exists now see [MODULES.md](MODULES.md), [USE_CASES.md](USE_CASES.md) and the [CHANGELOG](CHANGELOG.md).
+
 Strategic roadmap to push ML/AI capabilities from 87% → 95%.
 
 ---

@@ -19,8 +19,10 @@ import (
 func newTestApp(t *testing.T) *fiber.App {
 	t.Helper()
 	DB, _ = gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
-	DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{})
+	DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{}, &EdgeRescore{})
 	DB.Exec("DELETE FROM edge_outbox")
+	DB.Exec("DELETE FROM edge_rescore")
+	core = nil                                  // rules only unless a test points the edge at a core
 	opts := &redis.Options{Addr: "127.0.0.1:1"} // nothing listens: Redis is down
 	applyRedisTimeouts(opts, 50*time.Millisecond, 50*time.Millisecond)
 	RDB = redis.NewClient(opts)

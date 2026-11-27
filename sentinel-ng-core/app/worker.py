@@ -7,8 +7,6 @@ from .database import engine, init_db
 from sqlmodel import Session
 from .models import InvestigationReport, Action, Transaction
 from .notifications import NotificationService
-from .redis_cache import cache
-from .paysim_loader import train_on_paysim
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("sentinel.worker")
@@ -115,41 +113,6 @@ async def process_risk_alert(msg):
         except Exception as exc:
             logger.error("Notification dispatch failed for %s: %s", txn_id, exc)
 
-async def process_ml_train(msg):
-    data = json.loads(msg.data.decode())
-    payload = data.get("payload", {})
-    request_id = payload.get("request_id")
-    n_samples = payload.get("n_samples", 50000)
-    
-    logger.info(f"Received ML training request {request_id} for {n_samples} samples")
-    
-    # Set status to IN_PROGRESS
-    cache.set_json(f"ml_train:{request_id}", {"status": "IN_PROGRESS", "progress": 0}, ttl=86400)
-    
-    try:
-        # Heaviest task: actual training
-        # We run it in a thread if it's blocking, but for now we call it directly
-        # as the worker is dedicated to these tasks.
-        # Training is CPU-bound: run it off the event loop so NATS heartbeats continue.
-        results = await asyncio.to_thread(train_on_paysim, n_samples=n_samples)
-        
-        # Set status to COMPLETED
-        cache.set_json(f"ml_train:{request_id}", {
-            "status": "COMPLETED", 
-            "results": results,
-            "finished_at": time.time()
-        }, ttl=86400) # Keep results for 24h
-        
-        logger.info(f"ML training request {request_id} completed successfully")
-        
-    except Exception as e:
-        logger.error(f"ML training request {request_id} failed: {str(e)}")
-        cache.set_json(f"ml_train:{request_id}", {
-            "status": "FAILED", 
-            "error": str(e),
-            "failed_at": time.time()
-        }, ttl=86400)
-
 async def main():
     init_db()
 
@@ -164,7 +127,6 @@ async def main():
             if broker.is_connected():
                 # Use the broker's subscribe helper which handles raw nc internally
                 await broker.subscribe("sentinel.risk.alert", callback=process_risk_alert, durable="sentinel-worker-alerts")
-                await broker.subscribe("sentinel.ml.train", callback=process_ml_train, durable="sentinel-worker-train")
                 logger.info("Successfully subscribed to all subjects.")
                 break # Exit retry loop once subscribed
             else:

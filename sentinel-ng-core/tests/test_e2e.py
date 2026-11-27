@@ -180,7 +180,6 @@ class TestAPIGateway:
             assert response.status_code == 405
     
 
-@pytest.mark.experimental
 class TestGraphNetwork:
     """Test graph network operations."""
     
@@ -205,14 +204,13 @@ class TestGraphNetwork:
 class TestRegulatoryReporting:
     """Test regulatory reporting workflows."""
     
-    @pytest.mark.experimental
     @pytest.mark.asyncio
-    async def test_sar_generation(self):
-        sar_request = {"case_id": "case_sar_001", "narrative": "Test SAR"}
+    async def test_sar_for_an_unknown_investigation(self):
+        # Full SAR coverage (goAML XML, completeness): tests/test_v29_rebuilt_areas.py
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url=API_BASE_URL, timeout=TEST_TIMEOUT) as client:
-            response = await client.post("/v1/admin/investigation/1/sar", json=sar_request, headers={"X-Sentinel-Key": "test-only-api-key"})
-            assert response.status_code == 200
-            assert "xml" in response.json()
+            response = await client.post("/v1/admin/investigation/987654321/sar",
+                                         headers={"X-Sentinel-Key": "test-only-api-key"})
+            assert response.status_code == 404
     
     @pytest.mark.asyncio
     async def test_cbn_reporting(self):

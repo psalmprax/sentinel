@@ -24,11 +24,12 @@ This is the core endpoint used to evaluate the risk of a payment.
     *   `description`: Transaction narration/metadata.
 
 ## 2. Insider Threat (Staff Risk) API
-Used for documented internal employee monitoring.
+Leads about staff from the bank's own audit events; admin keys only. Nothing acts against an employee automatically.
 
-*   **Endpoint**: `GET /v1/insider-score/{staff_id}`
-*   **Path Parameters**:
-    *   `staff_id` (String, Required): The internal employee ID (e.g., `STAFF_ADMIN_01`).
+*   **Ingest**: `POST /v1/staff-activity` with `{"events": [...]}` (`staff_id`, `event_type`, `account_id`, `branch_id`,
+    `record_count`, `detail`, `occurred_at`); up to 5,000 per call.
+*   **Profile**: `PUT /v1/staff/{staff_id}/profile` with `linked_accounts` and `watchlisted`.
+*   **Score**: `GET /v1/insider-score/{staff_id}?days=30`: findings with evidence (see API_REFERENCE.md).
 
 ## 3. AI Investigation API
 Generates the Generative AI narrative report for a flagged transaction.
@@ -40,8 +41,8 @@ Generates the Generative AI narrative report for a flagged transaction.
     *   `score`: The risk score percentage.
     *   `flags`: Comma-separated list of triggered rules.
 
-## 4. Federated Mesh Query API
-Checks the multi-bank intelligence mesh for known mule links.
+## 4. Consortium Mesh Query API
+Counts active alerts other member banks shared about an account (no data: `NO_FEDERATION_DATA`).
 
 *   **Endpoint**: `GET /v1/mesh-query/{account_id}`
 *   **Path Parameters**:
@@ -56,8 +57,10 @@ Enforces "Account Freeze" at the edge.
 *   **Query Parameters**:
     *   `reason` (String, Optional): Narration for the freeze (default: `"Suspected Compromise"`).
 
-## 6. Go High-Speed Ingestion API
-Designed for sub-millisecond processing.
+## 6. Go edge ingestion API
+Forwards each payment to the core's full decision within `EDGE_CORE_TIMEOUT_MS` (150 ms) and decides with its own
+rules only when the core can't answer in time; such payments are queued for the core and carry
+`"core_rescore": "queued"`.
 
 *   **Path (Via Gateway)**: `POST /ingest/score`
 *   **Data Parameters**: Identical to the Transaction Scoring API (Modelled to allow direct proxying).

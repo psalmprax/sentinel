@@ -34,12 +34,16 @@ def _stored_payment():
 
 
 def test_llm_sees_only_codes_and_counts(monkeypatch):
-    from app import graph_network, investigator
+    from app import graph_store, investigator
+
+    class FakeGraph:
+        @staticmethod
+        def get_account_risk_from_graph(account):
+            return {"graph_risk_boost": 20, "flags": ["MULE_FAN_IN"], "network_position": "HUB",
+                    "neighbours": ["ACC-OTHER-1", "ACC-OTHER-2"]}
 
     txn_id = _stored_payment()
-    monkeypatch.setattr(graph_network.fraud_graph, "get_account_risk_from_graph",
-                        lambda account: {"graph_risk_boost": 20, "flags": ["MULE_FAN_IN"], "network_position": "HUB",
-                                         "neighbours": ["ACC-OTHER-1", "ACC-OTHER-2"]})
+    monkeypatch.setattr(graph_store, "current_graph", lambda days=30: FakeGraph())
     fake = FakeGemini(["THOUGHT: check the graph.\nACTION: QUERY_GRAPH",
                        "THOUGHT: hub with fan-in.\nACTION: FINAL_VERDICT: Likely mule; hold and call the customer."])
     agent = investigator.SovereignInvestigator()

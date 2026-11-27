@@ -20,7 +20,7 @@ import (
 	"github.com/joho/godotenv"
 )
 
-const serviceVersion = "2.8.0"
+const serviceVersion = "2.9.0"
 
 var botShield *BotShield
 
@@ -144,12 +144,15 @@ func newApp(apiKeys ...string) *fiber.App {
 		if RDB != nil {
 			checks["redis"] = RDB.Ping(ctx).Err() == nil
 		}
-		body := fiber.Map{"checks": checks, "outbox_backlog": OutboxBacklog(DB)}
+		body := fiber.Map{"checks": checks, "outbox_backlog": OutboxBacklog(DB), "rescore_backlog": RescoreBacklog(DB)}
+		if core != nil {
+			checks["core"] = core.available()
+		}
 		switch {
 		case checks["database"] != true:
 			body["status"] = "not_ready"
 			return c.Status(fiber.StatusServiceUnavailable).JSON(body)
-		case checks["redis"] != true || checks["nats"] != true:
+		case checks["redis"] != true || checks["nats"] != true || (core != nil && checks["core"] != true):
 			body["status"] = "degraded"
 		default:
 			body["status"] = "ready"
@@ -185,6 +188,12 @@ func main() {
 
 	flushCtx, stopFlusher := context.WithCancel(context.Background())
 	go RunOutboxFlusher(flushCtx, DB, 2*time.Second)
+	core = coreFromEnv()
+	if core == nil {
+		log.Println("CORE_SCORE_URL not set: the edge decides with its rules only (no mule, consortium or scam checks)")
+	} else {
+		go RunRescoreFlusher(flushCtx, DB, core, 5*time.Second)
+	}
 
 	app := newApp(apiKeys...)
 

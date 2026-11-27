@@ -33,7 +33,8 @@ _current_tenant: ContextVar[Optional[str]] = ContextVar("sentinel_tenant", defau
 # Changing these needs a platform credential even when the method is not GET.
 PLATFORM_ONLY_PREFIXES = (
     "/v1/admin/rules", "/v1/admin/models", "/v1/admin/ml", "/v1/admin/consortium", "/v1/admin/compliance/retention",
-    "/v1/admin/integrations", "/v1/admin/chaos", "/v1/admin/ab", "/v1/tenant",
+    "/v1/admin/integrations", "/v1/tenant",
+    "/v1/admin/degraded",  # a drill marks a dependency down for every bank
     "/v1/admin/fx", "/v1/admin/sanctions",
     # Shared by every bank: approved scam phrases feed every bank's scoring, a warning experiment changes the
     # wording every bank's customers see, and models, the score cache and drift monitoring are deployment-wide.
@@ -76,13 +77,15 @@ def _strict_models():
     from .funds_tracer import RecoveryHold
     from .customer_profiles import CustomerProfileRecord
     from .chargeback import ChargebackRecord
+    from .access_risk import AccessEvent
+    from .insider_risk import StaffEvent, StaffProfile
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
             DeviceBinding, PaymentPreference, SessionSignal,
             PaymentHold, EntityLink, BehaviorProfile, GraphEdge, BulkJob, VoiceEnrollment,
             GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun, OnboardingRecord, RecallRequest, ScamReport,
             IncumbentDecision, PilotOutcome, Webhook, RecoveryHold, CustomerProfileRecord,
-            ChargebackRecord]
+            ChargebackRecord, AccessEvent, StaffEvent, StaffProfile]
 
 
 def _shared_models():

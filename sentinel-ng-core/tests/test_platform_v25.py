@@ -174,21 +174,22 @@ def test_scoring_does_not_block_the_event_loop():
 # ───────────────────────── Simulated modules and hard-coded data ─────────────────────────
 
 class TestExperimentalGate:
-    def test_simulated_modules_do_not_score_when_off(self, monkeypatch):
+    def test_client_supplied_media_signals_do_not_score_when_off(self, monkeypatch):
+        # Only voice and video contributions remain experimental (they score signals the client sends).
+        kwargs = dict(channel="MOBILE_ONBOARDING", video_facial_jitter=0.9, video_blink_rate_bpm=12.0, amount=5_000)
         monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "true")
-        on = score(sender_id="X_1", receiver_id="bc1qwalletxyz", description="buy bitcoin", channel="SWIFT",
-                   location="OFFSHORE", terminal_id="T-1", amount=900_000)
+        on = score(sender_id="X_1", **kwargs)
         monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
-        off = score(sender_id="X_2", receiver_id="bc1qwalletxyz", description="buy bitcoin", channel="SWIFT",
-                    location="OFFSHORE", terminal_id="T-1", amount=900_000)
+        off = score(sender_id="X_2", **kwargs)
         assert on["risk_score"] > off["risk_score"], (on["reason_codes"], off["reason_codes"])
-        assert {r["code"] for r in off["reason_codes"]} <= {"SUBSTANTIAL_AMOUNT"}
 
-    def test_experimental_endpoints_are_off(self, monkeypatch):
+    def test_rebuilt_channel_checks_run_in_production(self, monkeypatch):
+        # 2.9: wire, crypto and merchant checks score real facts in production; a vague payment scores nothing extra
         monkeypatch.setenv("SENTINEL_EXPERIMENTAL", "false")
-        r = client.post("/v1/crypto/verify", json={}, headers=MASTER)
-        assert r.status_code == 404 and "experimental" in r.json()["detail"]
-        # Validated features under experimental prefixes stay on (account opening, vendor-backed checks)
+        off = score(sender_id="X_3", receiver_id="bc1qwalletxyz", description="buy bitcoin", channel="SWIFT",
+                    location="OFFSHORE", terminal_id="T-1", amount=900_000)
+        assert {r["code"] for r in off["reason_codes"]} <= {"SUBSTANTIAL_AMOUNT"}
+        assert client.post("/v1/crypto/verify", json={}, headers=MASTER).status_code == 200
         assert client.post("/v1/identity/onboard", json={}, headers=MASTER).status_code == 422
         assert client.post("/v1/score", json=txn(), headers=MASTER).status_code == 200
 

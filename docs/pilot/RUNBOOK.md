@@ -27,6 +27,11 @@ your customers. SentinelNG scores the same payments, and your current system kee
    payees and mule checks then work from the first live payment. History is stored, never scored.
 5. **Load sanctions lists** (`POST /v1/admin/sanctions/lists/{source}`), as you screen in production.
 
+**Historical comparison without sharing identities.** Export the last 90 days (plus warm-up) as described in
+[DATA_SPEC.md](DATA_SPEC.md). Anonymise the file at the bank with `scripts/pilot_anonymise.py`, then run
+`scripts/benchmark.py` on it for the head-to-head report. On the synthetic benchmark, detection on the
+anonymised file matched the original exactly.
+
 ## Weeks 1 to 12: shadow traffic
 
 - Send every payment to `POST /v1/score` as well as to your current system, asynchronously, so a SentinelNG

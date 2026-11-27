@@ -5,7 +5,7 @@ import asyncio
 import json
 from typing import Any, ClassVar, Dict, List
 # Deferred imports: crewai, langchain_google_genai
-from .graph_network import fraud_graph
+from .graph_store import current_graph
 from .regulatory_reporter import regulatory_reporter
 from .database import engine
 from .models import Transaction
@@ -132,7 +132,7 @@ class NetworkPatternTool(BaseTool):
     description: str = "Analyze the transaction graph for suspicious network patterns."
 
     def _run(self, account_id: str) -> str:
-        return str(fraud_graph.get_account_risk_from_graph(account_id))
+        return str(current_graph().get_account_risk_from_graph(account_id))
 
 class ComplianceTool(BaseTool):
     name: str = "Evaluate Compliance"

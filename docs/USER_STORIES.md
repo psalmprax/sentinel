@@ -25,7 +25,7 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | **Bank integration engineer** (Chidi) | Connects mobile, USSD, POS and core banking channels to SentinelNG | A stable, documented scoring API; per-system credentials; predictable latency and errors |
 | **Platform / SRE engineer** (Fatima) | Runs SentinelNG in production | Health and readiness probes, graceful degradation, metrics, simple deployment |
 | **Bank customer** (Musa) | Sends money through the bank's apps | Fraud stopped before money leaves; fast warnings; legitimate payments not blocked |
-| **Federation partner bank** | Another institution in the SentinelNG mesh | Shared mule intelligence and case referrals without exposing customer data |
+| **Federation partner bank** | Another member bank of the SentinelNG consortium | Shared mule intelligence and case referrals without exposing customer data |
 | **Data scientist** (Kemi) | Improves the detection models | Labelled outcomes from analysts, safe model rollout, measurable lift |
 
 ---
@@ -53,7 +53,7 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 | [CHAN](#epic-chan-channel-specific-detection) | Catch channel-specific fraud (USSD, voice, wires, crypto) | `ussd_adapter.py`, `voice_biometrics.py`, `cross_border_adapter.py`, `crypto_monitor.py` |
 | [ID](#epic-id-identity-and-onboarding) | Keep synthetic and stolen identities out | `identity_scorer.py`, `liveness_service.py`, `nibss_adapter.py` |
 | [FED](#epic-fed-inter-bank-federation) | Share intelligence across banks | `tenant_api.py`, `federation_service.py`, `broker.py` |
-| [ML](#epic-ml-models-and-learning-loop) | Improve detection over time | `ml_pipeline.py`, `ensemble_scorer.py`, `realtime_trainer.py`, `ab_testing.py` |
+| [ML](#epic-ml-models-and-learning-loop) | Improve detection over time | `model_registry.py`, `shadow_replay.py`, `drift_monitor.py` |
 | [CLAIM](#epic-claim-customer-disputes-and-chargebacks) | Handle disputes and chargebacks | `claims.py`, `chargeback.py` |
 | [OPS](#epic-ops-platform-reliability-and-deployment) | Run it safely in production | Dockerfiles, `docker-compose.yml`, `infra/k8s`, `Jenkinsfile` |
 
@@ -497,7 +497,7 @@ This is the product backlog for SentinelNG, written as user stories with testabl
 
 **As** a compliance officer, **I want** each credential limited to what it needs, **so that** least privilege is enforced.
 
-- One central policy (`security.required_scope`) maps each request to a scope: `score` for scoring and channel endpoints; `read` for GET; `write` for changes; `admin` for keys, rule reset, shadow promotion, list import, ML and chaos.
+- One central policy (`security.required_scope`) maps each request to a scope: `score` for scoring and channel endpoints; `read` for GET; `write` for changes; `admin` for keys, rule reset, shadow promotion, list import, ML and degraded-mode drills.
 - `admin` implies `write`, which implies `read`; `score` stands alone. Refusals return `403` naming the missing permission.
 - The console hides what you can't use. Read-only analysts can review cases but not decide them, and API keys appear only for admins.
 
@@ -739,7 +739,7 @@ The CBN circular of 12 March 2026 applies from 1 July 2026 to every institution 
 
 | ID | Story | Priority | Status |
 |---|---|---|---|
-| FED-01 | As a federation partner, I want to query whether an account is a known mule across member banks without seeing the other banks' customer data, so that I can stop payments to it. `GET /v1/mesh-query/{receiver_id}`, `GET /v1/tenant/query/{account_id}`. | Must | Done (simulated peers) |
+| FED-01 | As a federation partner, I want to query whether an account is a known mule across member banks without seeing the other banks' customer data, so that I can stop payments to it. `GET /v1/mesh-query/{receiver_id}`, `GET /v1/tenant/query/{account_id}`. | Must | Done (consortium alerts) |
 | FED-02 | As a federation partner, I want to share an alert with one bank or broadcast it to all, so that a fraud wave is contained across the system. `POST /v1/tenant/alerts/share` over NATS subjects `federation.alerts.*`. | Should | Done |
 | FED-03 | As a federation partner, I want to refer a case to another bank and track referrals, so that cross-bank recoveries are coordinated. `/v1/tenant/cases/*`. | Should | Done |
 | FED-04 | As a platform engineer, I want to onboard, approve and suspend banks with platform-admin credentials, each with its own key, so that tenants are isolated. `POST /v1/tenant/banks` returns the bank key once (previously it was generated and thrown away); `PATCH /v1/tenant/banks/{code}/status`. | Must | Done |
@@ -751,10 +751,10 @@ The CBN circular of 12 March 2026 applies from 1 July 2026 to every institution 
 
 | ID | Story | Priority | Status |
 |---|---|---|---|
-| ML-01 | As a data scientist, I want to train an XGBoost model on synthetic or PaySim mobile-money data from the API, so that I can bootstrap detection without production data. `/v1/admin/ml/train`, `/v1/admin/ml/paysim/train` (asynchronous through the worker; training now runs off the event loop). | Should | Done |
-| ML-02 | As a data scientist, I want an ensemble (XGBoost, random forest, neural network) and an LSTM sequence detector, so that temporal patterns such as dormancy breaks are caught. `/v1/admin/ml/ensemble/*`, `/v1/admin/ml/lstm/score`. | Should | Done |
-| ML-03 | As a data scientist, I want canary A/B tests with automatic rollback, so that a worse model never reaches all traffic. `/v1/admin/ab/*`. | Should | Done |
-| ML-04 | As a data scientist, I want analyst decisions to retrain the model in near real time, so that it adapts to new fraud. See INV-06. `/v1/admin/ml/retrain*`. | Should | Done |
+| ML-01 | As a data scientist, I want to train an XGBoost model on synthetic or PaySim mobile-money data from the API, so that I can bootstrap detection without production data. `/v1/admin/ml/train`, `/v1/admin/ml/paysim/train` (asynchronous through the worker; training now runs off the event loop). *Removed in 2.9: synthetic-data training endpoints; the governed registry is `/v1/admin/models`.* | Should | Superseded by ML-07 (2.9) |
+| ML-02 | As a data scientist, I want an ensemble (XGBoost, random forest, neural network) and an LSTM sequence detector, so that temporal patterns such as dormancy breaks are caught. `/v1/admin/ml/ensemble/*`, `/v1/admin/ml/lstm/score`. *Removed in 2.9; dormancy is now a decision rule (`DORMANT_ACCOUNT`).* | Should | Removed (2.9) |
+| ML-03 | As a data scientist, I want canary A/B tests with automatic rollback, so that a worse model never reaches all traffic. `/v1/admin/ab/*`. *The A/B harness never routed traffic; shadow replay replaces it.* | Should | Removed (2.8) |
+| ML-04 | As a data scientist, I want analyst decisions to retrain the model in near real time, so that it adapts to new fraud. See INV-06. `/v1/admin/ml/retrain*`. | Should | Superseded by ML-07 (2.9) |
 | ML-05 | As a fraud operations lead, I want the ML score blended into `/v1/score` behind a rule toggle, so that model output drives decisions once validated. `ml_enabled` and `ml_blend_weight`; probability stored per decision; shown as an `ML_MODEL_SIGNAL` reason. | Should | Done |
 | ML-06 | As a data scientist, I want score drift (PSI) and the alert-rate trend tracked, so that I know when behaviour or data has shifted. **Model health** view, `GET /v1/admin/model-health`. | Should | Done |
 | ML-07 | As a data scientist, I want to train models on our own analyst and dispute outcomes, evaluated on held-out recent cases against the rules, so that only a model that beats the rules can be promoted. `POST /v1/admin/models/train`, versioned registry, promote, roll back and retire; integrity-checked model files; the console shows each version against the rules. Without enough labels it refuses (`422`); a model that doesn't beat the rules is rejected (promote returns `409` unless forced). | Must | Done |

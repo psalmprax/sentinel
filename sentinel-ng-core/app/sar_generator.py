@@ -1,69 +1,69 @@
+"""Suspicious transaction report for one investigation, in goAML (the FIU format of more than 60 countries).
+
+The report is built by app.goaml from what the platform holds: the investigation and its narrative, the
+payment, its risk assessment and typology, and the customer profile when one is loaded. The answer says
+whether the report is complete and, if not, what is missing, and lists schema errors when the FIU's XSD
+is configured (``GOAML_XSD_PATH``). In production a report is refused until the FIU's lookup codes and
+reporting-entity settings are configured, since a guessed code is rejected or, worse, misread.
+
+Nothing is filed automatically: an MLRO reviews and submits the report in goAML Web or through the FIU's
+upload channel. Period exports (all confirmed cases) are ``GET /v1/regulatory/export?format=goaml``.
 """
-SAR (Suspicious Activity Report) XML Generator
-Generates regulatory-compliant XML reports for AML/CFT filing.
-Follows FinCEN/CBN international reporting standards.
-"""
-import logging
-from datetime import datetime, timezone
-import xml.etree.ElementTree as ET
-from io import BytesIO
+from __future__ import annotations
 
-from typing import Dict, Any
-logger = logging.getLogger("sentinel.sar_generator")
+import os
+from typing import Any, Dict
 
-class SARGenerator:
-    """
-    Automated SAR filing workflow generator.
-    """
+from sqlmodel import Session, select
 
-    def generate_sar_xml(self, investigation_id: str, case_data: Dict[str, Any]) -> str:
-        """
-        Generates a standard SAR XML structure.
-        """
-        root = ET.Element("SuspiciousActivityReport")
-        header = ET.SubElement(root, "Header")
-        ET.SubElement(header, "ReportID").text = investigation_id
-        ET.SubElement(header, "Timestamp").text = datetime.now(timezone.utc).isoformat()
-        ET.SubElement(header, "ReportingEntity").text = "SentinelNG Fraud Hub"
+from .models import InvestigationReport, RiskAssessment, Transaction
 
-        body = ET.SubElement(root, "ReportBody")
-        subject = ET.SubElement(body, "Subject")
-        ET.SubElement(subject, "AccountID").text = case_data.get("account_id", "Unknown")
-        ET.SubElement(subject, "FullName").text = case_data.get("user_name", "Unknown")
-        
-        detail = ET.SubElement(body, "ActivityDetail")
-        ET.SubElement(detail, "TotalAmount").text = str(case_data.get("amount", 0.0))
-        ET.SubElement(detail, "Currency").text = case_data.get("currency", "NGN")
-        ET.SubElement(detail, "FraudType").text = case_data.get("fraud_type", "SUSPECTED_LAUNDERING")
-        
-        narrative = ET.SubElement(body, "Narrative")
-        narrative.text = case_data.get("ai_summary", "No summary provided.")
-        return ET.tostring(root, encoding="unicode")
 
-    def submit_sar_stp(self, investigation_id: str, case_data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Straight-Through Processing (STP) for high-confidence fraud.
-        Submits to a configured regulatory endpoint. Production never simulates filing.
-        """
-        import httpx
-        import os
-        endpoint = os.getenv("REGULATORY_SAR_URL", "").strip()
-        api_key = os.getenv("REGULATORY_SAR_API_KEY", "").strip()
-        if not endpoint or not api_key:
-            raise RuntimeError("Regulatory SAR provider is not configured")
-        xml_payload = self.generate_sar_xml(investigation_id, case_data)
-        try:
-            response = httpx.post(
-                endpoint,
-                content=xml_payload.encode("utf-8"),
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/xml"},
-                timeout=float(os.getenv("REGULATORY_SAR_TIMEOUT_SECONDS", "10")),
-            )
-            response.raise_for_status()
-            data = response.json()
-            return {"status": "FILED_SUCCESSFULLY", "submission_time": datetime.now(timezone.utc).isoformat(), **data}
-        except Exception as exc:
-            logger.error("SAR submission failed: %s", exc)
-            raise RuntimeError("Regulatory SAR submission failed") from exc
+class SARNotFound(LookupError):
+    pass
 
-sar_generator = SARGenerator()
+
+class SARNotConfigured(RuntimeError):
+    def __init__(self, errors):
+        super().__init__("goAML is not configured: " + "; ".join(errors))
+        self.errors = errors
+
+
+def _production() -> bool:
+    return os.getenv("ENV", "development").lower() == "production"
+
+
+def sar_for_investigation(session: Session, investigation_id: int) -> Dict[str, Any]:
+    from . import customer_profiles, goaml
+    from .reporting_formats import _goaml_validator, _reason_codes, _typology
+
+    if _production():
+        errors = goaml.required_lookup_errors()
+        if errors:
+            raise SARNotConfigured(errors)
+
+    report = session.get(InvestigationReport, investigation_id)
+    if report is None:
+        raise SARNotFound(f"investigation {investigation_id} not found")
+    txn = session.get(Transaction, report.transaction_id)
+    if txn is None:
+        raise SARNotFound(f"transaction {report.transaction_id} of investigation {investigation_id} not found")
+    assessment = session.exec(select(RiskAssessment).where(
+        RiskAssessment.transaction_id == txn.transaction_id).order_by(RiskAssessment.id)).first()
+    own = txn.receiver_id if (txn.direction or "outflow") == "inflow" else txn.sender_id
+    profile = customer_profiles.stored(session, own)
+
+    xml, missing = goaml.report(report, txn, assessment, profile, _typology(assessment), _reason_codes(assessment))
+    validator = _goaml_validator()
+    schema_errors = validator(xml) if validator else None
+    return {
+        "investigation_id": investigation_id,
+        "transaction_id": txn.transaction_id,
+        "format": "goAML",
+        "complete": not missing and not schema_errors,
+        "missing": missing,
+        "schema_errors": schema_errors,
+        "validated_against": os.getenv("GOAML_XSD_PATH") or None,
+        "customer_profile_loaded": profile is not None,
+        "xml": xml.decode("utf-8") if isinstance(xml, bytes) else xml,
+    }
