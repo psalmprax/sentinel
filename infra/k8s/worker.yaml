@@ -29,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: sentinel-worker
-        image: sentinel-registry.local/worker:2.8.0
+        image: sentinel-registry.local/worker:2.9.0
         imagePullPolicy: IfNotPresent
         command:
         - python

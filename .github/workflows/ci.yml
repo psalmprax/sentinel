@@ -123,8 +123,14 @@ jobs:
           PGDATABASE: sentinel
           SOURCE_DB: sentinel
         run: |
-          sudo apt-get install -y -qq postgresql-client-16 > /dev/null 2>&1 || true
-          export PATH=/usr/lib/postgresql/16/bin:$PATH
+          # Client tools matching the server (16): the runner's newer pg_dump writes settings 16 rejects.
+          mkdir -p /tmp/pgbin /tmp/backups
+          for tool in pg_dump pg_restore psql createdb dropdb; do
+            printf '#!/bin/sh\nexec docker run --rm -i --network host -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -v /tmp/backups:/tmp/backups postgres:16-alpine %s "$@"\n' "$tool" > "/tmp/pgbin/$tool"
+            chmod +x "/tmp/pgbin/$tool"
+          done
+          export PATH=/tmp/pgbin:$PATH
+          pg_dump --version
           bash infra/backup/backup.sh /tmp/backups
           bash infra/backup/restore_drill.sh /tmp/backups/sentinel_*.dump
 

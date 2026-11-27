@@ -4,6 +4,88 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.9.0] - 2026-11-27
+
+Every experimental area was rebuilt on real data or removed. The Go edge asks the core for each decision, the
+Kubernetes manifests are proven on a real cluster in CI, and the docs describe what the code does.
+
+### Upgrade notes (read before deploying)
+1. **Go edge → core.** Create a core key with only the `score` scope (`POST /v1/admin/api-keys`,
+   `{"name": "go-edge", "scopes": ["score"]}`) and store it as `core-api-key` in `sentinel-secrets`
+   (`CORE_API_KEY` in compose). Production refuses to start the edge without `CORE_SCORE_URL` and the key,
+   unless `EDGE_RULES_ONLY=true`.
+2. **NATS could not start in Kubernetes:** its flag `--tlsca` doesn't exist (`--tlscacert`). Compose
+   production also required client certificates no service presents. Both are fixed; apply `nats.yaml`.
+3. **Private CA trust.** The backend, worker and edge now mount `ca.crt` from the `nats-tls` and `redis-tls`
+   Secrets (`NATS_CA_FILE`, `REDIS_CA_FILE` in the configmap). Before, they only trusted public certificates.
+4. **PostgreSQL runs as uid 70** with its data in `pgdata/`. An init container moves the existing data directory
+   there once; tested on a real old-layout volume.
+5. **Migration 0012:** `access_event`, `staff_event`, `staff_profile`; wire columns on `transaction`.
+6. **Changed endpoints:**
+   - `GET /v1/authorize/{user_id}` is now `POST /v1/authorize` (risk-based authentication).
+   - `/v1/auth/session-check` takes a JSON body.
+   - `/v1/insider-score` reads staff events (`POST /v1/staff-activity`) and is admin-only.
+   - `/v1/admin/investigation/{id}/sar` returns goAML.
+   - `POST /v1/admin/graph/ingest` is gone (edges come from scored payments).
+7. **Removed endpoints:**
+   - `/v1/admin/chaos/*`: replaced by `/v1/admin/degraded` and drills.
+   - The synthetic-data ML endpoints: `/v1/admin/ml/{train,score,status,ensemble,h2o,lstm,paysim,retrain}`.
+     Use `/v1/admin/models`.
+   - `/v1/admin/mobile/*`: use device binding and session signals.
+8. **Redis errors in production** no longer fail scoring: the cache falls back and reconnects, and larger
+   payments go to review (`DEGRADED_SHARED_STATE`) while shared counters are down.
+
+### Added
+- **Risk-based authentication and login takeover** (`app/access_risk.py`):
+  - Checks devices and networks the account used, failed-login velocity, session signals, SIM swap and
+    consortium reports.
+  - Thresholds are per action.
+  - No SMS OTP during a call, remote control or after a SIM swap; no device factor on a new device;
+    call-back when nothing is safe.
+- **Insider risk from staff audit events** (`app/insider_risk.py`):
+  - Accounts touched then defrauded, contact changes before a takeover.
+  - Peer-relative lookups and overrides, bulk exports, off-hours, self-dealing.
+  - Evidence per finding; per bank; admin-only.
+- **Degraded mode** (`app/degraded_mode.py`): real probes, a documented policy, drills on every worker,
+  `/v1/admin/degraded`.
+- **Cross-border wire checks in `/v1/score`:**
+  - FATF lists as of 30 October 2026, overridable.
+  - Correspondent BICs in call-for-action countries; a BIC watch list.
+  - Long chains; UETR rules per message type.
+- **Dormant accounts** moving money again (`DORMANT_ACCOUNT`, rule `dormant_account_days`).
+- **goAML SAR per investigation**, with completeness and XSD checks.
+- **Per-bank graph analytics** from stored edges, also used by the investigator, council and MCP tools.
+- **Pilot kit:** `docs/pilot/DATA_SPEC.md` and `scripts/pilot_anonymise.py` (keyed pseudonyms at the bank).
+  Detection on the anonymised synthetic benchmark matched the original exactly.
+- **Compliance drafts:** DPIA (NDPA s.28, GAID Art. 28, GDPR Art. 35), model risk documentation,
+  SOC 2 / ISO 27001 control mapping (`docs/compliance/`).
+- **CI:**
+  - `kubernetes-smoke` deploys the manifests on kind with TLS and checks: scoring through the core and the
+    edge, JetStream durability across a worker outage and a NATS restart, degraded mode, and edge fallback.
+  - The backup/restore drill runs against PostgreSQL.
+  - The release workflow pushes images to GHCR.
+
+### Fixed
+- **Cross-border checks** read a field the payment model never had, and gave every round-sum wire 35 points
+  (above review). Only reachable with experimental features on.
+- **Merchant checks** used fixed amounts whatever the currency. In production, card testing compared
+  "under 100" in naira and dollars alike; it now scales with the jurisdiction's threshold.
+- **The investigator's graph facts** came from an in-memory graph that held every bank's payments and was empty
+  in production.
+- **Typologies listed `DORMANT_ACCOUNT`**, which only the deleted legacy ML scorer raised.
+- **Login history and staff activity had no retention period.** They now have 180 days and 2 years.
+- **Fuzzing found a 500:** non-string wire fields now get a 422.
+- **Overclaiming docs:**
+  - `GLOBAL_BENCHMARK.md` ("OTP killer", "invulnerable", "sub-millisecond");
+  - `USE_CASES.md` (rules that didn't exist);
+  - the README's self-scored table.
+
+### Removed
+`ato_scorer.py`, `chaos_mesh_defender.py`, `ml_scorer.py`, `lstm_model.py`, `realtime_trainer.py`,
+`paysim_loader.py`, `h2o_adapter.py`, `mobile_sdk.py`.
+
+---
+
 ## [2.8.0] - 2026-11-24
 
 An audit release: closes bank-to-bank data leaks, makes features that were silently off in production

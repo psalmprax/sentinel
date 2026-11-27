@@ -20,7 +20,7 @@ import (
 	"github.com/joho/godotenv"
 )
 
-const serviceVersion = "2.8.0"
+const serviceVersion = "2.9.0"
 
 var botShield *BotShield
 

@@ -51,7 +51,7 @@ spec:
             - "/tls/tls.crt"
             - "--tlskey"
             - "/tls/tls.key"
-            - "--tlsca"
+            - "--tlscacert"
             - "/tls/ca.crt"
           ports:
             - containerPort: 4222
