@@ -13,7 +13,7 @@ computed on demand from the link table (no stale in-memory state).
 """
 import logging
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Set
 
 from sqlmodel import Field, SQLModel, Session, select
@@ -73,8 +73,18 @@ class EntityResolutionService:
             .where(EntityLink.identifier_value == normalized_value)
         ).first()
         if existing:
-            existing.last_seen = datetime.now(timezone.utc).isoformat()
-            session.add(existing)
+            # Refresh at most hourly: rewriting last_seen on every payment cost an UPDATE and a commit per
+            # identifier per payment, for a timestamp only read at day granularity.
+            now = datetime.now(timezone.utc)
+            try:
+                seen = datetime.fromisoformat(str(existing.last_seen).replace("Z", "+00:00"))
+                seen = seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)
+                stale = now - seen >= timedelta(hours=1)
+            except (TypeError, ValueError):
+                stale = True
+            if stale:
+                existing.last_seen = now.isoformat()
+                session.add(existing)
             return False
         session.add(EntityLink(
             account_id=account_id,
