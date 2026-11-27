@@ -472,3 +472,20 @@ def test_private_ca_reaches_every_redis_client():
     import redis
 
     assert redis.connection.parse_url(url)["ssl_ca_certs"] == "/etc/sentinel/tls/redis-ca.crt"
+
+
+def test_retention_covers_login_history_and_staff_activity():
+    from app.access_risk import AccessEvent
+    from app.compliance import run_retention
+    from app.insider_risk import StaffEvent
+
+    old = (datetime.now(timezone.utc) - timedelta(days=800)).isoformat()
+    with Session(engine) as s:
+        s.add(AccessEvent(account_id=_id("A"), event="login_success", created_at=old))
+        s.add(StaffEvent(staff_id=_id("S"), event_type="customer_lookup", occurred_at=old))
+        s.add(AccessEvent(account_id=_id("A"), event="login_success"))
+        s.commit()
+        dry = run_retention(s, dry_run=True)
+        assert dry["access_events"] >= 1 and dry["staff_events"] >= 1
+        run_retention(s, dry_run=False)
+        assert run_retention(s, dry_run=True)["access_events"] == 0
