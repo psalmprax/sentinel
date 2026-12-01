@@ -164,13 +164,26 @@ def _local_hour(ts: str, zone: ZoneInfo) -> int:
     return datetime.fromisoformat(ts).astimezone(zone).hour
 
 
-def score_staff(session: Session, staff_id: str, days: int = 30) -> Dict[str, Any]:
+def leads(session: Session, days: int = 30, limit: int = 100) -> Dict[str, Any]:
+    """Staff with findings in the window, highest score first (one pass over the window's events)."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    window = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
+    staff = {e.staff_id for e in window} | set(session.exec(
+        select(StaffProfile.staff_id).where(StaffProfile.watchlisted == True)).all())  # noqa: E712
+    scored = [score_staff(session, s, days, window=window) for s in sorted(staff)]
+    flagged = sorted((r for r in scored if r["risk_score"] > 0), key=lambda r: (-r["risk_score"], r["staff_id"]))
+    return {"window_days": days, "staff_with_activity": len(staff), "leads": flagged[:limit]}
+
+
+def score_staff(session: Session, staff_id: str, days: int = 30, window: Optional[List[StaffEvent]] = None
+                ) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     since = (now - timedelta(days=days)).isoformat()
     victim_days = int(os.getenv("INSIDER_VICTIM_DAYS", "14"))
     bulk = int(os.getenv("INSIDER_BULK_EXPORT_RECORDS", "500"))
 
-    window = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
+    if window is None:
+        window = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
     mine = [e for e in window if e.staff_id == staff_id]
     findings: List[Dict[str, Any]] = []
 
@@ -243,3 +256,38 @@ def score_staff(session: Session, staff_id: str, days: int = 30) -> Dict[str, An
         "findings": findings,
         "alerts": [f["code"] for f in findings],
     }
+
+
+def open_case(session: Session, staff_id: str, days: int = 30, actor: Optional[str] = None) -> Dict[str, Any]:
+    """Turn a staff member's findings into an investigation case (one open case per staff member).
+
+    The case carries every finding and its evidence, so it goes through the same queue, assignment and
+    resolution as fraud alerts. Refused when there is nothing to investigate.
+    """
+    import json
+    import secrets
+
+    from .case_management import CasePriority, CaseStatus, FraudCase
+
+    result = score_staff(session, staff_id, days)
+    if not result["findings"]:
+        raise ValueError(f"no insider-risk findings for {staff_id} in the last {days} days")
+    marker = f"insider:{staff_id}"
+    existing = session.exec(select(FraudCase).where(
+        FraudCase.title == f"Insider risk: staff {staff_id}",
+        FraudCase.status.in_([CaseStatus.OPEN.value, CaseStatus.IN_PROGRESS.value]))).first()
+    if existing:
+        return {"case_id": existing.case_id, "created": False, "staff_id": staff_id}
+    lines = [f"{marker} | score {result['risk_score']} ({result['status']}) over {days} days, {result['events']} events"]
+    for f in result["findings"]:
+        lines.append(f"- {f['code']} (+{f['points']}): {json.dumps(f['evidence'], default=str)[:1500]}")
+    case = FraudCase(
+        case_id=f"CASE_{secrets.token_hex(6).upper()}",
+        title=f"Insider risk: staff {staff_id}",
+        description="\n".join(lines)[:8000],
+        priority=(CasePriority.HIGH if result["status"] == "FLAGGED" else CasePriority.MEDIUM).value,
+        created_by=actor,
+    )
+    session.add(case)
+    session.commit()
+    return {"case_id": case.case_id, "created": True, "staff_id": staff_id}

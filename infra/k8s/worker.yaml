@@ -29,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: sentinel-worker
-        image: sentinel-registry.local/worker:2.9.0
+        image: sentinel-registry.local/worker:2.10.0
         imagePullPolicy: IfNotPresent
         command:
         - python
@@ -113,6 +113,13 @@ spec:
               items:
               - key: ca.crt
                 path: redis-ca.crt
+          # The CA clients use to verify PgBouncer / PostgreSQL (sslrootcert in database-url)
+          - secret:
+              name: sentinel-database-ca
+              optional: true
+              items:
+              - key: ca.crt
+                path: database-ca.crt
       - name: tmp
         emptyDir: {}
       - name: models

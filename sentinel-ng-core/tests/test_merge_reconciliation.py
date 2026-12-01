@@ -194,7 +194,8 @@ class TestCredentials:
 def test_model_governance_routes_do_not_shadow_the_registry():
     paths = set(app.openapi()["paths"])
     assert "/v1/admin/models/{version}/retire" in paths
-    assert "/v1/admin/model-artifacts/{record_id}/retire" in paths
+    # 2.10: the legacy artifact lifecycle is gone; the registry is the only model path
+    assert not [p for p in paths if p.startswith("/v1/admin/model-artifacts")]
     assert "/v1/admin/models/{record_id}/retire" not in paths
 
 

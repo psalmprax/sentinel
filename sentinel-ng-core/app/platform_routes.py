@@ -164,27 +164,6 @@ def explain_decision(txn_id: str, session: Session = Depends(get_session)):
         recheck["note"] = "Base rules only, under today's rules; the stored decision is authoritative."
         result["rule_recheck"] = recheck
 
-    try:
-        from .ensemble_scorer import ensemble_scorer
-        if ensemble_scorer.is_trained:
-            from .feature_engineering import feature_extractor
-            from .ml_pipeline import FEATURE_NAMES
-            features = feature_extractor.extract_all_features(
-                amount=float(txn.amount) if txn else 0.0,
-                currency=getattr(txn, "currency", "NGN") or "NGN",
-                channel=getattr(txn, "channel", "WEB") or "WEB",
-                timestamp=str(getattr(txn, "timestamp", "")) or "2024-01-01T00:00:00Z",
-                sender_id=getattr(txn, "sender_id", "UNKNOWN") or "UNKNOWN",
-                receiver_id=getattr(txn, "receiver_id", "UNKNOWN") or "UNKNOWN",
-            )
-            ordered = {name: float(features.get(name, 0.0)) for name in FEATURE_NAMES}
-            ml_explanation = explainer.explain_ml(ordered, ensemble_scorer)
-            if ml_explanation:
-                result["ml_explanation"] = ml_explanation
-    except Exception as exc:
-        # ML explanation is best-effort; never fail the endpoint.
-        result["ml_explanation"] = {"available": False, "reason": str(exc)}
-
     return result
 
 
@@ -289,87 +268,6 @@ def drift_reset_window():
 
 
 # ───────────────────── Model Governance ─────────────────────
-
-@admin_router.get("/model-artifacts")
-def list_models(name: Optional[str] = None):
-    from .model_governance import model_governance as model_registry
-    records = model_registry.list_records(name)
-    return {"models": records, "count": len(records)}
-
-
-class GovernanceAction(BaseModel):
-    notes: str = ""
-    actor: Optional[str] = None      # ignored: the authenticated identity is recorded instead
-
-
-def _governance_step(record_id: int, request: Request, status_name: str, audit_action: str):
-    from .audit import AuditAction, audit_logger
-    from .model_governance import ModelStatus, model_governance
-    from .security import current_actor
-
-    actor = current_actor(request)
-    try:
-        record = model_governance.transition(record_id, ModelStatus[status_name], actor)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    audit_logger.log(getattr(AuditAction, audit_action, AuditAction.MODEL_PROMOTE), actor_id=actor,
-                     resource_type="model_artifact", resource_id=str(record_id), details={"status": status_name})
-    return {"status": record["status"], "model": record}
-
-
-@admin_router.post("/model-artifacts/{record_id}/submit")
-def submit_model(record_id: int, request: Request):
-    """Draft -> pending approval (a second person approves)."""
-    return _governance_step(record_id, request, "PENDING_APPROVAL", "MODEL_PROMOTE")
-
-
-@admin_router.post("/model-artifacts/{record_id}/approve")
-def approve_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
-    """Approve a pending artifact. In production the approver must not be its creator (four eyes)."""
-    return _governance_step(record_id, request, "APPROVED", "MODEL_PROMOTE")
-
-
-@admin_router.post("/model-artifacts/{record_id}/reject")
-def reject_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
-    return _governance_step(record_id, request, "REJECTED", "MODEL_PROMOTE")
-
-
-@admin_router.post("/model-artifacts/{record_id}/retire")
-def retire_model(record_id: int, request: Request, action: Optional[GovernanceAction] = None):
-    return _governance_step(record_id, request, "RETIRED", "MODEL_PROMOTE")
-
-
-@admin_router.post("/model-artifacts/{record_id}/deploy")
-async def deploy_model(record_id: int, request: Request):
-    """Make an approved artifact the serving model (atomic; every worker reloads within MODEL_RELOAD_SECONDS)."""
-    from fastapi.concurrency import run_in_threadpool
-
-    from .audit import AuditAction, audit_logger
-    from .model_governance import model_governance
-    from .security import current_actor
-
-    actor = current_actor(request)
-    try:
-        record = await run_in_threadpool(model_governance.deploy, record_id, actor)
-    except (ValueError, OSError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
-    audit_logger.log(AuditAction.MODEL_PROMOTE, actor_id=actor, resource_type="model_artifact",
-                     resource_id=str(record_id), details={"action": "deploy", "version": record["version"]})
-    return {"status": "DEPLOYED", "model": record}
-
-
-@admin_router.get("/model-artifacts/{record_id}/verify-integrity")
-def verify_model_integrity(record_id: int):
-    """Re-hash the artifact on disk against its registered digest."""
-    from .model_governance import model_governance as model_registry
-    records = {r["id"] for r in model_registry.list_records()}
-    if record_id not in records:
-        raise HTTPException(status_code=404, detail="Model record not found")
-    intact = model_registry.verify_artifact_integrity(record_id)
-    return {"id": record_id, "integrity_ok": intact}
-
-
-# ───────────────────── Shadow Replay ─────────────────────
 
 @admin_router.post("/ml/shadow-replay")
 async def start_shadow_replay(request: Request, n_samples: int = Query(1000, ge=10, le=100_000), version: Optional[str] = None):

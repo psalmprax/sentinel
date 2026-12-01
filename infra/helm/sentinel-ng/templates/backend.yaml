@@ -1,0 +1,160 @@
+{{- $fullname := include "sentinel.fullname" . }}
+{{- $sel := dict "root" . "component" "backend" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-backend
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  {{- if not .Values.backend.autoscaling.enabled }}
+  replicas: {{ .Values.backend.replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "sentinel.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sentinel.selector" $sel | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+    spec:
+      {{- include "sentinel.podSecurity" . | nindent 6 }}
+      {{- include "sentinel.spread" $sel | nindent 6 }}
+      containers:
+      - name: backend
+        image: {{ include "sentinel.image" (dict "root" . "name" "backend") }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports:
+        - name: http
+          containerPort: 8000
+        envFrom:
+        - configMapRef:
+            name: {{ $fullname }}-config
+        env:
+        {{- include "sentinel.coreSecretEnv" . | nindent 8 }}
+        {{- with .Values.extraEnv }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          {{- toYaml .Values.backend.resources | nindent 10 }}
+        livenessProbe:
+          httpGet: {path: /health, port: 8000}
+          initialDelaySeconds: 30
+          periodSeconds: 20
+          timeoutSeconds: 5
+        readinessProbe:
+          httpGet: {path: /v1/ready, port: 8000}
+          initialDelaySeconds: 15
+          periodSeconds: 10
+          timeoutSeconds: 5
+        volumeMounts:
+        - name: cluster-ca
+          mountPath: /etc/sentinel/tls
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        - name: models
+          mountPath: /app/models
+        - name: attachments
+          mountPath: /data/attachments
+        {{- if .Values.kycWatchlist.configMap }}
+        - name: kyc-watchlist
+          mountPath: /etc/sentinel/kyc
+          readOnly: true
+        {{- end }}
+        {{- include "sentinel.secretMount" . | nindent 8 }}
+      volumes:
+      {{- include "sentinel.caVolume" . | nindent 6 }}
+      - name: tmp
+        emptyDir: {}
+      - name: models
+        emptyDir: {}
+      - name: attachments
+        persistentVolumeClaim:
+          claimName: {{ default (printf "%s-attachments" $fullname) .Values.backend.attachments.existingClaim }}
+      {{- if .Values.kycWatchlist.configMap }}
+      - name: kyc-watchlist
+        configMap:
+          name: {{ .Values.kycWatchlist.configMap }}
+      {{- end }}
+      {{- include "sentinel.secretVolume" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-backend
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "sentinel.selector" $sel | nindent 4 }}
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+{{- if not .Values.backend.attachments.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fullname }}-attachments
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep    # case evidence outlives the release
+spec:
+  accessModes: [{{ .Values.backend.attachments.accessMode }}]
+  {{- with .Values.backend.attachments.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.backend.attachments.size }}
+{{- end }}
+{{- with .Values.backend.autoscaling }}
+{{- if .enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $fullname }}-backend
+  labels:
+    {{- include "sentinel.labels" $ | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $fullname }}-backend
+  minReplicas: {{ .minReplicas }}
+  maxReplicas: {{ .maxReplicas }}
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: {{ .targetCPUUtilizationPercentage }}
+{{- end }}
+{{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-backend
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.backend.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "sentinel.selector" $sel | nindent 6 }}

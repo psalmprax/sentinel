@@ -11,6 +11,9 @@
 #
 # Secrets: pgbouncer-auth (userlist.txt: "user" "SCRAM-SHA-256$...", copied from pg_authid) and
 # pgbouncer-tls (tls.crt/tls.key for clients, ca.crt to verify PostgreSQL).
+# Clients verify PgBouncer with the CA in the sentinel-database-ca Secret (ca.crt), mounted at
+# /etc/sentinel/tls/database-ca.crt: database-url ...@pgbouncer:6432/sentinel?sslmode=verify-full&
+# sslrootcert=/etc/sentinel/tls/database-ca.crt. Exercised by infra/ci/kind-smoke.sh.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -18,7 +21,7 @@ metadata:
 data:
   pgbouncer.ini: |
     [databases]
-    * = host=postgres port=5432
+    * = host=postgres-service port=5432
 
     [pgbouncer]
     listen_addr = 0.0.0.0
@@ -31,7 +34,8 @@ data:
     default_pool_size = 40
     reserve_pool_size = 10
     reserve_pool_timeout = 2
-    max_prepared_statements = 0
+    ; the Go edge (pgx) prepares statements; PgBouncer 1.21+ keeps them working in transaction pooling
+    max_prepared_statements = 200
     server_idle_timeout = 300
     query_wait_timeout = 10
     client_tls_sslmode = require
@@ -164,6 +168,11 @@ spec:
     - podSelector:
         matchLabels:
           app: sentinel-worker
+    # The Go edge reads account status and limits and keeps its own tables (until 2.10 it was left out, so
+    # on clusters that enforce policies its connections were dropped and it never started).
+    - podSelector:
+        matchLabels:
+          app: sentinel-go
     ports:
     - protocol: TCP
       port: 6432

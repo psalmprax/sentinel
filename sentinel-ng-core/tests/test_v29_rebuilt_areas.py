@@ -231,6 +231,22 @@ class TestAccess:
         r = client.post("/v1/auth/session-check", headers=key_b, json={"account_id": acct, "device_id": "D1"})
         assert r.json()["history"]["first_access"], "bank B saw bank A's login history"
 
+    def test_decisions_are_listed_for_analysts_per_bank(self):
+        a, b = _id("BA"), _id("BB")
+        key_a, key_b = _key(a, scopes="score,read,write"), _key(b, scopes="score,read,write")
+        acct = _id("ACC")
+        client.post("/v1/auth/session-check", headers=key_a,
+                    json={"account_id": acct, "event": "login_success", "device_id": "D1", "ip_address": "102.89.10.20"})
+        out = client.post("/v1/authorize", headers=key_a,
+                          json={"account_id": acct, "action": "change_phone", "device_id": "D9"}).json()
+        assert out["decision"] == "STEP_UP"
+        listed = client.get("/v1/access-events", headers=key_a, params={"account_id": acct}).json()["events"]
+        assert [e["decision"] for e in listed] == ["STEP_UP", "ALLOW"]
+        assert listed[0]["action"] == "change_phone" and "NEW_DEVICE_LOGIN" in listed[0]["flags"]
+        assert client.get("/v1/access-events", headers=key_a, params={"decision": "step_up", "account_id": acct}
+                          ).json()["events"][0]["id"] == listed[0]["id"]
+        assert client.get("/v1/access-events", headers=key_b, params={"account_id": acct}).json()["events"] == []
+
 
 # ─────────────────────────────── Insider risk ───────────────────────────────
 
@@ -263,6 +279,36 @@ class TestInsider:
         changed = next(f for f in out["findings"] if f["code"] == "CHANGED_THEN_DEFRAUDED")
         assert changed["evidence"]["accounts"][0]["account_id"] == victims[2]
         assert client.get(f"/v1/insider-score/{peer}", headers=key).json()["status"] == "CLEAN"
+
+    def test_findings_open_one_case(self):
+        tenant = _id("BK")
+        key = self.admin(tenant)
+        staff = _id("STF")
+        client.put(f"/v1/staff/{staff}/profile", json={"watchlisted": True}, headers=key)
+        first = client.post(f"/v1/insider-score/{staff}/case", headers=key)
+        assert first.status_code == 200 and first.json()["created"], first.text
+        again = client.post(f"/v1/insider-score/{staff}/case", headers=key).json()
+        assert again == {**first.json(), "created": False}
+        case = client.get(f"/v1/cases/{first.json()['case_id']}", headers=key)
+        assert case.status_code == 200 and "STAFF_WATCHLIST" in case.json()["description"]
+        other = _key(_id("BK2"), scopes="admin,read,write")
+        assert client.get(f"/v1/cases/{first.json()['case_id']}", headers=other).status_code == 404
+        assert client.post(f"/v1/insider-score/{_id('CLEAN')}/case", headers=key).status_code == 409
+
+    def test_leads_list_flagged_staff_highest_first(self):
+        tenant = _id("BK")
+        key = self.admin(tenant)
+        quiet, watched, exporter = _id("Q"), _id("W"), _id("X")
+        client.put(f"/v1/staff/{watched}/profile", json={"watchlisted": True}, headers=key)
+        client.post("/v1/staff-activity", headers=key, json={"events": [
+            {"staff_id": quiet, "event_type": "login", "occurred_at": _now(-60)},
+            {"staff_id": exporter, "event_type": "export", "record_count": 9000, "occurred_at": _now(-30)}]})
+        client.put(f"/v1/staff/{exporter}/profile", json={"watchlisted": True}, headers=key)
+        out = client.get("/v1/insider-leads", headers=key).json()
+        assert [lead["staff_id"] for lead in out["leads"]] == [exporter, watched]
+        assert out["staff_with_activity"] == 3
+        assert client.get("/v1/insider-leads", headers=self.admin(_id("OTHER"))).json()["leads"] == []
+        assert client.get("/v1/insider-leads", headers=_key(tenant, scopes="read,write")).status_code == 403
 
     def test_self_dealing_exports_and_watchlist(self):
         tenant = _id("BK")
@@ -489,3 +535,177 @@ def test_retention_covers_login_history_and_staff_activity():
         assert dry["access_events"] >= 1 and dry["staff_events"] >= 1
         run_retention(s, dry_run=False)
         assert run_retention(s, dry_run=True)["access_events"] == 0
+
+
+def test_investigations_use_the_accounts_neighbourhood_only():
+    from app.graph_store import account_graph, graph_store
+    persist_edge = graph_store.persist_edge
+
+    hub, far = _id("HUB"), _id("FAR")
+    payers = [_id("P") for _ in range(5)]
+    for p in payers:
+        persist_edge(sender=p, receiver=hub, amount=1000, timestamp=_now(), transaction_id=_id("E"), channel="WEB")
+    persist_edge(sender=far, receiver=_id("ELSEWHERE"), amount=5, timestamp=_now(), transaction_id=_id("E"), channel="WEB")
+    with Session(engine) as s:
+        graph = account_graph(s, hub)
+    nodes = {n for e in graph.edges for n in (e.sender, e.receiver)}
+    assert hub in nodes and far not in nodes
+    assert graph.get_account_risk_from_graph(hub) is not None
+
+
+def test_worker_investigates_in_the_banks_context():
+    import asyncio
+    import json as _json
+
+    from app import worker
+    from app.models import Transaction
+    from app.tenancy import current_tenant
+
+    bank = _id("BK")
+    txn = _id("WTX")
+    with Session(engine) as s:
+        s.add(Transaction(transaction_id=txn, sender_id="S", receiver_id="R", amount=10, channel="WEB",
+                          timestamp=_now(), tenant_id=bank))
+        s.commit()
+    seen = {}
+
+    async def fake_handler(msg):
+        seen["tenant"] = current_tenant()
+
+    class Msg:
+        data = _json.dumps({"payload": {"transaction_id": txn}}).encode()
+
+    original = worker._handle_risk_alert
+    worker._handle_risk_alert = fake_handler
+    try:
+        asyncio.run(worker.process_risk_alert(Msg()))
+    finally:
+        worker._handle_risk_alert = original
+    assert seen["tenant"] == bank and current_tenant() is None
+
+
+def test_same_account_number_at_two_banks_stays_two_customers():
+    a, b = _id("BA"), _id("BB")
+    key_a, key_b = _key(a, scopes="score,read,write,admin"), _key(b, scopes="score,read,write,admin")
+    nuban = "0123456789"
+    assert client.post(f"/v1/account/{nuban}/freeze", headers=key_a).status_code == 200
+    pay = {"sender_id": nuban, "receiver_id": _id("R"), "amount": 1000, "channel": "WEB", "timestamp": _now()}
+    at_a = client.post("/v1/score", headers=key_a, json={**pay, "transaction_id": _id("A")}).json()
+    at_b = client.post("/v1/score", headers=key_b, json={**pay, "transaction_id": _id("B")}).json()
+    assert at_a["recommended_action"] != "APPROVE"
+    assert at_b["recommended_action"] == "APPROVE", "bank A's freeze reached bank B's customer"
+    client.post(f"/v1/account/{nuban}/unfreeze", headers=key_a)
+
+
+def test_recorded_vendor_verdicts_count_client_signals_do_not():
+    from app import media_verification
+
+    acct = _id("ACC")
+    pay = {"sender_id": acct, "receiver_id": _id("R"), "amount": 2000, "channel": "MOBILE", "timestamp": _now()}
+    clean = client.post("/v1/score", headers=MASTER, json={**pay, "transaction_id": _id("M")}).json()
+    assert not {"LIVENESS_FAILED", "DEEPFAKE_MEDIA_DETECTED"} & {r["code"] for r in clean["reason_codes"]}
+    with Session(engine) as s:
+        media_verification.record(s, "liveness", False, account_id=acct, provider="test")
+        media_verification.record(s, "voice_deepfake", False, account_id=acct, provider="resemble", risk=93.0)
+    after = client.post("/v1/score", headers=MASTER, json={**pay, "transaction_id": _id("M")}).json()
+    codes = {r["code"] for r in after["reason_codes"]}
+    assert {"LIVENESS_FAILED", "DEEPFAKE_MEDIA_DETECTED"} <= codes and after["recommended_action"] != "APPROVE"
+    other_bank = _key(_id("BK"))
+    elsewhere = client.post("/v1/score", headers=other_bank, json={**pay, "transaction_id": _id("M")}).json()
+    assert not {"LIVENESS_FAILED", "DEEPFAKE_MEDIA_DETECTED"} & {r["code"] for r in elsewhere["reason_codes"]}
+
+
+def test_fatf_lists_update_without_a_release():
+    from app import high_risk_jurisdictions as hrj
+
+    try:
+        r = client.put("/v1/admin/jurisdictions/fatf", headers=MASTER, json={
+            "call_for_action": ["KP", "IR", "MM"], "increased_monitoring": ["GB"], "as_of": "2027-02-20"})
+        assert r.status_code == 200 and r.json()["source"] == "database"
+        assert client.post("/v1/cross-border/score", json={"receiver_country": "GB"},
+                           headers=MASTER).json()["flags"] == ["INCREASED_MONITORING_JURISDICTION"]
+        assert client.put("/v1/admin/jurisdictions/fatf", headers=MASTER, json={
+            "call_for_action": ["XX1"], "increased_monitoring": [], "as_of": "2027-02-20"}).status_code == 422
+        bank = _key(_id("BK"), scopes="admin,read,write")
+        assert client.put("/v1/admin/jurisdictions/fatf", headers=bank, json={
+            "call_for_action": [], "increased_monitoring": [], "as_of": "2027-02-20"}).status_code == 403
+        platform_writer = _key(None, scopes="read,write")
+        assert client.put("/v1/admin/jurisdictions/fatf", headers=platform_writer, json={
+            "call_for_action": [], "increased_monitoring": [], "as_of": "2027-02-20"}).status_code == 403
+    finally:
+        from sqlmodel import delete
+
+        from app.models import SystemRule
+        with Session(engine) as s:
+            s.exec(delete(SystemRule).where(SystemRule.rule_key.startswith("fatf_")))
+            s.commit()
+        hrj.invalidate()
+    st = client.get("/v1/admin/jurisdictions/fatf", headers=MASTER).json()
+    assert st["source"] == "built-in" and st["as_of"] == "2026-10-30"
+
+
+def test_secrets_load_from_files_and_rotated_hash_keys_still_match(tmp_path, monkeypatch):
+    import pytest as _pytest
+
+    from app import secret_files
+    from app.onboarding_intel import pseudonym, pseudonyms
+
+    secret = tmp_path / "key"
+    secret.write_text("from-vault\n")
+    env = {"ONBOARDING_HASH_KEY_FILE": str(secret), "NATS_CA_FILE": "/etc/ca.pem"}
+    assert secret_files.apply(env) == ["ONBOARDING_HASH_KEY"] and env["ONBOARDING_HASH_KEY"] == "from-vault"
+    with _pytest.raises(secret_files.SecretFileError):
+        secret_files.apply({"SMTP_PASSWORD_FILE": str(secret), "SMTP_PASSWORD": "direct"})
+    with _pytest.raises(secret_files.SecretFileError):
+        secret_files.apply({"SMTP_PASSWORD_FILE": str(tmp_path / "missing")})
+    assert secret_files.apply({"PIP_CONFIG_FILE": "/nope"}) == []
+
+    monkeypatch.setenv("ONBOARDING_HASH_KEY", "old-key")
+    old = pseudonym("NG_BVN", "22222222222")
+    monkeypatch.setenv("ONBOARDING_HASH_KEY", "new-key")
+    monkeypatch.setenv("ONBOARDING_HASH_KEY_PREVIOUS", "old-key")
+    hashes = pseudonyms("NG_BVN", "22222222222")
+    assert hashes[0] == pseudonym("NG_BVN", "22222222222") != old and old in hashes
+
+    from app.entity_resolution import EntityResolutionService
+    monkeypatch.setenv("ENTITY_LINK_PEPPER", "old-pepper")
+    old_link = EntityResolutionService._normalize("PHONE", "+2348030000001")
+    monkeypatch.setenv("ENTITY_LINK_PEPPER", "new-pepper")
+    monkeypatch.setenv("ENTITY_LINK_PEPPER_PREVIOUS", "old-pepper")
+    cands = EntityResolutionService._candidates("PHONE", "+2348030000001")
+    assert cands[0] != old_link and old_link in cands
+
+
+def test_metrics_expose_what_the_alert_rules_watch():
+    import re as _re
+    from pathlib import Path
+
+    client.post("/v1/score", json={"transaction_id": _id("MT"), "account_id": _id("ACC"), "amount": 1000.0,
+                                   "currency": "NGN", "receiver_id": _id("R")}, headers=MASTER)
+    body = client.get("/metrics").text
+    for name in ("sentinel_dependency_up", "sentinel_degraded_drill_active", "sentinel_outbox_backlog",
+                 "sentinel_fatf_lists_age_days", "sentinel_decisions_total"):
+        assert name in body, name
+    # Every sentinel_* metric an alert rule uses is one that is exported (core or edge).
+    root = Path(__file__).resolve().parents[2]
+    rules = (root / "infra/prometheus/alerts.yml").read_text()
+    edge = (root / "sentinel-ng-go/metrics.go").read_text()
+    for metric in set(_re.findall(r"(?<![\"a-z_])sentinel_[a-z_]+(?![\"a-z_])", rules)):
+        assert metric in body or metric in edge, f"alert rule uses {metric}, which nothing exports"
+
+
+def test_every_secret_the_helm_chart_passes_can_come_from_a_file():
+    import re as _re
+    from pathlib import Path
+
+    from app.secret_files import SECRET_SETTINGS
+
+    root = Path(__file__).resolve().parents[2]
+    helpers = (root / "infra/helm/sentinel-ng/templates/_helpers.tpl").read_text()
+    core = set(_re.findall(r'list "([A-Z_]+)" "[a-z-]+"', helpers.split('define "sentinel.coreSecretEnv"')[1]))
+    assert core and core <= SECRET_SETTINGS, core - SECRET_SETTINGS
+    edge_tpl = (root / "infra/helm/sentinel-ng/templates/edge.yaml").read_text()
+    edge = set(_re.findall(r'list "([A-Z_]+)" "[a-z-]+"', edge_tpl))
+    go = set(_re.findall(r'"([A-Z_]+)"', (root / "sentinel-ng-go/secretfiles.go").read_text().split("var secretSettings")[1]
+                                                                                .split("}")[0]))
+    assert edge and edge <= go, edge - go

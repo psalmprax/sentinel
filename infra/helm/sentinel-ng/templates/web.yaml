@@ -1,0 +1,140 @@
+{{- $fullname := include "sentinel.fullname" . }}
+{{- if .Values.gateway.enabled }}
+{{- if not (and .Values.edge.enabled .Values.frontend.enabled) }}
+{{- fail "the gateway proxies to the edge and the console: enable edge and frontend, or disable gateway" }}
+{{- end }}
+{{- $sel := dict "root" . "component" "gateway" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-gateway
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      {{- include "sentinel.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sentinel.selector" $sel | nindent 8 }}
+    spec:
+      {{- include "sentinel.podSecurity" . | nindent 6 }}
+      containers:
+      - name: gateway
+        image: {{ include "sentinel.image" (dict "root" . "name" "gateway") }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        env:
+        - name: BACKEND_UPSTREAM
+          value: {{ printf "%s-backend:8000" $fullname | quote }}
+        - name: EDGE_UPSTREAM
+          value: {{ printf "%s-edge:8081" $fullname | quote }}
+        - name: FRONTEND_UPSTREAM
+          value: {{ printf "%s-frontend:80" $fullname | quote }}
+        ports:
+        - name: http
+          containerPort: 8080
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          {{- toYaml .Values.gateway.resources | nindent 10 }}
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8080}
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        livenessProbe:
+          httpGet: {path: /healthz, port: 8080}
+          initialDelaySeconds: 20
+          periodSeconds: 20
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: nginx-cache
+          mountPath: /var/cache/nginx
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: nginx-cache
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-gateway
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "sentinel.selector" $sel | nindent 4 }}
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+{{- end }}
+{{- if .Values.frontend.enabled }}
+{{- $sel := dict "root" . "component" "frontend" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-frontend
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: frontend
+spec:
+  replicas: {{ .Values.frontend.replicas }}
+  selector:
+    matchLabels:
+      {{- include "sentinel.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sentinel.selector" $sel | nindent 8 }}
+    spec:
+      {{- include "sentinel.podSecurity" . | nindent 6 }}
+      containers:
+      - name: frontend
+        image: {{ include "sentinel.image" (dict "root" . "name" "frontend") }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports:
+        - name: http
+          containerPort: 8080
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          {{- toYaml .Values.frontend.resources | nindent 10 }}
+        readinessProbe:
+          httpGet: {path: /, port: 8080}
+        livenessProbe:
+          httpGet: {path: /, port: 8080}
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: nginx-cache
+          mountPath: /var/cache/nginx
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: nginx-cache
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-frontend
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: frontend
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "sentinel.selector" $sel | nindent 4 }}
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+{{- end }}

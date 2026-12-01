@@ -5,7 +5,7 @@ try:                                    # mcp 2.x
     from mcp.server.mcpserver import MCPServer
 except ImportError:                     # mcp 1.x, where the same class was called FastMCP
     from mcp.server.fastmcp import FastMCP as MCPServer
-from .graph_store import current_graph
+from .graph_store import account_risk
 from .regulatory_reporter import regulatory_reporter
 from .mpc_federation import mpc_agent_tool
 from .database import engine
@@ -39,7 +39,7 @@ async def analyze_network_graph(account_id: str) -> str:
     Args:
         account_id: The account ID to center the analysis around.
     """
-    result = current_graph().get_account_risk_from_graph(account_id)
+    result = account_risk(account_id)
     return json.dumps(result, indent=2)
 
 @mcp.tool()

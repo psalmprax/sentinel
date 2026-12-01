@@ -109,8 +109,7 @@ def test_customer_profiles_stay_with_their_bank(banks):
     ("post", "/v1/admin/scam-intel/phrases", {"phrase": "probe phrase xyz", "family": "ADVANCE_FEE", "language": "en"}),
     ("post", "/v1/admin/warnings/experiments", {"name": "probe", "warning_code": "UNUSUAL_PAYMENT",
                                                 "variants": [{"name": "A"}, {"name": "B", "title": "x"}]}),
-    ("post", "/v1/admin/model-artifacts/1/approve", None),
-    ("post", "/v1/admin/model-artifacts/1/deploy", None),
+    ("post", "/v1/admin/models/1/promote", None),
     ("post", "/v1/admin/cache/flush-scores", None),
     ("post", "/v1/admin/drift/reset-window", None),
 ])

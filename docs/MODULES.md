@@ -76,7 +76,10 @@
 | `crypto_monitor.py` | VASP and wallet risk; chain analysis when a provider is configured |
 | `merchant_risk_scorer.py`, `amount_scale.py` | Bust-out from stored hourly volume; high-risk MCCs on new terminals; thresholds scaled to the local currency |
 | `access_risk.py` | Login takeover (`/v1/auth/session-check`) and risk-based authentication (`/v1/authorize`) |
-| `insider_risk.py` | Staff-activity leads from the bank's audit events (`/v1/staff-activity`, `/v1/insider-score`) |
+| `insider_risk.py` | Staff-activity leads from the bank's audit events (`/v1/staff-activity`, `/v1/insider-score`, `/v1/insider-leads`), and the cases they open |
+| `media_verification.py` | Vendor verdicts on liveness and deepfake checks, recorded per account and session so scoring can use them |
+| `ops_metrics.py` | Gauges for the alert rules: dependencies, drills, event backlog, FATF list age, decisions by level |
+| `secret_files.py` | `NAME_FILE` for secret settings (Vault Agent, Secrets Store CSI, Kubernetes secrets) |
 | `sar_generator.py` | The investigation's goAML report, with completeness and schema checks |
 | `degraded_mode.py` | Dependency probes, the degraded-mode policy and drills (replaces chaos injection) |
 | `graph_network.py`, `graph_store.py`, `graph_agent_tool.py` | Graph analytics built per bank from stored edges; used by the investigator tools |
@@ -88,7 +91,8 @@
 | `voice_biometrics.py`, `deepfake_video_detector.py` (contributions to `/v1/score`) | Score client-supplied signals; the vendor-backed `/v1/voice` and `/v1/identity` checks are production features |
 | `council_of_investigators.py`, `red_team_agent.py`, `mpc_federation.py`, `mcp_server.py`, `agent_guard.py` | Agent and MPC demonstrations |
 | `federation_service.py` | Simulated peer mesh; the consortium (`consortium.py`) is the real exchange |
-| `ml_pipeline.py`, `ensemble_scorer.py`, `feature_engineering.py` | The legacy feature set behind approved model files (`model_governance.py`); outcome-trained models in `model_registry.py` are the production path |
+| `model_registry.py`, `model_routes.py` | The only model that scores: trained on the bank's confirmed outcomes, promoted under `/v1/admin/models` |
+| `ml_pipeline.py`, `ensemble_scorer.py`, `feature_engineering.py`, `model_governance.py` | No longer used for scoring (2.10): the drift reference location, the feature registry and the model-file approval records still use them |
 
 ## Removed in 2.9
 

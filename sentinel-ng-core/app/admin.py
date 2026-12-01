@@ -226,27 +226,10 @@ async def resolve_case(
         details={"action": action, "notes": resolution_notes, "transaction_id": report.transaction_id},
     )
 
-    # ── Self-Improving Feedback Loop ──
-    # REVERSE = confirmed fraud (label 1), DISMISS = false positive (label 0)
-    try:
-        from .realtime_trainer import realtime_trainer
-        from .feature_engineering import feature_extractor
-
-        txn = session.get(Transaction, report.transaction_id)
-        if txn:
-            features = feature_extractor.extract_all_features(
-                amount=txn.amount, currency=txn.currency, channel=txn.channel or "WEB",
-                timestamp=str(txn.timestamp or "2024-01-01T12:00:00Z"),
-                sender_id=txn.sender_id, receiver_id=txn.receiver_id,
-            )
-            is_fraud = action == "REVERSE"
-            realtime_trainer.add_labeled_sample(features, is_fraud)
-            feedback_status = {"fed_to_trainer": True, "label": "FRAUD" if is_fraud else "LEGIT",
-                               "buffer_size": len(realtime_trainer.training_buffer)}
-        else:
-            feedback_status = {"fed_to_trainer": False, "reason": "Transaction not found"}
-    except Exception as e:
-        feedback_status = {"fed_to_trainer": False, "error": str(e)}
+    # The decision is the training label: the next model trained under /v1/admin/models reads it from the
+    # case (REVERSE = fraud, DISMISS = legitimate). Until 2.10 this called a trainer module that did not exist.
+    feedback_status = {"label": "FRAUD" if action == "REVERSE" else "LEGIT",
+                       "used_by": "the next model trained under /v1/admin/models/train"}
 
     return {
         "status": "success",

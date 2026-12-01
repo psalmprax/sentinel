@@ -249,18 +249,14 @@ GET /v1/admin/cases
 POST /v1/admin/cases/{investigation_id}/resolve?action=REVERSE&resolution_notes=Confirmed fraud
 ```
 
-**Actions:** `REVERSE` (fraud → trains ML) | `DISMISS` (false positive → trains ML)
+**Actions:** `REVERSE` (confirmed fraud) | `DISMISS` (false positive). The decision is the label the next model
+trained under `/v1/admin/models/train` learns from.
 
-**Response includes ML feedback status:**
 ```json
 {
   "status": "success",
   "new_status": "REVERSED_BY_ANALYST",
-  "ml_feedback": {
-    "fed_to_trainer": true,
-    "label": "FRAUD",
-    "buffer_size": 42
-  }
+  "ml_feedback": {"label": "FRAUD", "used_by": "the next model trained under /v1/admin/models/train"}
 }
 ```
 
@@ -332,6 +328,11 @@ POST /v1/authorize
 call, remote control or screen sharing; device factors on a new or remote-controlled device. `DENY` with
 `NO_SAFE_STEP_UP` means only a verified call-back is safe.
 
+```http
+GET /v1/access-events?days=7&decision=STEP_UP&account_id=ACC001
+```
+Recent checks with their `decision`, `action`, `risk_score` and `flags`, newest first (the console's Sign-in risk).
+
 ---
 
 ### Insider risk (admin keys only)
@@ -351,6 +352,11 @@ GET /v1/insider-score/{staff_id}?days=30
 Findings, each with evidence: `CHANGED_THEN_DEFRAUDED`, `TOUCHED_THEN_DEFRAUDED`, `LOOKUP_VOLUME_ANOMALY`,
 `OVERRIDE_ANOMALY`, `BULK_EXPORT`, `OFF_HOURS_ACCESS`, `SELF_DEALING`, `STAFF_WATCHLIST`. Leads for an
 investigator, never automatic action.
+
+```http
+GET  /v1/insider-leads?days=30                  # staff with findings, highest score first
+POST /v1/insider-score/{staff_id}/case?days=30  # opens a case (or returns the open one); 409 without findings
+```
 
 ---
 
@@ -391,6 +397,15 @@ GET    /v1/admin/degraded                 # dependencies down (probed or drilled
 POST   /v1/admin/degraded/drills          {"dependency": "redis", "minutes": 10}   (platform admins)
 DELETE /v1/admin/degraded/drills
 ```
+
+### FATF lists (platform admins)
+
+```http
+GET /v1/admin/jurisdictions/fatf
+PUT /v1/admin/jurisdictions/fatf   {"call_for_action": ["KP", "IR", "MM"], "increased_monitoring": ["..."], "as_of": "2027-02-20"}
+```
+The lists wire scoring uses, their date and source, and `stale` once they are older than one plenary cycle
+(`FATF_LISTS_STALE_DAYS`, 130); `/v1/ready` warns too. A PUT applies to every worker within a minute.
 
 ---
 
@@ -547,16 +562,14 @@ settings (`FINCEN_*`) are incomplete in production.
 
 ---
 
-### Model deployment
+### Models trained on the bank's outcomes
 
 ```http
-GET  /v1/admin/model-artifacts?name=
-POST /v1/admin/model-artifacts/{record_id}/submit
-POST /v1/admin/model-artifacts/{record_id}/approve      # a different person from the submitter in production
-POST /v1/admin/model-artifacts/{record_id}/reject
-POST /v1/admin/model-artifacts/{record_id}/deploy       # atomic swap; every worker reloads it
-POST /v1/admin/model-artifacts/{record_id}/retire
-GET  /v1/admin/model-artifacts/{record_id}/verify-integrity
+GET  /v1/admin/models                     # versions, metrics, which one is the champion
+GET  /v1/admin/models/labels              # how many confirmed outcomes there are, by source
+POST /v1/admin/models/train               # trains on confirmed outcomes (case decisions, disputes)
+POST /v1/admin/models/{version}/promote   # the champion is the only model that adds to scores
+POST /v1/admin/models/{version}/retire
 ```
 
 ---

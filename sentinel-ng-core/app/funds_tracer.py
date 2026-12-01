@@ -21,6 +21,7 @@ from sqlmodel import Field, Session, SQLModel, select
 from .graph_store import GraphEdge
 from .database import engine
 from .models import AccountProfile, AccountStatus
+from .tenancy import by_account  # noqa: E402
 
 logger = logging.getLogger("sentinel.funds_tracer")
 
@@ -277,7 +278,7 @@ class FundsTracer:
                     if terminal not in exclude:
                         targets.add(terminal)
             for account_id in sorted(targets)[:50]:
-                profile = session.get(AccountProfile, account_id)
+                profile = by_account(session, AccountProfile, account_id)
                 if profile is None:
                     profile = AccountProfile(account_id=account_id, status=AccountStatus.FROZEN)
                     session.add(profile)

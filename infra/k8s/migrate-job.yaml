@@ -26,7 +26,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: alembic
-        image: sentinel-registry.local/backend:2.9.0
+        image: sentinel-registry.local/backend:2.10.0
         command: ["alembic", "upgrade", "head"]
         env:
         - name: DATABASE_URL
@@ -34,6 +34,10 @@ spec:
             secretKeyRef:
               name: sentinel-secrets
               key: database-direct-url
+        volumeMounts:
+        - name: database-ca
+          mountPath: /etc/sentinel/tls
+          readOnly: true
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -47,3 +51,12 @@ spec:
           limits:
             cpu: "1"
             memory: 1Gi
+      volumes:
+      # sslrootcert=/etc/sentinel/tls/database-ca.crt in database-direct-url
+      - name: database-ca
+        secret:
+          secretName: sentinel-database-ca
+          optional: true
+          items:
+          - key: ca.crt
+            path: database-ca.crt

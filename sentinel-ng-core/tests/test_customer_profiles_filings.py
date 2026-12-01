@@ -1,3 +1,4 @@
+from app.tenancy import by_account
 """Customer profiles make filings complete: goAML own-customer blocks validated against a published FIU schema,
 sealed storage, the production configuration gate, and the core-banking profile lookup."""
 import base64
@@ -189,7 +190,7 @@ def test_profiles_are_sealed_and_keys_rotate(keys, monkeypatch):
     account = f"ACC{uuid.uuid4().hex[:8]}"
     assert client.put("/v1/admin/customer-profiles", headers=MASTER, json=[personal_profile(account)]).status_code == 200
     with Session(engine) as s:
-        sealed = s.get(CustomerProfileRecord, account).sealed
+        sealed = by_account(s, CustomerProfileRecord, account).sealed
     assert sealed.startswith("v1:k2:") and "Amaka" not in sealed and "12345678901" not in sealed
     # Rotate: k3 now seals; k2 still opens what it sealed
     monkeypatch.setenv("CUSTOMER_DATA_KEYS", "k3:" + base64.b64encode(b"\x03" * 32).decode()

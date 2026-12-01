@@ -63,15 +63,38 @@ class EntityResolutionService:
             return hashlib.sha256(f"{identifier_type}:{pepper}:{value}".encode()).hexdigest()
         return value
 
+    @staticmethod
+    def _candidates(identifier_type: str, raw_value: Optional[str]) -> List[str]:
+        """Stored forms of a value under the current and previous peppers (ENTITY_LINK_PEPPER_PREVIOUS)."""
+        current = EntityResolutionService._normalize(identifier_type, raw_value)
+        if not current:
+            return []
+        if identifier_type not in ("IP", "EMAIL", "PHONE"):
+            return [current]
+        import hashlib
+
+        from .config import hashing_keys
+        value = (raw_value or "").strip().lower()
+        out = [current]
+        for key in hashing_keys("ENTITY_LINK_PEPPER")[1:]:
+            h = hashlib.sha256(f"{identifier_type}:{key.decode()}:{value}".encode()).hexdigest()
+            if h not in out:
+                out.append(h)
+        return out
+
     def _link(self, session: Session, account_id: str, identifier_type: str,
-              normalized_value: str, source: str) -> bool:
-        """Create or refresh one link; True when it is new."""
+              normalized_value: str, source: str, candidates: Optional[List[str]] = None) -> bool:
+        """Create or refresh one link; True when it is new. A link hashed with a previous pepper is
+        re-hashed with the current one when it is seen again, so rotation completes as accounts transact."""
         existing = session.exec(
             select(EntityLink)
             .where(EntityLink.account_id == account_id)
             .where(EntityLink.identifier_type == identifier_type)
-            .where(EntityLink.identifier_value == normalized_value)
+            .where(EntityLink.identifier_value.in_(candidates or [normalized_value]))
         ).first()
+        if existing and existing.identifier_value != normalized_value:
+            existing.identifier_value = normalized_value
+            session.add(existing)
         if existing:
             # Refresh at most hourly: rewriting last_seen on every payment cost an UPDATE and a commit per
             # identifier per payment, for a timestamp only read at day granularity.
@@ -107,10 +130,11 @@ class EntityResolutionService:
             for item in links:
                 account_id = (item.get("account_id") or "").strip()
                 itype = (item.get("identifier_type") or "").strip().upper()
-                normalized = self._normalize(itype, item.get("value"))
+                candidates = self._candidates(itype, item.get("value"))
+                normalized = candidates[0] if candidates else None
                 if not account_id or not normalized:
                     continue
-                if self._link(session, account_id, itype, normalized, source):
+                if self._link(session, account_id, itype, normalized, source, candidates):
                     added += 1
                 else:
                     refreshed += 1

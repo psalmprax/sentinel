@@ -14,7 +14,7 @@ class ConfigurationError(RuntimeError):
 
 # Single source of truth for the service version, surfaced by the API root,
 # OpenAPI document and boot logs.
-APP_VERSION = "2.9.0"
+APP_VERSION = "2.10.0"
 
 MOCK_PROVIDER_NAMES = {"mock", "demo", "test", "fake", "stub", "simulated"}
 
@@ -69,6 +69,17 @@ def hashing_key(name: str) -> bytes:
 
         return (get_sentinel_api_key() or "sentinel-entity-pepper").encode()
     return (os.getenv("SENTINEL_API_KEY") or "sentinel-onboarding").encode()
+
+
+def hashing_keys(name: str) -> list:
+    """The current key, then previous ones from <NAME>_PREVIOUS (comma-separated), for rotation: new hashes use
+    the current key while records hashed with a previous key still match. Keep a previous key until records
+    hashed with it have aged out (onboarding checks look back 30 days; entity links are re-hashed when seen)."""
+    keys = [hashing_key(name)]
+    for old in os.getenv(f"{name}_PREVIOUS", "").split(","):
+        if old.strip() and old.strip().encode() not in keys:
+            keys.append(old.strip().encode())
+    return keys
 
 
 def _require_url(name: str, allowed_schemes: Iterable[str]) -> str:

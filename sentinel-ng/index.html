@@ -100,7 +100,9 @@
         <div class="section-header animate-on-scroll">
           <span class="section-tag">01</span>
           <h2 class="section-title">Fraud Coverage Matrix</h2>
-          <p class="section-desc">Threat vs. Control coverage across Nigeria's digital financial ecosystem</p>
+          <p class="section-desc">Threat vs. control coverage across Nigeria's digital financial ecosystem. Prevention figures are
+            planning targets, not measured results: a pilot on a bank's own history measures them
+            (<a href="https://github.com/psalmprax/sentinel/blob/master/docs/BENCHMARK.md">how</a>).</p>
         </div>
 
         <div class="matrix-table-wrapper animate-on-scroll">
@@ -111,7 +113,7 @@
                   <th>Fraud Type</th>
                   <th>Loss Share</th>
                   <th>AI/Agent Controls</th>
-                  <th>Prevention Rate</th>
+                  <th>Target prevention</th>
                   <th>Net Impact</th>
                 </tr>
               </thead>
@@ -136,7 +138,7 @@
                     Account Takeover (OTP/SIM)
                   </td>
                   <td><span class="loss-badge high">20–25%</span></td>
-                  <td class="controls-cell">Push auth, SIM cooling, telco API, device binding</td>
+                  <td class="controls-cell">Step-up without SMS OTP, SIM-swap check, device binding</td>
                   <td>
                     <div class="prevention-bar-container">
                       <div class="prevention-bar excellent" style="--bar-width: 85%"><span>80–90%</span></div>
@@ -150,7 +152,7 @@
                     Mule Networks
                   </td>
                   <td><span class="loss-badge medium">10–15%</span></td>
-                  <td class="controls-cell">GNN fraud graph, cross-bank mesh</td>
+                  <td class="controls-cell">Fan-in, new and dormant accounts, fraud graph, consortium alerts</td>
                   <td>
                     <div class="prevention-bar-container">
                       <div class="prevention-bar good" style="--bar-width: 80%"><span>75–85%</span></div>
@@ -253,13 +255,13 @@
             <div class="agg-icon">🟡</div>
             <h3>Conservative Deployment</h3>
             <div class="agg-range">65–72%</div>
-            <p>Total Fraud Reduction</p>
+            <p>Target fraud reduction (not yet measured)</p>
           </div>
           <div class="agg-card optimized">
             <div class="agg-icon">🟢</div>
             <h3>Optimized Ecosystem</h3>
             <div class="agg-range">75–85%</div>
-            <p>Total Fraud Reduction</p>
+            <p>Target fraud reduction (not yet measured)</p>
           </div>
           <div class="agg-card note">
             <div class="agg-icon">⚠️</div>
@@ -277,7 +279,8 @@
         <div class="section-header animate-on-scroll">
           <span class="section-tag">02</span>
           <h2 class="section-title">ROI & Economic Impact Model</h2>
-          <p class="section-desc">Industry fraud losses ≈ ₦52B annually — three deployment scenarios modeled</p>
+          <p class="section-desc">Industry fraud losses ≈ ₦52B annually. Three illustrative scenarios built on the target
+            rates above; they are a model, not results.</p>
         </div>
 
         <div class="roi-grid animate-on-scroll">
@@ -585,27 +588,27 @@
               <tr>
                 <td class="aspect-label">Data Sharing</td>
                 <td class="status-quo">Reactive, report-based</td>
-                <td class="revolution">Federated, real-time mesh</td>
+                <td class="revolution">Consortium alerts, hashed indicators, private set intersection</td>
               </tr>
               <tr>
                 <td class="aspect-label">Identity/Auth</td>
                 <td class="status-quo">BVN + SMS OTP</td>
-                <td class="revolution">Cryptographic + Biometrics</td>
+                <td class="revolution">Device binding, passkeys, risk-based step-up</td>
               </tr>
               <tr>
                 <td class="aspect-label">Insider Fraud</td>
                 <td class="status-quo">Minimal detection focus</td>
-                <td class="revolution">Active insider risk analytics</td>
+                <td class="revolution">Insider-risk leads from staff audit events</td>
               </tr>
               <tr>
                 <td class="aspect-label">Cross-Institution</td>
                 <td class="status-quo">Limited / Post-fact</td>
-                <td class="revolution">Unified graph intelligence</td>
+                <td class="revolution">Shared alerts, recalls, traced-funds holds</td>
               </tr>
               <tr>
                 <td class="aspect-label">Investigation</td>
                 <td class="status-quo">Manual human auditing</td>
-                <td class="revolution">LLM-driven case orchestration</td>
+                <td class="revolution">Case queue with AI-drafted investigation narratives</td>
               </tr>
               <tr>
                 <td class="aspect-label">Fraud Response</td>

@@ -20,7 +20,7 @@ import (
 	"github.com/joho/godotenv"
 )
 
-const serviceVersion = "2.9.0"
+const serviceVersion = "2.10.0"
 
 var botShield *BotShield
 
@@ -96,7 +96,11 @@ func newApp(apiKeys ...string) *fiber.App {
 	}))
 
 	// The Prometheus collectors register globally, so they are created once per process.
-	promOnce.Do(func() { prom = fiberprometheus.New("sentinel_go") })
+	promOnce.Do(func() {
+		// The default registry: it also serves the edge gauges (metrics.go) and the Go process metrics.
+		prom = fiberprometheus.NewWithDefaultRegistry("sentinel_go")
+		registerEdgeMetrics()
+	})
 	prom.RegisterAt(app, "/metrics")
 	app.Use(prom.Middleware)
 
@@ -167,6 +171,9 @@ func newApp(apiKeys ...string) *fiber.App {
 
 func main() {
 	_ = godotenv.Load()
+	if err := loadSecretFiles(); err != nil {
+		log.Fatal(err)
+	}
 	if err := validateRuntimeConfig(); err != nil {
 		log.Fatal(err)
 	}
