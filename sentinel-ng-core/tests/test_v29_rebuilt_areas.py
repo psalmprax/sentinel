@@ -582,3 +582,96 @@ def test_recorded_vendor_verdicts_count_client_signals_do_not():
     other_bank = _key(_id("BK"))
     elsewhere = client.post("/v1/score", headers=other_bank, json={**pay, "transaction_id": _id("M")}).json()
     assert not {"LIVENESS_FAILED", "DEEPFAKE_MEDIA_DETECTED"} & {r["code"] for r in elsewhere["reason_codes"]}
+
+
+def test_fatf_lists_update_without_a_release():
+    from app import high_risk_jurisdictions as hrj
+
+    try:
+        r = client.put("/v1/admin/jurisdictions/fatf", headers=MASTER, json={
+            "call_for_action": ["KP", "IR", "MM"], "increased_monitoring": ["GB"], "as_of": "2027-02-20"})
+        assert r.status_code == 200 and r.json()["source"] == "database"
+        assert client.post("/v1/cross-border/score", json={"receiver_country": "GB"},
+                           headers=MASTER).json()["flags"] == ["INCREASED_MONITORING_JURISDICTION"]
+        assert client.put("/v1/admin/jurisdictions/fatf", headers=MASTER, json={
+            "call_for_action": ["XX1"], "increased_monitoring": [], "as_of": "2027-02-20"}).status_code == 422
+        bank = _key(_id("BK"), scopes="admin,read,write")
+        assert client.put("/v1/admin/jurisdictions/fatf", headers=bank, json={
+            "call_for_action": [], "increased_monitoring": [], "as_of": "2027-02-20"}).status_code == 403
+    finally:
+        from sqlmodel import delete
+
+        from app.models import SystemRule
+        with Session(engine) as s:
+            s.exec(delete(SystemRule).where(SystemRule.rule_key.startswith("fatf_")))
+            s.commit()
+        hrj.invalidate()
+    st = client.get("/v1/admin/jurisdictions/fatf", headers=MASTER).json()
+    assert st["source"] == "built-in" and st["as_of"] == "2026-10-30"
+
+
+def test_secrets_load_from_files_and_rotated_hash_keys_still_match(tmp_path, monkeypatch):
+    import pytest as _pytest
+
+    from app import secret_files
+    from app.onboarding_intel import pseudonym, pseudonyms
+
+    secret = tmp_path / "key"
+    secret.write_text("from-vault\n")
+    env = {"ONBOARDING_HASH_KEY_FILE": str(secret), "NATS_CA_FILE": "/etc/ca.pem"}
+    assert secret_files.apply(env) == ["ONBOARDING_HASH_KEY"] and env["ONBOARDING_HASH_KEY"] == "from-vault"
+    with _pytest.raises(secret_files.SecretFileError):
+        secret_files.apply({"SMTP_PASSWORD_FILE": str(secret), "SMTP_PASSWORD": "direct"})
+    with _pytest.raises(secret_files.SecretFileError):
+        secret_files.apply({"SMTP_PASSWORD_FILE": str(tmp_path / "missing")})
+    assert secret_files.apply({"PIP_CONFIG_FILE": "/nope"}) == []
+
+    monkeypatch.setenv("ONBOARDING_HASH_KEY", "old-key")
+    old = pseudonym("NG_BVN", "22222222222")
+    monkeypatch.setenv("ONBOARDING_HASH_KEY", "new-key")
+    monkeypatch.setenv("ONBOARDING_HASH_KEY_PREVIOUS", "old-key")
+    hashes = pseudonyms("NG_BVN", "22222222222")
+    assert hashes[0] == pseudonym("NG_BVN", "22222222222") != old and old in hashes
+
+    from app.entity_resolution import EntityResolutionService
+    monkeypatch.setenv("ENTITY_LINK_PEPPER", "old-pepper")
+    old_link = EntityResolutionService._normalize("PHONE", "+2348030000001")
+    monkeypatch.setenv("ENTITY_LINK_PEPPER", "new-pepper")
+    monkeypatch.setenv("ENTITY_LINK_PEPPER_PREVIOUS", "old-pepper")
+    cands = EntityResolutionService._candidates("PHONE", "+2348030000001")
+    assert cands[0] != old_link and old_link in cands
+
+
+def test_metrics_expose_what_the_alert_rules_watch():
+    import re as _re
+    from pathlib import Path
+
+    client.post("/v1/score", json={"transaction_id": _id("MT"), "account_id": _id("ACC"), "amount": 1000.0,
+                                   "currency": "NGN", "receiver_id": _id("R")}, headers=MASTER)
+    body = client.get("/metrics").text
+    for name in ("sentinel_dependency_up", "sentinel_degraded_drill_active", "sentinel_outbox_backlog",
+                 "sentinel_fatf_lists_age_days", "sentinel_decisions_total"):
+        assert name in body, name
+    # Every sentinel_* metric an alert rule uses is one that is exported (core or edge).
+    root = Path(__file__).resolve().parents[2]
+    rules = (root / "infra/prometheus/alerts.yml").read_text()
+    edge = (root / "sentinel-ng-go/metrics.go").read_text()
+    for metric in set(_re.findall(r"(?<![\"a-z_])sentinel_[a-z_]+(?![\"a-z_])", rules)):
+        assert metric in body or metric in edge, f"alert rule uses {metric}, which nothing exports"
+
+
+def test_every_secret_the_helm_chart_passes_can_come_from_a_file():
+    import re as _re
+    from pathlib import Path
+
+    from app.secret_files import SECRET_SETTINGS
+
+    root = Path(__file__).resolve().parents[2]
+    helpers = (root / "infra/helm/sentinel-ng/templates/_helpers.tpl").read_text()
+    core = set(_re.findall(r'list "([A-Z_]+)" "[a-z-]+"', helpers.split('define "sentinel.coreSecretEnv"')[1]))
+    assert core and core <= SECRET_SETTINGS, core - SECRET_SETTINGS
+    edge_tpl = (root / "infra/helm/sentinel-ng/templates/edge.yaml").read_text()
+    edge = set(_re.findall(r'list "([A-Z_]+)" "[a-z-]+"', edge_tpl))
+    go = set(_re.findall(r'"([A-Z_]+)"', (root / "sentinel-ng-go/secretfiles.go").read_text().split("var secretSettings")[1]
+                                                                                .split("}")[0]))
+    assert edge and edge <= go, edge - go

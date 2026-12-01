@@ -18,6 +18,10 @@ spec:
     metadata:
       labels:
         app: nats
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "7777"
+        prometheus.io/path: "/metrics"
     spec:
       securityContext:
         runAsNonRoot: true
@@ -86,6 +90,25 @@ spec:
               port: 8222
             initialDelaySeconds: 15
             periodSeconds: 20
+        # JetStream consumer lag (jetstream_consumer_num_pending) for the alert rules in alerts.yaml.
+        - name: metrics
+          image: natsio/prometheus-nats-exporter:0.20.3
+          args: ["-p", "7777", "-varz", "-jsz=consumers", "http://localhost:8222"]
+          ports:
+            - name: metrics
+              containerPort: 7777
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
   volumeClaimTemplates:
     - metadata:
         name: nats-data
@@ -109,4 +132,7 @@ spec:
     - name: monitoring
       port: 8222
       targetPort: 8222
+    - name: metrics
+      port: 7777
+      targetPort: 7777
   type: ClusterIP

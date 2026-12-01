@@ -374,6 +374,9 @@ async def audit_log_middleware(request: Request, call_next):
 
 
 Instrumentator().instrument(app).expose(app, include_in_schema=False)
+from .ops_metrics import register as _register_ops_metrics  # noqa: E402
+
+_register_ops_metrics()
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -417,6 +420,12 @@ def readiness_check():
     except Exception:
         pass
     body = {"checks": checks, "outbox_backlog": broker.outbox_backlog()}
+    from .high_risk_jurisdictions import status as fatf_status
+
+    fatf = fatf_status()
+    if fatf["stale"]:
+        body["warnings"] = [f"FATF lists dated {fatf['as_of']} have missed a plenary: "
+                            "update them (PUT /v1/admin/jurisdictions/fatf)"]
     if not checks["database"]:
         return JSONResponse(status_code=503, content={"status": "not_ready", **body})
     return {"status": "ready" if all(checks.values()) else "degraded", **body}
@@ -1243,6 +1252,32 @@ async def voice_deepfake_check(audio: UploadFile = File(...), account_id: Option
     (Resemble Detect). An unavailable provider returns available=false and MANUAL_REVIEW, never a pass. With
     account_id or session_id the verdict is recorded and counts against that account's payments."""
     return await _deepfake_upload(audio, "audio", session, account_id, session_id)
+
+
+class FatfListsIn(BaseModel):
+    call_for_action: List[str] = Field(..., max_length=60)
+    increased_monitoring: List[str] = Field(..., max_length=120)
+    as_of: str = Field(..., description="Date of the FATF plenary statement, YYYY-MM-DD")
+
+
+@app.get("/v1/admin/jurisdictions/fatf", dependencies=[Depends(get_api_key)], tags=["Admin"])
+def get_fatf_lists():
+    """The FATF lists wire scoring uses, their date, source, and whether they have missed a plenary."""
+    from .high_risk_jurisdictions import status
+
+    return status()
+
+
+@app.put("/v1/admin/jurisdictions/fatf", dependencies=[Depends(get_api_key)], tags=["Admin"])
+def put_fatf_lists(body: FatfListsIn, request: Request, session: Session = Depends(get_session)):
+    """Replace the FATF lists after a plenary (platform admins); every worker uses them within a minute."""
+    from .high_risk_jurisdictions import update
+
+    actor = (getattr(request.state, "principal", None) or {}).get("name")
+    try:
+        return update(session, body.call_for_action, body.increased_monitoring, body.as_of, actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 class WireIn(BaseModel):

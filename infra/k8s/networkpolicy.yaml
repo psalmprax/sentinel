@@ -15,6 +15,10 @@ spec:
     - podSelector:
         matchLabels:
           app: sentinel-gateway
+    # The Go edge asks the core for each decision (CORE_SCORE_URL); without this it always decides alone.
+    - podSelector:
+        matchLabels:
+          app: sentinel-go
     ports:
     - protocol: TCP
       port: 8000

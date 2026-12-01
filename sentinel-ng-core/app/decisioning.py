@@ -989,6 +989,9 @@ class DecisionEngine:
             score = max(score, rules["review_threshold_score"])
         level, action = recommend(score, rules)
         level, action = _apply_floors(score, reasons, rules, level, action)
+        from .ops_metrics import count_decision
+
+        count_decision(getattr(level, "value", str(level)))
         flags = []
         for r in reasons:
             if r["points"] >= 0 or r["code"] == "ALLOWLISTED_BENEFICIARY":

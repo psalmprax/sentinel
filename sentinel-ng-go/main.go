@@ -96,7 +96,10 @@ func newApp(apiKeys ...string) *fiber.App {
 	}))
 
 	// The Prometheus collectors register globally, so they are created once per process.
-	promOnce.Do(func() { prom = fiberprometheus.New("sentinel_go") })
+	promOnce.Do(func() {
+		prom = fiberprometheus.New("sentinel_go")
+		registerEdgeMetrics()
+	})
 	prom.RegisterAt(app, "/metrics")
 	app.Use(prom.Middleware)
 
@@ -167,6 +170,9 @@ func newApp(apiKeys ...string) *fiber.App {
 
 func main() {
 	_ = godotenv.Load()
+	if err := loadSecretFiles(); err != nil {
+		log.Fatal(err)
+	}
 	if err := validateRuntimeConfig(); err != nil {
 		log.Fatal(err)
 	}

@@ -35,6 +35,7 @@ PLATFORM_ONLY_PREFIXES = (
     "/v1/admin/rules", "/v1/admin/models", "/v1/admin/ml", "/v1/admin/consortium", "/v1/admin/compliance/retention",
     "/v1/admin/integrations", "/v1/tenant",
     "/v1/admin/degraded",  # a drill marks a dependency down for every bank
+    "/v1/admin/jurisdictions/fatf",  # lists every bank's wire scoring uses
     "/v1/admin/fx", "/v1/admin/sanctions",
     # Shared by every bank: approved scam phrases feed every bank's scoring, a warning experiment changes the
     # wording every bank's customers see, and models, the score cache and drift monitoring are deployment-wide.

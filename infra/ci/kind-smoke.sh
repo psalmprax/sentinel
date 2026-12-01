@@ -8,10 +8,13 @@
 #   4. degraded mode: with Redis down, a larger payment is held for review (DEGRADED_SHARED_STATE)
 #   5. the edge's fallback: with the core down the edge decides and queues the payment; the queue
 #      drains once the core is back
+#   6. metrics the alert rules watch are exported (core, edge, NATS exporter); the network policy lets
+#      the edge reach the core and (where the CNI enforces policies) keeps other pods out
 #
+# It runs in production mode (ENV=production, every start-up check on): PostgreSQL serves TLS, the API,
+# worker and edge reach it through PgBouncer with sslmode=verify-full, migrations connect directly with
+# verify-full, NATS and Redis use TLS, all with a CA made here; a populated KYC watchlist.
 # What differs from production, and why:
-#   - ENV is "staging": production requires PostgreSQL over verify-full TLS (pgbouncer and a database
-#     certificate), which a throwaway cluster doesn't have. NATS and Redis do run TLS, with a CA made here.
 #   - The attachments volume is ReadWriteOnce: kind's local storage can't provide ReadWriteMany.
 #   - One replica of each workload, to fit a CI runner.
 # Requires: docker, kind, kubectl, openssl, python3. Images must already be built (see ci.yml).
@@ -34,7 +37,9 @@ dump() {
     echo "--- logs: $app"; kubectl logs -l app=$app --tail=80 --all-containers || true
   done
   kubectl logs job/sentinel-migrate --tail=80 || true
-  kubectl logs nats-0 --tail=40 || true
+  kubectl logs nats-0 --tail=40 --all-containers || true
+  kubectl logs postgres-0 -c postgres --tail=40 || true
+  kubectl logs -l app=pgbouncer --tail=40 || true
 }
 trap 'dump' ERR
 
@@ -43,8 +48,9 @@ kind create cluster --name sentinel --wait 180s
 for image in backend worker go-ingestion; do
   kind load docker-image --name sentinel "sentinel-registry.local/$image:$VERSION"
 done
+kind load docker-image --name sentinel sentinel-registry.local/pgbouncer:1.22
 
-log "TLS: a private CA for NATS and Redis"
+log "TLS: a private CA for PostgreSQL, PgBouncer, NATS and Redis"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=sentinel-ci-ca" \
   -keyout "$WORK/ca.key" -out "$WORK/ca.crt" 2>/dev/null
 cert() {   # name, service
@@ -57,30 +63,45 @@ cert() {   # name, service
 }
 cert nats nats-service
 cert redis redis-service
+cert postgres postgres-service
+cert pgbouncer pgbouncer
+kubectl create secret generic sentinel-database-ca --from-file=ca.crt="$WORK/ca.crt"
 
 log "secrets and configuration"
 PGPASS="$(openssl rand -hex 16)"
 REDISPASS="$(openssl rand -hex 16)"
-DB_URL="postgresql://sentinel:$PGPASS@postgres-service:5432/sentinel"
+TLSQ="sslmode=verify-full&sslrootcert=/etc/sentinel/tls/database-ca.crt"
+DB_URL="postgresql://sentinel:$PGPASS@pgbouncer:6432/sentinel?$TLSQ"
+DIRECT_URL="postgresql://sentinel:$PGPASS@postgres-service:5432/sentinel?$TLSQ"
 kubectl create secret generic sentinel-secrets \
   --from-literal=postgres-user=sentinel --from-literal=postgres-password="$PGPASS" --from-literal=postgres-db=sentinel \
-  --from-literal=database-url="$DB_URL" --from-literal=database-direct-url="$DB_URL" \
+  --from-literal=database-url="$DB_URL" --from-literal=database-direct-url="$DIRECT_URL" \
   --from-literal=redis-password="$REDISPASS" --from-literal=redis-url="rediss://:$REDISPASS@redis-service:6379/0" \
   --from-literal=sentinel-api-key="$KEY" --from-literal=core-api-key="$KEY" --from-literal=edge-api-keys="$EDGE_KEY" \
   --from-literal=onboarding-hash-key="$(openssl rand -hex 32)" --from-literal=entity-link-pepper="$(openssl rand -hex 32)" \
   --from-literal=model-signing-key="$(openssl rand -hex 32)" --from-literal=gemini-api-key=unused
-echo '{"pep": [], "sanctions": [], "known_fraud": []}' > "$WORK/watchlist.json"
+echo '{"pep": [], "sanctions": ["CI-SANCTIONED-1"], "known_fraud": []}' > "$WORK/watchlist.json"
 kubectl create configmap sentinel-kyc-watchlist --from-file=watchlist.json="$WORK/watchlist.json"
 
 kubectl apply -f "$K8S/configmap.yaml"
-kubectl patch configmap sentinel-config --type merge -p '{"data": {"ENV": "staging", "DEGRADED_POLICY": "enforce",
-  "CORS_ALLOWED_ORIGINS": "http://localhost"}}'
+[ "$(kubectl get configmap sentinel-config -o jsonpath='{.data.ENV}')" = "production" ] || fail "configmap ENV is not production"
+kubectl apply -f "$K8S/networkpolicy.yaml"
 
 log "data services"
 kubectl apply -f "$K8S/postgres.yaml" -f "$K8S/redis.yaml" -f "$K8S/nats.yaml"
 kubectl rollout status statefulset/postgres --timeout=240s
 kubectl rollout status statefulset/redis --timeout=240s
 kubectl rollout status statefulset/nats --timeout=240s
+
+log "PgBouncer (verify-full to PostgreSQL; SCRAM secret copied from pg_authid)"
+SCRAM="$(kubectl exec postgres-0 -c postgres -- psql -U sentinel -d sentinel -Atc \
+  "select rolpassword from pg_authid where rolname = 'sentinel'")"
+case "$SCRAM" in SCRAM-SHA-256*) ;; *) fail "no SCRAM secret for sentinel";; esac
+printf '"sentinel" "%s"\n' "$SCRAM" > "$WORK/userlist.txt"
+kubectl create secret generic pgbouncer-auth --from-file=userlist.txt="$WORK/userlist.txt"
+kubectl apply -f "$K8S/pgbouncer.yaml"
+kubectl scale deployment pgbouncer --replicas=1
+kubectl rollout status deployment pgbouncer --timeout=180s
 
 log "migrations (the migrate Job)"
 kubectl apply -f "$K8S/migrate-job.yaml"
@@ -93,7 +114,10 @@ for d in sentinel-backend sentinel-worker sentinel-go; do kubectl scale deployme
 for d in sentinel-backend sentinel-worker sentinel-go; do kubectl rollout status deployment "$d" --timeout=300s; done
 
 log "toolbox pods"
-kubectl run toolbox --image=curlimages/curl:8.11.1 --restart=Never --command -- sleep 7200
+# The toolbox calls the core as the gateway does (the network policy admits the gateway); the intruder is
+# any other pod.
+kubectl run toolbox --image=curlimages/curl:8.11.1 --restart=Never --labels=app=sentinel-gateway --command -- sleep 7200
+kubectl run intruder --image=curlimages/curl:8.11.1 --restart=Never --command -- sleep 7200
 cat <<'EOF' | kubectl apply -f -
 apiVersion: v1
 kind: Pod
@@ -106,7 +130,7 @@ spec:
     volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
   volumes: [{name: tls, secret: {secretName: nats-tls}}]
 EOF
-kubectl wait --for=condition=Ready pod/toolbox pod/natsbox --timeout=180s
+kubectl wait --for=condition=Ready pod/toolbox pod/natsbox pod/intruder --timeout=180s
 
 core() {   # method path [json]
   kubectl exec toolbox -- curl -sS -X "$1" "http://backend-service:8000$2" -H "X-Sentinel-Key: $KEY" \
@@ -181,6 +205,23 @@ done
 [ "$backlog" = "0" ] || fail "the edge's re-score backlog did not drain"
 out="$(core GET "/v1/admin/transactions?q=CI-EDGE-1&limit=5")"
 echo "$out" | grep -q DECIDED_AT_EDGE_FIRST || fail "the core's re-score of CI-EDGE-1 is missing or unmarked"
+
+log "6. metrics for the alert rules, and the network policy"
+metrics="$(kubectl exec toolbox -- curl -sS http://backend-service:8000/metrics)"
+for m in sentinel_dependency_up sentinel_outbox_backlog sentinel_fatf_lists_age_days sentinel_decisions_total; do
+  echo "$metrics" | grep -q "^$m" || fail "core /metrics lacks $m"
+done
+metrics="$(kubectl exec toolbox -- curl -sS http://sentinel-go:8081/metrics)"
+for m in sentinel_edge_rescore_backlog sentinel_edge_outbox_backlog sentinel_edge_core_circuit_open; do
+  echo "$metrics" | grep -q "^$m" || fail "edge /metrics lacks $m"
+done
+kubectl exec toolbox -- curl -sS http://nats-service:7777/metrics | grep -q '^jetstream_consumer_num_pending' \
+  || fail "the NATS exporter does not report consumer lag"
+if kubectl exec intruder -- curl -sS -m 5 -o /dev/null http://backend-service:8000/health 2>/dev/null; then
+  echo "NOTE: this cluster's CNI does not enforce NetworkPolicy; isolation not checked"
+else
+  echo "network policy enforced: an unlabelled pod cannot reach the core, the edge and gateway can"
+fi
 
 log "all checks passed"
 trap - ERR

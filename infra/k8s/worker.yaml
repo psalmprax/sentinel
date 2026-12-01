@@ -113,6 +113,13 @@ spec:
               items:
               - key: ca.crt
                 path: redis-ca.crt
+          # The CA clients use to verify PgBouncer / PostgreSQL (sslrootcert in database-url)
+          - secret:
+              name: sentinel-database-ca
+              optional: true
+              items:
+              - key: ca.crt
+                path: database-ca.crt
       - name: tmp
         emptyDir: {}
       - name: models

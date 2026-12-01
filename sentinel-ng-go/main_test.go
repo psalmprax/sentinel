@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,5 +82,20 @@ func TestProtectedRouteRejectsMissingAPIKey(t *testing.T) {
 	}
 	if response.StatusCode != fiber.StatusForbidden {
 		t.Fatalf("expected 403, got %d", response.StatusCode)
+	}
+}
+
+func TestMetricsExposeEdgeBacklogs(t *testing.T) {
+	app := testApp()
+	DB.AutoMigrate(&EdgeRescore{})
+	response, err := app.Test(httptest.NewRequest("GET", "/metrics", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	for _, name := range []string{"sentinel_edge_outbox_backlog", "sentinel_edge_rescore_backlog", "sentinel_edge_core_circuit_open"} {
+		if !strings.Contains(string(body), name) {
+			t.Fatalf("%s missing from /metrics", name)
+		}
 	}
 }

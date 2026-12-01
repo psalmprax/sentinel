@@ -1,32 +1,178 @@
-{{- define "sentinel-ng.name" -}}
+{{- define "sentinel.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
-{{- define "sentinel-ng.fullname" -}}
+{{- define "sentinel.fullname" -}}
 {{- if .Values.fullnameOverride }}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
+{{- .Values.fullnameOverride | trunc 50 | trimSuffix "-" }}
+{{- else if contains (include "sentinel.name" .) .Release.Name }}
+{{- .Release.Name | trunc 50 | trimSuffix "-" }}
 {{- else }}
-{{- printf "%s-%s" .Release.Name (include "sentinel-ng.name" .) | trunc 63 | trimSuffix "-" }}
+{{- printf "%s-%s" .Release.Name (include "sentinel.name" .) | trunc 50 | trimSuffix "-" }}
 {{- end }}
 {{- end }}
 
-{{- define "sentinel-ng.chart" -}}
-{{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
-{{- end }}
-
-{{- define "sentinel-ng.labels" -}}
-helm.sh/chart: {{ include "sentinel-ng.chart" . }}
-{{ include "sentinel-ng.selectorLabels" . }}
+{{/* Common labels; components add app.kubernetes.io/component. */}}
+{{- define "sentinel.labels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/name: {{ include "sentinel.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
-{{- define "sentinel-ng.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "sentinel-ng.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+{{/* Selector labels of one component: (dict "root" $ "component" "backend") */}}
+{{- define "sentinel.selector" -}}
+app.kubernetes.io/name: {{ include "sentinel.name" .root }}
+app.kubernetes.io/instance: {{ .root.Release.Name }}
+app.kubernetes.io/component: {{ .component }}
 {{- end }}
 
-{{- define "sentinel-ng.serviceAccountName" -}}
-{{- if .Values.serviceAccount.create }}{{ default (include "sentinel-ng.fullname" .) .Values.serviceAccount.name }}{{ else }}{{ default "default" .Values.serviceAccount.name }}{{ end }}
+{{/* Image of one component: (dict "root" $ "name" "backend") */}}
+{{- define "sentinel.image" -}}
+{{- printf "%s/%s:%s" .root.Values.image.registry .name (.root.Values.image.tag | default .root.Chart.AppVersion | toString) }}
 {{- end }}
 
-{{- define "common.capabilities.deployment.apiVersion" -}}apps/v1{{- end }}
+{{- define "sentinel.secretName" -}}
+{{- default (printf "%s-secrets" (include "sentinel.fullname" .)) .Values.secrets.existingSecret }}
+{{- end }}
+
+{{- define "sentinel.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create }}
+{{- default (include "sentinel.fullname" .) .Values.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{/*
+Secret settings as environment: (dict "root" $ "items" (list (list "ENV_NAME" "secret-key") ...) ["noExtra" true]).
+secrets.mode "env": NAME from a secretKeyRef. "files": NAME_FILE pointing at the mounted file, which the core and
+the edge read at start-up (app/secret_files.py, secretfiles.go) - for Vault Agent or the Secrets Store CSI driver.
+*/}}
+{{- define "sentinel.secretEnv" -}}
+{{- $root := .root }}
+{{- range .items }}
+{{- if eq $root.Values.secrets.mode "files" }}
+- name: {{ index . 0 }}_FILE
+  value: {{ printf "%s/%s" $root.Values.secrets.mountPath (index . 1) | quote }}
+{{- else }}
+- name: {{ index . 0 }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "sentinel.secretName" $root }}
+      key: {{ index . 1 }}
+{{- end }}
+{{- end }}
+{{- if not .noExtra }}
+{{- range $env, $key := $root.Values.secrets.extraKeys }}
+{{- if eq $root.Values.secrets.mode "files" }}
+- name: {{ $env }}_FILE
+  value: {{ printf "%s/%s" $root.Values.secrets.mountPath $key | quote }}
+{{- else }}
+- name: {{ $env }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "sentinel.secretName" $root }}
+      key: {{ $key }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* The core's secrets (API and worker) */}}
+{{- define "sentinel.coreSecretEnv" -}}
+{{- include "sentinel.secretEnv" (dict "root" . "items" (list (list "DATABASE_URL" "database-url") (list "REDIS_URL" "redis-url") (list "SENTINEL_API_KEY" "sentinel-api-key") (list "ONBOARDING_HASH_KEY" "onboarding-hash-key") (list "ENTITY_LINK_PEPPER" "entity-link-pepper") (list "MODEL_SIGNING_KEY" "model-signing-key"))) }}
+{{- end }}
+
+{{- define "sentinel.secretMount" -}}
+{{- if eq .Values.secrets.mode "files" }}
+- name: secrets
+  mountPath: {{ .Values.secrets.mountPath }}
+  readOnly: true
+{{- end }}
+{{- end }}
+
+{{- define "sentinel.secretVolume" -}}
+{{- if eq .Values.secrets.mode "files" }}
+- name: secrets
+{{- if .Values.secrets.filesVolume }}
+  {{- toYaml .Values.secrets.filesVolume | nindent 2 }}
+{{- else }}
+  secret:
+    secretName: {{ include "sentinel.secretName" . }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* Private CAs for NATS, Redis and the database, at /etc/sentinel/tls (empty secret name: not mounted). */}}
+{{- define "sentinel.caVolume" -}}
+- name: cluster-ca
+{{- if not (or .Values.tls.natsCaSecret .Values.tls.redisCaSecret .Values.tls.databaseCaSecret) }}
+  emptyDir: {}
+{{- else }}
+  projected:
+    sources:
+    {{- with .Values.tls.natsCaSecret }}
+    - secret:
+        name: {{ . }}
+        items:
+        - key: ca.crt
+          path: nats-ca.crt
+    {{- end }}
+    {{- with .Values.tls.redisCaSecret }}
+    - secret:
+        name: {{ . }}
+        items:
+        - key: ca.crt
+          path: redis-ca.crt
+    {{- end }}
+    {{- with .Values.tls.databaseCaSecret }}
+    - secret:
+        name: {{ . }}
+        items:
+        - key: ca.crt
+          path: database-ca.crt
+    {{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "sentinel.natsUrl" -}}
+{{- if .Values.natsUrl }}
+{{- .Values.natsUrl }}
+{{- else if .Values.nats.enabled }}
+{{- printf "tls://%s-nats:4222" (include "sentinel.fullname" .) }}
+{{- else }}
+{{- fail "set natsUrl (tls://...) or nats.enabled=true" }}
+{{- end }}
+{{- end }}
+
+{{- define "sentinel.podSecurity" -}}
+securityContext:
+  {{- toYaml .Values.podSecurityContext | nindent 2 }}
+serviceAccountName: {{ include "sentinel.serviceAccountName" . }}
+automountServiceAccountToken: false
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+
+{{/* One-host spreading for a component: (dict "root" $ "component" "backend") */}}
+{{- define "sentinel.spread" -}}
+topologySpreadConstraints:
+- maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+  labelSelector:
+    matchLabels:
+      {{- include "sentinel.selector" . | nindent 6 }}
+{{- end }}

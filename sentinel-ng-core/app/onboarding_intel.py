@@ -81,6 +81,28 @@ def pseudonym(kind: str, value: Optional[str]) -> Optional[str]:
     return hmac.new(_key(), f"{label}:{value}".encode(), hashlib.sha256).hexdigest()
 
 
+def pseudonyms(kind: str, value: Optional[str]) -> List[str]:
+    """The value's hash under the current key and every previous key (ONBOARDING_HASH_KEY_PREVIOUS), so
+    openings recorded before a key rotation still match."""
+    from .config import hashing_keys
+
+    current = pseudonym(kind, value)
+    if current is None:
+        return []
+    if kind == "phone":
+        from .phones import e164
+
+        value = e164(value)
+    value = re.sub(r"\s", "", value or "")
+    label = "bvn" if kind == "NG_BVN" else kind
+    out = [current]
+    for key in hashing_keys("ONBOARDING_HASH_KEY")[1:]:
+        h = hmac.new(key, f"{label}:{value}".encode(), hashlib.sha256).hexdigest()
+        if h not in out:
+            out.append(h)
+    return out
+
+
 def assess(session: Session, id_type: str, id_number: str, phone: Optional[str],
            device_id: Optional[str]) -> Tuple[float, List[str]]:
     """Identity-reuse points and flags for one opening, from earlier openings (not counting this one)."""
@@ -88,18 +110,19 @@ def assess(session: Session, id_type: str, id_number: str, phone: Optional[str],
 
     month = (_now() - timedelta(days=30)).isoformat()
     day = (_now() - timedelta(days=1)).isoformat()
-    ident_h, phone_h = pseudonym(id_type, id_number), pseudonym("phone", phone)
+    ident_hs, phone_hs = pseudonyms(id_type, id_number), pseudonyms("phone", phone)
+    ident_h, phone_h = (ident_hs or [None])[0], (phone_hs or [None])[0]
     flags: List[str] = []
 
     if ident_h:
         openings = session.exec(select(func.count()).select_from(OnboardingRecord).where(
-            OnboardingRecord.identity_hash == ident_h, OnboardingRecord.created_at >= month)).one()
+            OnboardingRecord.identity_hash.in_(ident_hs), OnboardingRecord.created_at >= month)).one()
         if openings >= THRESHOLDS["identity_openings"]:
             flags.append("IDENTITY_REPEAT_OPENINGS")
     if device_id:
         identities = set(session.exec(select(OnboardingRecord.identity_hash).where(
             OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= month)).all())
-        if len(identities - {ident_h}) >= THRESHOLDS["device_identities"]:
+        if len(identities - set(ident_hs)) >= THRESHOLDS["device_identities"]:
             flags.append("DEVICE_SHARED_IDENTITIES")
         burst = session.exec(select(func.count()).select_from(OnboardingRecord).where(
             OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= day)).one()
@@ -107,8 +130,8 @@ def assess(session: Session, id_type: str, id_number: str, phone: Optional[str],
             flags.append("DEVICE_OPENING_BURST")
     if phone_h:
         identities = set(session.exec(select(OnboardingRecord.identity_hash).where(
-            OnboardingRecord.phone_hash == phone_h, OnboardingRecord.created_at >= month)).all())
-        if len(identities - {ident_h}) >= THRESHOLDS["phone_identities"]:
+            OnboardingRecord.phone_hash.in_(phone_hs), OnboardingRecord.created_at >= month)).all())
+        if len(identities - set(ident_hs)) >= THRESHOLDS["phone_identities"]:
             flags.append("PHONE_SHARED_IDENTITIES")
     for hit in consortium.lookup([("device", device_id, "device"), ("phone", phone, "phone")]):
         if hit["score"] >= 25:
