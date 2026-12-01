@@ -489,3 +489,50 @@ def test_retention_covers_login_history_and_staff_activity():
         assert dry["access_events"] >= 1 and dry["staff_events"] >= 1
         run_retention(s, dry_run=False)
         assert run_retention(s, dry_run=True)["access_events"] == 0
+
+
+def test_investigations_use_the_accounts_neighbourhood_only():
+    from app.graph_store import account_graph, graph_store
+    persist_edge = graph_store.persist_edge
+
+    hub, far = _id("HUB"), _id("FAR")
+    payers = [_id("P") for _ in range(5)]
+    for p in payers:
+        persist_edge(sender=p, receiver=hub, amount=1000, timestamp=_now(), transaction_id=_id("E"), channel="WEB")
+    persist_edge(sender=far, receiver=_id("ELSEWHERE"), amount=5, timestamp=_now(), transaction_id=_id("E"), channel="WEB")
+    with Session(engine) as s:
+        graph = account_graph(s, hub)
+    nodes = {n for e in graph.edges for n in (e.sender, e.receiver)}
+    assert hub in nodes and far not in nodes
+    assert graph.get_account_risk_from_graph(hub) is not None
+
+
+def test_worker_investigates_in_the_banks_context():
+    import asyncio
+    import json as _json
+
+    from app import worker
+    from app.models import Transaction
+    from app.tenancy import current_tenant
+
+    bank = _id("BK")
+    txn = _id("WTX")
+    with Session(engine) as s:
+        s.add(Transaction(transaction_id=txn, sender_id="S", receiver_id="R", amount=10, channel="WEB",
+                          timestamp=_now(), tenant_id=bank))
+        s.commit()
+    seen = {}
+
+    async def fake_handler(msg):
+        seen["tenant"] = current_tenant()
+
+    class Msg:
+        data = _json.dumps({"payload": {"transaction_id": txn}}).encode()
+
+    original = worker._handle_risk_alert
+    worker._handle_risk_alert = fake_handler
+    try:
+        asyncio.run(worker.process_risk_alert(Msg()))
+    finally:
+        worker._handle_risk_alert = original
+    assert seen["tenant"] == bank and current_tenant() is None

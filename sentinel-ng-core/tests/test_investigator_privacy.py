@@ -43,7 +43,7 @@ def test_llm_sees_only_codes_and_counts(monkeypatch):
                     "neighbours": ["ACC-OTHER-1", "ACC-OTHER-2"]}
 
     txn_id = _stored_payment()
-    monkeypatch.setattr(graph_store, "current_graph", lambda days=30: FakeGraph())
+    monkeypatch.setattr(graph_store, "account_risk", lambda account, days=30, hops=2: FakeGraph.get_account_risk_from_graph(account))
     fake = FakeGemini(["THOUGHT: check the graph.\nACTION: QUERY_GRAPH",
                        "THOUGHT: hub with fan-in.\nACTION: FINAL_VERDICT: Likely mule; hold and call the customer."])
     agent = investigator.SovereignInvestigator()

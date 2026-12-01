@@ -198,11 +198,53 @@ def tenant_graph(session, days: int = 30):
     return analyzer, meta
 
 
-def current_graph(days: int = 30):
-    """The calling bank's graph (see tenant_graph), for code without a request session."""
+NEIGHBOURHOOD_EDGE_LIMIT = int(os.getenv("GRAPH_NEIGHBOURHOOD_EDGES", "5000"))
+NEIGHBOURHOOD_FRONTIER_LIMIT = 500
+
+
+def account_graph(session, account_id: str, days: int = 30, hops: int = 2):
+    """An analyzer over the stored edges within ``hops`` of ``account_id`` (the calling bank's only).
+
+    What investigations need: fan-in/out, chains and rings around one account. A few indexed queries,
+    bounded by GRAPH_NEIGHBOURHOOD_EDGES, instead of rebuilding the bank's whole graph on every alert.
+    """
+    from datetime import timedelta
+
+    from sqlalchemy import or_
+
+    from .graph_network import FraudGraphAnalyzer
+
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    seen_nodes = {account_id}
+    frontier = {account_id}
+    edges: Dict[int, GraphEdge] = {}
+    for _ in range(max(1, hops)):
+        if not frontier or len(edges) >= NEIGHBOURHOOD_EDGE_LIMIT:
+            break
+        batch = list(frontier)[:NEIGHBOURHOOD_FRONTIER_LIMIT]
+        rows = session.exec(select(GraphEdge).where(
+            or_(GraphEdge.sender.in_(batch), GraphEdge.receiver.in_(batch)), GraphEdge.created_at >= since)
+            .order_by(GraphEdge.id.desc()).limit(NEIGHBOURHOOD_EDGE_LIMIT - len(edges))).all()
+        frontier = set()
+        for edge in rows:
+            edges[edge.id] = edge
+            for node in (edge.sender, edge.receiver):
+                if node not in seen_nodes:
+                    seen_nodes.add(node)
+                    frontier.add(node)
+    analyzer = FraudGraphAnalyzer()
+    for edge in sorted(edges.values(), key=lambda e: e.id):
+        analyzer.add_transaction(sender=edge.sender, receiver=edge.receiver, amount=edge.amount,
+                                 timestamp=edge.timestamp or edge.created_at, transaction_id=edge.transaction_id,
+                                 channel=edge.channel or "")
+    return analyzer
+
+
+def account_risk(account_id: str, days: int = 30, hops: int = 2) -> dict:
+    """Network risk of one account for code without a request session (worker, investigator tools)."""
     from sqlmodel import Session
 
     from .database import engine
 
     with Session(engine) as session:
-        return tenant_graph(session, days)[0]
+        return account_graph(session, account_id, days, hops).get_account_risk_from_graph(account_id)

@@ -904,6 +904,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         "location": txn_data["location"],
         "investigation_id": investigation_id,
         "hold": hold_data,
+        "tenant_id": current_tenant(),   # the worker investigates in this bank's context
     }
     if decision.score > rules["alert_publish_score"]:
         await broker.publish_event("sentinel.risk.alert", event)

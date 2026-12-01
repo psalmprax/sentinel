@@ -17,6 +17,16 @@ from pydantic import Field
 logger = logging.getLogger("sentinel.graph_agent_tool")
 
 
+def _neighbourhood(account_id: str, depth: int):
+    from sqlmodel import Session
+
+    from .database import engine
+    from .graph_store import account_graph
+
+    with Session(engine) as session:
+        return account_graph(session, account_id, hops=min(max(int(depth or 2), 1), 4) + 1)
+
+
 class GraphAgentTool(BaseTool):
     """
     Real-time graph traversal tool for autonomous agents.
@@ -35,11 +45,9 @@ class GraphAgentTool(BaseTool):
 
     async def _arun(self, operation: str, account_id: str = "", depth: int = 3, **kwargs) -> str:
         """Execute graph operations asynchronously."""
-        # Graph operations are CPU-bound in the in-memory analyzer; production
-        # deployments must provide a real graph backend before enabling this path.
+        # The account's stored neighbourhood (this bank's edges), within depth + 1 hops.
         try:
-            from .graph_store import current_graph
-            result = self._execute_operation(operation, account_id, depth, current_graph(), **kwargs)
+            result = self._execute_operation(operation, account_id, depth, _neighbourhood(account_id, depth), **kwargs)
             return self._format_result(result, operation, account_id)
         except Exception as e:
             logger.error(f"Graph tool async error: {str(e)}")
@@ -59,8 +67,7 @@ class GraphAgentTool(BaseTool):
             JSON string with analysis results
         """
         try:
-            from .graph_store import current_graph
-            result = self._execute_operation(operation, account_id, depth, current_graph(), **kwargs)
+            result = self._execute_operation(operation, account_id, depth, _neighbourhood(account_id, depth), **kwargs)
             return self._format_result(result, operation, account_id)
         except ImportError:
             logger.error("Graph analyzer is unavailable")

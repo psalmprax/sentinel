@@ -24,7 +24,38 @@ def _parse_action(value) -> Action:
         return legacy.get(str(value).upper(), Action.REVIEW)
 
 
+def _tenant_of(txn_id, hinted=None):
+    """The bank a payment belongs to: from the alert, else from the stored payment (read across banks)."""
+    if hinted:
+        return hinted
+    if not txn_id:
+        return None
+    from sqlmodel import select
+
+    with Session(engine) as session:
+        return session.exec(select(Transaction.tenant_id).where(Transaction.transaction_id == txn_id)
+                            .execution_options(skip_tenant_scope=True)).first()
+
+
 async def process_risk_alert(msg):
+    """Run the alert in its bank's context, so the investigation reads only that bank's data and its report
+    is visible to that bank (the worker has no request to take the bank from)."""
+    from .tenancy import reset_current_tenant, set_current_tenant
+
+    tenant = None
+    try:
+        payload = json.loads(msg.data.decode()).get("payload", {})
+        tenant = _tenant_of(payload.get("transaction_id"), payload.get("tenant_id"))
+    except Exception:   # malformed alerts are reported by the handler
+        pass
+    token = set_current_tenant(tenant)
+    try:
+        await _handle_risk_alert(msg)
+    finally:
+        reset_current_tenant(token)
+
+
+async def _handle_risk_alert(msg):
     try:
         data = json.loads(msg.data.decode())
     except (ValueError, UnicodeDecodeError):
