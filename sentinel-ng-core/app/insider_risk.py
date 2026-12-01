@@ -22,6 +22,7 @@ random or inferred data, and nothing here acts against an employee: it produces 
 """
 from __future__ import annotations
 
+import bisect
 import os
 import statistics
 from collections import Counter, defaultdict
@@ -164,27 +165,85 @@ def _local_hour(ts: str, zone: ZoneInfo) -> int:
     return datetime.fromisoformat(ts).astimezone(zone).hour
 
 
+class _Window:
+    """The window's events grouped by staff member, with the peer counts every score compares against:
+    built once, so listing every staff member costs one pass rather than one per person."""
+
+    def __init__(self, events: List[StaffEvent]):
+        self.by_staff: Dict[str, List[StaffEvent]] = defaultdict(list)
+        for e in events:
+            self.by_staff[e.staff_id].append(e)
+        self.lookups = Counter(e.staff_id for e in events if e.event_type == "customer_lookup")
+        self.overrides = Counter(e.staff_id for e in events if e.event_type == "override")
+        self.active = set(self.by_staff)
+        self._sorted: Dict[str, List[int]] = {}
+
+    def peer_median(self, counter: Counter, kind: str, staff_id: str) -> float:
+        """Median over active staff other than this one: sorted once per kind, then this person's value is
+        left out by index."""
+        values = self._sorted.get(kind)
+        if values is None:
+            values = self._sorted[kind] = sorted(counter.get(s, 0) for s in self.active)
+        skip = bisect.bisect_left(values, counter.get(staff_id, 0)) if staff_id in self.active else None
+        n = len(values) - (skip is not None)
+        if n <= 0:
+            return 0.0
+
+        def at(i: int) -> int:   # i-th value with `skip` removed
+            return values[i + 1] if skip is not None and i >= skip else values[i]
+
+        return float(at(n // 2)) if n % 2 else (at(n // 2 - 1) + at(n // 2)) / 2
+
+
 def leads(session: Session, days: int = 30, limit: int = 100) -> Dict[str, Any]:
-    """Staff with findings in the window, highest score first (one pass over the window's events)."""
+    """Staff with findings in the window, highest score first (one pass over the window's events).
+
+    Staff ids are unique only within a bank: a request without a bank (a platform operator) scores each bank
+    separately, in that bank's context, so profiles, peers and victims never mix banks."""
+    from .tenancy import current_tenant, reset_current_tenant, set_current_tenant
+
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    window = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
-    staff = {e.staff_id for e in window} | set(session.exec(
-        select(StaffProfile.staff_id).where(StaffProfile.watchlisted == True)).all())  # noqa: E712
-    scored = [score_staff(session, s, days, window=window) for s in sorted(staff)]
+    events = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
+    profiles = session.exec(select(StaffProfile)).all()
+    banks = {e.tenant_id for e in events} | {p.tenant_id for p in profiles}
+    if current_tenant() is not None or len(banks) <= 1:
+        groups = {current_tenant(): (events, profiles)}
+    else:
+        groups = {b: ([e for e in events if e.tenant_id == b], [p for p in profiles if p.tenant_id == b])
+                  for b in banks}
+    scored, active = [], 0
+    for bank, (bank_events, bank_profiles) in groups.items():
+        token = set_current_tenant(bank) if bank is not None and current_tenant() is None else None
+        try:
+            window = _Window(bank_events)
+            by_staff = {p.staff_id: p for p in bank_profiles}
+            staff = window.active | {s for s, p in by_staff.items() if p.watchlisted}
+            active += len(staff)
+            for s in sorted(staff):
+                result = score_staff(session, s, days, window=window, profile=by_staff.get(s))
+                if len(groups) > 1:
+                    result["tenant_id"] = bank
+                scored.append(result)
+        finally:
+            if token is not None:
+                reset_current_tenant(token)
     flagged = sorted((r for r in scored if r["risk_score"] > 0), key=lambda r: (-r["risk_score"], r["staff_id"]))
-    return {"window_days": days, "staff_with_activity": len(staff), "leads": flagged[:limit]}
+    return {"window_days": days, "staff_with_activity": active, "leads": flagged[:limit]}
 
 
-def score_staff(session: Session, staff_id: str, days: int = 30, window: Optional[List[StaffEvent]] = None
-                ) -> Dict[str, Any]:
+_NO_PROFILE = object()
+
+
+def score_staff(session: Session, staff_id: str, days: int = 30, window: Optional[_Window] = None,
+                profile: Any = _NO_PROFILE) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     since = (now - timedelta(days=days)).isoformat()
     victim_days = int(os.getenv("INSIDER_VICTIM_DAYS", "14"))
     bulk = int(os.getenv("INSIDER_BULK_EXPORT_RECORDS", "500"))
 
     if window is None:
-        window = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
-    mine = [e for e in window if e.staff_id == staff_id]
+        window = _Window(session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all())
+    mine = window.by_staff.get(staff_id, [])
     findings: List[Dict[str, Any]] = []
 
     def add(code: str, **evidence):
@@ -211,18 +270,11 @@ def score_staff(session: Session, staff_id: str, days: int = 30, window: Optiona
         add("TOUCHED_THEN_DEFRAUDED", accounts=hits)
 
     # Peer comparisons (staff with any activity in the window)
-    lookups = Counter(e.staff_id for e in window if e.event_type == "customer_lookup")
-    overrides = Counter(e.staff_id for e in window if e.event_type == "override")
-    active_staff = {e.staff_id for e in window}
-
-    def peer_median(counter: Counter) -> float:
-        values = [counter.get(s, 0) for s in active_staff if s != staff_id]
-        return statistics.median(values) if values else 0.0
-
-    med = peer_median(lookups)
+    lookups, overrides = window.lookups, window.overrides
+    med = window.peer_median(lookups, "lookups", staff_id)
     if lookups[staff_id] >= 50 and med > 0 and lookups[staff_id] >= 5 * med:
         add("LOOKUP_VOLUME_ANOMALY", lookups=lookups[staff_id], peer_median=med)
-    med = peer_median(overrides)
+    med = window.peer_median(overrides, "overrides", staff_id)
     if overrides[staff_id] >= 5 and overrides[staff_id] >= 3 * max(med, 1):
         add("OVERRIDE_ANOMALY", overrides=overrides[staff_id], peer_median=med)
 
@@ -237,7 +289,8 @@ def score_staff(session: Session, staff_id: str, days: int = 30, window: Optiona
     if len(mine) >= 5 and len(off) / len(mine) >= 0.2:
         add("OFF_HOURS_ACCESS", off_hours=len(off), total=len(mine), timezone=str(zone))
 
-    profile = _profile(session, staff_id)
+    if profile is _NO_PROFILE:
+        profile = _profile(session, staff_id)
     linked = set((profile.linked_accounts or "").split(",")) - {""} if profile else set()
     own = [e for e in mine if e.account_id in linked]
     if own:
@@ -275,7 +328,7 @@ def open_case(session: Session, staff_id: str, days: int = 30, actor: Optional[s
     marker = f"insider:{staff_id}"
     existing = session.exec(select(FraudCase).where(
         FraudCase.title == f"Insider risk: staff {staff_id}",
-        FraudCase.status.in_([CaseStatus.OPEN.value, CaseStatus.IN_PROGRESS.value]))).first()
+        FraudCase.status.in_([CaseStatus.OPEN.value, CaseStatus.IN_PROGRESS.value, CaseStatus.PENDING.value]))).first()
     if existing:
         return {"case_id": existing.case_id, "created": False, "staff_id": staff_id}
     lines = [f"{marker} | score {result['risk_score']} ({result['status']}) over {days} days, {result['events']} events"]
@@ -287,6 +340,7 @@ def open_case(session: Session, staff_id: str, days: int = 30, actor: Optional[s
         description="\n".join(lines)[:8000],
         priority=(CasePriority.HIGH if result["status"] == "FLAGGED" else CasePriority.MEDIUM).value,
         created_by=actor,
+        restricted=True,     # names an employee: admins only, like the leads themselves
     )
     session.add(case)
     session.commit()

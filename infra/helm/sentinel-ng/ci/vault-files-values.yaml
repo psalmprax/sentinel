@@ -1,6 +1,6 @@
 # Secrets from Vault / a KMS-backed store through the Secrets Store CSI driver; external NATS; no edge.
 secrets:
-  existingSecret: sentinel-secrets
+  existingSecret: ""
   mode: files
   filesVolume:
     csi:
@@ -10,6 +10,9 @@ secrets:
         secretProviderClass: sentinel
   extraKeys:
     ONBOARDING_HASH_KEY_PREVIOUS: onboarding-hash-key-previous
+serviceAccount:
+  create: false
+  name: sentinel-vault        # bound to the SecretProviderClass
 natsUrl: "tls://nats.messaging:4222"
 nats:
   enabled: false

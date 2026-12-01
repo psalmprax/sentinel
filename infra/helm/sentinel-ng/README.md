@@ -3,6 +3,8 @@
 Installs the core API, the worker, the Go edge, the gateway and the console, runs database migrations before
 each install and upgrade, and (optionally) NATS JetStream with its consumer-lag exporter. PostgreSQL and Redis
 are external: a managed service, or `infra/k8s/postgres.yaml` / `redis.yaml` with `infra/k8s/pgbouncer.yaml`.
+Pods carry the `app` labels the plain manifests' network policies select on (`sentinel-backend`, `sentinel-worker`,
+`sentinel-go`, `nats`...), so the chart works with `infra/k8s/postgres.yaml`, `pgbouncer.yaml` and their policies.
 The plain manifests in `infra/k8s` are what CI deploys and exercises end to end in production mode
 (`infra/ci/kind-smoke.sh`); this chart renders the same workloads and is linted, rendered and schema-checked
 in CI with `ci/*.yaml`.

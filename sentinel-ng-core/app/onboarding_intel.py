@@ -46,6 +46,34 @@ class OnboardingRecord(SQLModel, table=True):
     flags: str = Field(default="", max_length=1000)
     created_at: str = Field(default_factory=lambda: _now().isoformat(), index=True)
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    # During an ONBOARDING_HASH_KEY rotation, the identity's hash under the previous key too: it ties this
+    # person's old and new hashes together, so they count as one identity across the rotation.
+    identity_hash_previous: Optional[str] = Field(default=None, index=True, max_length=64)
+
+
+def _distinct_people(pairs, own) -> int:
+    """Distinct identities among (identity_hash, identity_hash_previous) rows, excluding the applicant
+    (whose hashes under every key are ``own``): hashes tied by an alias are one person."""
+    parent: Dict[str, str] = {}
+
+    def find(x: str) -> str:
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        parent[find(a)] = find(b)
+
+    own = [h for h in own if h]
+    for h in own[1:]:
+        union(own[0], h)
+    for identity, previous in pairs:
+        find(identity)
+        if previous:
+            union(identity, previous)
+    excluded = {find(h) for h in own}
+    return len({find(identity) for identity, _ in pairs} - excluded)
 
 
 THRESHOLDS = {
@@ -120,18 +148,18 @@ def assess(session: Session, id_type: str, id_number: str, phone: Optional[str],
         if openings >= THRESHOLDS["identity_openings"]:
             flags.append("IDENTITY_REPEAT_OPENINGS")
     if device_id:
-        identities = set(session.exec(select(OnboardingRecord.identity_hash).where(
-            OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= month)).all())
-        if len(identities - set(ident_hs)) >= THRESHOLDS["device_identities"]:
+        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.identity_hash_previous).where(
+            OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= month)).all()
+        if _distinct_people(pairs, ident_hs) >= THRESHOLDS["device_identities"]:
             flags.append("DEVICE_SHARED_IDENTITIES")
         burst = session.exec(select(func.count()).select_from(OnboardingRecord).where(
             OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= day)).one()
         if burst >= THRESHOLDS["device_burst"]:
             flags.append("DEVICE_OPENING_BURST")
     if phone_h:
-        identities = set(session.exec(select(OnboardingRecord.identity_hash).where(
-            OnboardingRecord.phone_hash.in_(phone_hs), OnboardingRecord.created_at >= month)).all())
-        if len(identities - set(ident_hs)) >= THRESHOLDS["phone_identities"]:
+        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.identity_hash_previous).where(
+            OnboardingRecord.phone_hash.in_(phone_hs), OnboardingRecord.created_at >= month)).all()
+        if _distinct_people(pairs, ident_hs) >= THRESHOLDS["phone_identities"]:
             flags.append("PHONE_SHARED_IDENTITIES")
     for hit in consortium.lookup([("device", device_id, "device"), ("phone", phone, "phone")]):
         if hit["score"] >= 25:
@@ -144,7 +172,9 @@ def record(session: Session, id_type: str, id_number: str, phone: Optional[str],
     """Store the opening; with an account, also its opening date for the inbound mule checks."""
     from .payment_controls import PaymentPreference
 
-    row = OnboardingRecord(account_id=account_id, id_type=id_type, identity_hash=pseudonym(id_type, id_number) or "",
+    hashes = pseudonyms(id_type, id_number)
+    row = OnboardingRecord(account_id=account_id, id_type=id_type, identity_hash=(hashes or [""])[0],
+                           identity_hash_previous=hashes[1] if len(hashes) > 1 else None,
                            phone_hash=pseudonym("phone", phone),
                            device_id=device_id, ip_address=ip_address, score=score, flags=",".join(flags)[:1000])
     session.add(row)

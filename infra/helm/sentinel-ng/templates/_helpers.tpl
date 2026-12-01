@@ -147,10 +147,10 @@ the edge read at start-up (app/secret_files.py, secretfiles.go) - for Vault Agen
 {{- end }}
 {{- end }}
 
-{{- define "sentinel.podSecurity" -}}
+{{/* Pod settings without a service account: the migrations hook runs before the release's account exists. */}}
+{{- define "sentinel.podCommon" -}}
 securityContext:
   {{- toYaml .Values.podSecurityContext | nindent 2 }}
-serviceAccountName: {{ include "sentinel.serviceAccountName" . }}
 automountServiceAccountToken: false
 {{- with .Values.imagePullSecrets }}
 imagePullSecrets:
@@ -164,6 +164,21 @@ nodeSelector:
 tolerations:
   {{- toYaml . | nindent 2 }}
 {{- end }}
+{{- end }}
+
+{{- define "sentinel.podSecurity" -}}
+{{ include "sentinel.podCommon" . }}
+serviceAccountName: {{ include "sentinel.serviceAccountName" . }}
+{{- end }}
+
+{{/*
+Pod labels: the component's selector labels plus the "app" label the plain manifests' network policies select
+on (infra/k8s/pgbouncer.yaml, networkpolicy.yaml), so the chart works with those PostgreSQL, PgBouncer and
+NATS manifests: (dict "root" $ "component" "backend" "app" "sentinel-backend")
+*/}}
+{{- define "sentinel.podLabels" -}}
+{{ include "sentinel.selector" . }}
+app: {{ .app }}
 {{- end }}
 
 {{/* One-host spreading for a component: (dict "root" $ "component" "backend") */}}

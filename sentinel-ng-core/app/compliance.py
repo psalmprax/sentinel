@@ -99,6 +99,8 @@ def retention_policy() -> Dict[str, Any]:
         "access_events_days": int(os.getenv("ACCESS_EVENT_RETENTION_DAYS", "180")),
         "staff_activity_days": int(os.getenv("STAFF_ACTIVITY_RETENTION_DAYS", "730")),
         "media_verification_days": int(os.getenv("MEDIA_VERIFICATION_RETENTION_DAYS", "180")),
+        # Identifier links not seen again in this long; this also clears hashes made with a retired pepper
+        "entity_links_days": int(os.getenv("ENTITY_LINK_RETENTION_DAYS", "730")),
         "legal_hold": ["confirmed fraud (reversed investigations, approved disputes)",
                        "open investigations", "open disputes"],
         "never_purged": ["audit log (hash-chained evidence)"],
@@ -140,10 +142,15 @@ def run_retention(session: Session, dry_run: bool = True, days: int = None, sign
 
     media_cutoff = (now - timedelta(days=policy["media_verification_days"])).isoformat()
     media = session.exec(select(MediaVerification).where(MediaVerification.created_at < media_cutoff)).all()
+    from .entity_resolution import EntityLink
+
+    links_cutoff = (now - timedelta(days=policy["entity_links_days"])).isoformat()
+    links = session.exec(select(EntityLink).where(EntityLink.last_seen < links_cutoff)).all()
 
     result = {"dry_run": dry_run, "cutoff": cutoff, "signal_cutoff": signal_cutoff,
               "transactions": len(purge), "on_legal_hold": len(old_ids & held), "session_signals": len(signals),
-              "access_events": len(access), "staff_events": len(staff), "media_verifications": len(media)}
+              "access_events": len(access), "staff_events": len(staff), "media_verifications": len(media),
+              "entity_links": len(links)}
     if dry_run:
         return result
 
@@ -158,7 +165,7 @@ def run_retention(session: Session, dry_run: bool = True, days: int = None, sign
         for row in session.exec(select(Transaction).where(Transaction.transaction_id.in_(chunk))).all():
             session.delete(row)
         session.commit()
-    for row in [*signals, *access, *staff, *media]:
+    for row in [*signals, *access, *staff, *media, *links]:
         session.delete(row)
     session.commit()
     logger.info("Retention purge removed %d transactions and %d session signal batches", len(purge), len(signals))

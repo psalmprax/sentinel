@@ -19,10 +19,15 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "sentinel.selector" (dict "root" . "component" "migrate") | nindent 8 }}
+        {{- include "sentinel.podLabels" (dict "root" . "component" "migrate" "app" "sentinel-backend") | nindent 8 }}
     spec:
       restartPolicy: Never
-      {{- include "sentinel.podSecurity" . | nindent 6 }}
+      {{- include "sentinel.podCommon" . | nindent 6 }}
+      {{- /* A pre-existing account (create=false) exists before the hook: keep it (CSI secrets may be bound to
+           it). One the chart creates does not exist yet on install, so the hook uses the default account. */}}
+      {{- if and (not .Values.serviceAccount.create) .Values.serviceAccount.name }}
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- end }}
       containers:
       - name: alembic
         image: {{ include "sentinel.image" (dict "root" . "name" "backend") }}
