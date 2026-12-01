@@ -29,17 +29,43 @@ def _parse_action(value) -> Action:
         return legacy.get(str(value).upper(), Action.REVIEW)
 
 
+_UNRESOLVED = object()
+
+
 def _tenant_of(txn_id, hinted=None):
-    """The bank a payment belongs to: from the alert, else from the stored payment (read across banks)."""
+    """The bank a payment belongs to: from the alert, else from the stored payment (read across banks).
+    _UNRESOLVED when neither says (an edge alert for a payment the core has not stored)."""
     if hinted:
         return hinted
     if not txn_id:
-        return None
+        return _UNRESOLVED
     from sqlmodel import select
 
     with Session(engine) as session:
-        return session.exec(select(Transaction.tenant_id).where(Transaction.transaction_id == txn_id)
-                            .execution_options(skip_tenant_scope=True)).first()
+        row = session.exec(select(Transaction.tenant_id).where(Transaction.transaction_id == txn_id)
+                           .execution_options(skip_tenant_scope=True)).first()
+        found = row is not None or session.exec(
+            select(Transaction.transaction_id).where(Transaction.transaction_id == txn_id)
+            .execution_options(skip_tenant_scope=True)).first() is not None
+    return row if found else _UNRESOLVED
+
+
+_banks_cache = {"at": 0.0, "value": False}
+
+
+def _serves_several_banks() -> bool:
+    """Whether any API key belongs to a bank (multi-bank deployment); read at most once a minute."""
+    if time.monotonic() - _banks_cache["at"] < 60:
+        return _banks_cache["value"]
+    from sqlmodel import select
+
+    from .api_key_manager import APIKey
+
+    with Session(engine) as session:
+        value = session.exec(select(APIKey.id).where(APIKey.tenant_id.is_not(None))
+                             .execution_options(skip_tenant_scope=True)).first() is not None
+    _banks_cache.update(at=time.monotonic(), value=value)
+    return value
 
 
 async def process_risk_alert(msg):
@@ -52,7 +78,14 @@ async def process_risk_alert(msg):
         payload = json.loads(msg.data.decode()).get("payload", {})
         tenant = _tenant_of(payload.get("transaction_id"), payload.get("tenant_id"))
     except Exception:   # malformed alerts are reported by the handler
-        pass
+        payload = {}
+    if tenant is _UNRESOLVED:
+        if payload.get("transaction_id") and _serves_several_banks():
+            # Investigating with no bank would let the agents read every bank's data
+            logger.error("Risk alert for %s names no bank and its payment is not stored; not investigated "
+                         "(set EDGE_TENANT_ID on edges that serve one bank)", payload.get("transaction_id"))
+            return
+        tenant = None
     token = set_current_tenant(tenant)
     try:
         await _handle_risk_alert(msg)

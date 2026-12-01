@@ -267,11 +267,13 @@ class CaseManagementService:
             session.commit()
         return True
 
-    def get_stats(self, tenant_id: Optional[str] = None) -> dict:
+    def get_stats(self, tenant_id: Optional[str] = None, include_restricted: bool = True) -> dict:
         def count(*conditions) -> int:
             query = select(func.count()).select_from(FraudCase)
             if tenant_id:
                 query = query.where(FraudCase.tenant_id == tenant_id)
+            if not include_restricted:
+                query = query.where(FraudCase.restricted == False)  # noqa: E712
             for condition in conditions:
                 query = query.where(condition)
             return int(session.exec(query).one())

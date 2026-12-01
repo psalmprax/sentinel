@@ -10,6 +10,9 @@ secrets:
         secretProviderClass: sentinel
   extraKeys:
     ONBOARDING_HASH_KEY_PREVIOUS: onboarding-hash-key-previous
+serviceAccount:
+  create: false
+  name: sentinel-vault        # bound to the SecretProviderClass
 natsUrl: "tls://nats.messaging:4222"
 nats:
   enabled: false

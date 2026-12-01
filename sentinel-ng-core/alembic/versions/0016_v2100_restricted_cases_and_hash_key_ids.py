@@ -1,4 +1,4 @@
-"""v2.10.0: insider cases restricted to admins; onboarding hashes record which key made them
+"""v2.10.0: insider cases restricted to admins; onboarding keeps the previous-key identity hash during a rotation
 
 Revision ID: 0016_v2100
 Revises: 0015_v2100
@@ -25,13 +25,15 @@ def upgrade() -> None:
                .bindparams(sa.bindparam("yes", True, type_=sa.Boolean())))
 
     with op.batch_alter_table('onboardingrecord', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('hash_key_id', sqlmodel.sql.sqltypes.AutoString(length=8), nullable=True))
+        batch_op.add_column(sa.Column('identity_hash_previous', sqlmodel.sql.sqltypes.AutoString(length=64), nullable=True))
+        batch_op.create_index(batch_op.f('ix_onboardingrecord_identity_hash_previous'), ['identity_hash_previous'], unique=False)
 
 
 
 def downgrade() -> None:
     with op.batch_alter_table('onboardingrecord', schema=None) as batch_op:
-        batch_op.drop_column('hash_key_id')
+        batch_op.drop_index(batch_op.f('ix_onboardingrecord_identity_hash_previous'))
+        batch_op.drop_column('identity_hash_previous')
 
     with op.batch_alter_table('fraud_case', schema=None) as batch_op:
         batch_op.drop_column('restricted')

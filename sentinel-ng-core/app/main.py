@@ -1179,6 +1179,11 @@ async def create_liveness_challenge(account_id: str):
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+# The provider completed the check and judged the face not live (Rekognition below LIVENESS_MIN_CONFIDENCE).
+# Rekognition's FAILED status is a session that did not complete, not a verdict.
+liveness_negative_verdicts = frozenset({"LIVENESS_CONFIDENCE_TOO_LOW"})
+
+
 @app.post("/v1/identity/liveness/verify", dependencies=[Depends(get_api_key)], tags=["Identity"])
 async def verify_liveness(challenge_id: str, payload: str = "", signature: str = "",
                           session: Session = Depends(get_session)):
@@ -1191,7 +1196,7 @@ async def verify_liveness(challenge_id: str, payload: str = "", signature: str =
     result = await run_in_threadpool(liveness_service.verify, challenge_id, payload, signature)
     # Only a verdict counts in scoring: a pass, or the provider saying the face was not live. A malformed or
     # unsigned attestation, an expired challenge or a provider outage says nothing about the customer.
-    if account_id and (result["ok"] or result["message"] == "LIVENESS_FAILED"):
+    if account_id and (result["ok"] or result["message"] in liveness_negative_verdicts):
         await run_in_threadpool(media_verification.record, session, "liveness", bool(result["ok"]),
                                 account_id=account_id, provider=liveness_service.provider)
     if not result["ok"]:

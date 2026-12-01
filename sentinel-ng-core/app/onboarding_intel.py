@@ -46,23 +46,34 @@ class OnboardingRecord(SQLModel, table=True):
     flags: str = Field(default="", max_length=1000)
     created_at: str = Field(default_factory=lambda: _now().isoformat(), index=True)
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
-    # Fingerprint of the ONBOARDING_HASH_KEY that made the hashes (2.10): during a key rotation the same
-    # person has an old and a new hash, so identities are only counted against hashes made with one key.
-    hash_key_id: Optional[str] = Field(default=None, max_length=8)
+    # During an ONBOARDING_HASH_KEY rotation, the identity's hash under the previous key too: it ties this
+    # person's old and new hashes together, so they count as one identity across the rotation.
+    identity_hash_previous: Optional[str] = Field(default=None, index=True, max_length=64)
 
 
-def hash_key_id() -> str:
-    """Short fingerprint of the current hashing key (not the key; safe to store)."""
-    return hashlib.sha256(b"key-id:" + _key()).hexdigest()[:8]
+def _distinct_people(pairs, own) -> int:
+    """Distinct identities among (identity_hash, identity_hash_previous) rows, excluding the applicant
+    (whose hashes under every key are ``own``): hashes tied by an alias are one person."""
+    parent: Dict[str, str] = {}
 
+    def find(x: str) -> str:
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
 
-def _distinct_identities(pairs, exclude) -> int:
-    """Most distinct identities hashed with any one key (older rows, without one, form their own group)."""
-    groups: Dict[Optional[str], set] = {}
-    for identity, key_id in pairs:
-        if identity not in exclude:
-            groups.setdefault(key_id, set()).add(identity)
-    return max((len(g) for g in groups.values()), default=0)
+    def union(a: str, b: str) -> None:
+        parent[find(a)] = find(b)
+
+    own = [h for h in own if h]
+    for h in own[1:]:
+        union(own[0], h)
+    for identity, previous in pairs:
+        find(identity)
+        if previous:
+            union(identity, previous)
+    excluded = {find(h) for h in own}
+    return len({find(identity) for identity, _ in pairs} - excluded)
 
 
 THRESHOLDS = {
@@ -137,18 +148,18 @@ def assess(session: Session, id_type: str, id_number: str, phone: Optional[str],
         if openings >= THRESHOLDS["identity_openings"]:
             flags.append("IDENTITY_REPEAT_OPENINGS")
     if device_id:
-        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.hash_key_id).where(
+        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.identity_hash_previous).where(
             OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= month)).all()
-        if _distinct_identities(pairs, set(ident_hs)) >= THRESHOLDS["device_identities"]:
+        if _distinct_people(pairs, ident_hs) >= THRESHOLDS["device_identities"]:
             flags.append("DEVICE_SHARED_IDENTITIES")
         burst = session.exec(select(func.count()).select_from(OnboardingRecord).where(
             OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= day)).one()
         if burst >= THRESHOLDS["device_burst"]:
             flags.append("DEVICE_OPENING_BURST")
     if phone_h:
-        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.hash_key_id).where(
+        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.identity_hash_previous).where(
             OnboardingRecord.phone_hash.in_(phone_hs), OnboardingRecord.created_at >= month)).all()
-        if _distinct_identities(pairs, set(ident_hs)) >= THRESHOLDS["phone_identities"]:
+        if _distinct_people(pairs, ident_hs) >= THRESHOLDS["phone_identities"]:
             flags.append("PHONE_SHARED_IDENTITIES")
     for hit in consortium.lookup([("device", device_id, "device"), ("phone", phone, "phone")]):
         if hit["score"] >= 25:
@@ -161,8 +172,10 @@ def record(session: Session, id_type: str, id_number: str, phone: Optional[str],
     """Store the opening; with an account, also its opening date for the inbound mule checks."""
     from .payment_controls import PaymentPreference
 
-    row = OnboardingRecord(account_id=account_id, id_type=id_type, identity_hash=pseudonym(id_type, id_number) or "",
-                           phone_hash=pseudonym("phone", phone), hash_key_id=hash_key_id(),
+    hashes = pseudonyms(id_type, id_number)
+    row = OnboardingRecord(account_id=account_id, id_type=id_type, identity_hash=(hashes or [""])[0],
+                           identity_hash_previous=hashes[1] if len(hashes) > 1 else None,
+                           phone_hash=pseudonym("phone", phone),
                            device_id=device_id, ip_address=ip_address, score=score, flags=",".join(flags)[:1000])
     session.add(row)
     if account_id:

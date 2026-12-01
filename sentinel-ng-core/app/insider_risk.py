@@ -196,14 +196,39 @@ class _Window:
 
 
 def leads(session: Session, days: int = 30, limit: int = 100) -> Dict[str, Any]:
-    """Staff with findings in the window, highest score first (one pass over the window's events)."""
+    """Staff with findings in the window, highest score first (one pass over the window's events).
+
+    Staff ids are unique only within a bank: a request without a bank (a platform operator) scores each bank
+    separately, in that bank's context, so profiles, peers and victims never mix banks."""
+    from .tenancy import current_tenant, reset_current_tenant, set_current_tenant
+
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    window = _Window(session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all())
-    profiles = {p.staff_id: p for p in session.exec(select(StaffProfile)).all()}
-    staff = window.active | {s for s, p in profiles.items() if p.watchlisted}
-    scored = [score_staff(session, s, days, window=window, profile=profiles.get(s)) for s in sorted(staff)]
+    events = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
+    profiles = session.exec(select(StaffProfile)).all()
+    banks = {e.tenant_id for e in events} | {p.tenant_id for p in profiles}
+    if current_tenant() is not None or len(banks) <= 1:
+        groups = {current_tenant(): (events, profiles)}
+    else:
+        groups = {b: ([e for e in events if e.tenant_id == b], [p for p in profiles if p.tenant_id == b])
+                  for b in banks}
+    scored, active = [], 0
+    for bank, (bank_events, bank_profiles) in groups.items():
+        token = set_current_tenant(bank) if bank is not None and current_tenant() is None else None
+        try:
+            window = _Window(bank_events)
+            by_staff = {p.staff_id: p for p in bank_profiles}
+            staff = window.active | {s for s, p in by_staff.items() if p.watchlisted}
+            active += len(staff)
+            for s in sorted(staff):
+                result = score_staff(session, s, days, window=window, profile=by_staff.get(s))
+                if len(groups) > 1:
+                    result["tenant_id"] = bank
+                scored.append(result)
+        finally:
+            if token is not None:
+                reset_current_tenant(token)
     flagged = sorted((r for r in scored if r["risk_score"] > 0), key=lambda r: (-r["risk_score"], r["staff_id"]))
-    return {"window_days": days, "staff_with_activity": len(staff), "leads": flagged[:limit]}
+    return {"window_days": days, "staff_with_activity": active, "leads": flagged[:limit]}
 
 
 _NO_PROFILE = object()

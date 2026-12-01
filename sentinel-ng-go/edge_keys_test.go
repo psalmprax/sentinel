@@ -98,3 +98,14 @@ func TestDatabaseURLGetsAConnectTimeout(t *testing.T) {
 		t.Fatalf("host %q", host)
 	}
 }
+
+func TestAlertsCarryTheEdgesBank(t *testing.T) {
+	t.Setenv("EDGE_TENANT_ID", "BANK-A")
+	if got := alertPayload(Transaction{TransactionID: "T1"}, RiskAssessment{TransactionID: "T1"})["tenant_id"]; got != "BANK-A" {
+		t.Fatalf("tenant_id %v", got)
+	}
+	t.Setenv("EDGE_TENANT_ID", "")
+	if _, ok := alertPayload(Transaction{}, RiskAssessment{})["tenant_id"]; ok {
+		t.Fatal("an unscoped edge must not name a bank")
+	}
+}

@@ -19,7 +19,7 @@ cluster test, and console screens and SDK calls for every 2.9 capability.
    - 0014: `media_verification` (vendor verdicts on faces and voices).
    - 0015: `access_event` keeps the decision, score and reasons.
    - 0016: `fraud_case.restricted` (insider cases, admins only; existing ones are marked) and
-     `onboardingrecord.hash_key_id`.
+     `onboardingrecord.identity_hash_previous`.
 2. **Go edge per bank.** Set `EDGE_TENANT_ID` on an edge that serves one bank (empty: unscoped, as before).
 3. **Model artifacts removed.** The seven `/v1/admin/model-artifacts` routes and the legacy ensemble are gone;
    only the champion promoted under `/v1/admin/models` scores, and `/v1/explain` no longer reports the ensemble.
@@ -40,18 +40,25 @@ cluster test, and console screens and SDK calls for every 2.9 capability.
 - **Bank isolation in the worker and the agents.** The standalone worker never installed the per-bank query
   filters (only the API did), so setting the alert's bank had no effect and its investigations read every bank's
   data. The council's agents ran in a thread that dropped the bank context. Both now run scoped
-  (`tenancy.in_thread`).
+  (`tenancy.in_thread`). Edge alerts name the edge's bank (`EDGE_TENANT_ID`); on a multi-bank platform an alert
+  whose bank cannot be established is logged and not investigated. Platform-wide insider leads score each bank
+  separately.
 - **Insider cases** were readable with a read-only key through `/v1/cases`; they are now restricted to admins on
-  every case route, and a case moved to Pending is still the open one for that employee.
+  every case route and left out of the case counts, and a case moved to Pending is still the open one for that
+  employee.
 - Access checks stored their decision on the newest event of the account (a concurrent check could take it)
   and without the final reasons (`ACCOUNT_FROZEN`, `NO_SAFE_STEP_UP`); each check now keeps its own.
 - A failed database read of the FATF lists fell back to the built-in ones for a minute; the last lists read are
   kept. Recorded media verdicts: every kind counts (a row limit could hide a deepfake), inflows check the
-  receiving customer, and only real liveness verdicts count (not malformed attestations or provider errors).
+  receiving customer, and only real liveness verdicts count (a completed check below the confidence threshold;
+  not malformed attestations, unfinished sessions or provider errors).
 - Hashing-key rotation: entity links keep both hash versions while a previous pepper is configured, so accounts
-  still cluster; onboarding counts identities per key, so one person hashed with both keys is one identity.
+  still cluster, and links not seen for `ENTITY_LINK_RETENTION_DAYS` (730) are deleted by retention; during a
+  rotation, openings also store the identity's hash under the previous key, so one person is one identity and
+  different people stay different.
 - `sentinel_decisions_total` counts stored live decisions only, not shadow replays or bulk what-ifs.
-- Helm: the migrations hook no longer needs the release's service account (it did not exist yet on install);
+- Helm: the migrations hook no longer needs a service account the chart creates (it did not exist yet on
+  install), and keeps a pre-existing named one;
   file-mounted secrets no longer require chart-made Secret values; pods carry the `app` labels the plain
   PostgreSQL, PgBouncer and NATS policies select on. The cluster test fails if network policy is not enforced.
 - One account number at two banks was one customer: a freeze, payment preferences, behaviour profile or

@@ -58,8 +58,9 @@ def _priority(value: Optional[str]) -> Optional[CasePriority]:
 
 # NOTE: static paths must be declared before "/{case_id}" or they are shadowed.
 @router.get("/stats/summary")
-def get_case_stats(tenant_id: Optional[str] = None):
-    return case_service.get_stats(tenant_id=tenant_id)
+def get_case_stats(request: Request, tenant_id: Optional[str] = None):
+    # Counts would reveal a restricted (insider) case's existence, status and priority to non-admins
+    return case_service.get_stats(tenant_id=tenant_id, include_restricted=_admin(request))
 
 
 @router.post("/", status_code=201)

@@ -181,15 +181,82 @@ def test_links_still_match_across_a_pepper_rotation(monkeypatch):
     assert b in svc.get_cluster(tenant_free_a)["linked_accounts"]
 
 
-def test_one_person_hashed_with_two_keys_is_one_identity(monkeypatch):
+def test_rotation_counts_people_not_hashes(monkeypatch):
     from app import onboarding_intel as oi
 
+    old, new = "old-key-" + "a" * 32, "new-key-" + "b" * 32
     device = _id("DEV")
     with Session(engine) as s:
-        monkeypatch.setenv("ONBOARDING_HASH_KEY", "old-key-" + "a" * 32)
-        oi.record(s, "NG_BVN", "22200000001", None, device, None, 0.0, [])
-        monkeypatch.setenv("ONBOARDING_HASH_KEY", "new-key-" + "b" * 32)
-        monkeypatch.setenv("ONBOARDING_HASH_KEY_PREVIOUS", "old-key-" + "a" * 32)
-        oi.record(s, "NG_BVN", "22200000001", None, device, None, 0.0, [])
+        monkeypatch.setenv("ONBOARDING_HASH_KEY", old)
+        oi.record(s, "NG_BVN", "22200000001", None, device, None, 0.0, [])      # person X, old key only
+        monkeypatch.setenv("ONBOARDING_HASH_KEY", new)
+        monkeypatch.setenv("ONBOARDING_HASH_KEY_PREVIOUS", old)
+        oi.record(s, "NG_BVN", "22200000001", None, device, None, 0.0, [])      # X again, during the rotation
         _, flags = oi.assess(s, "NG_BVN", "22200000099", None, device)
-    assert "DEVICE_SHARED_IDENTITIES" not in flags
+        assert "DEVICE_SHARED_IDENTITIES" not in flags, "one person under two keys counted twice"
+        oi.record(s, "NG_BVN", "22200000002", None, device, None, 0.0, [])      # person Y, new key
+        _, flags = oi.assess(s, "NG_BVN", "22200000099", None, device)
+        assert "DEVICE_SHARED_IDENTITIES" in flags, "two people across a rotation counted as one"
+
+
+def test_case_counts_leave_out_restricted_cases():
+    tenant = _id("BK")
+    admin, _, _ = _insider_case(tenant)
+    reader = _key(tenant, scopes="read,write")
+    assert client.get("/v1/cases/stats/summary", headers=admin).json()["total"] >= 1
+    assert client.get("/v1/cases/stats/summary", headers=reader).json()["total"] == 0
+
+
+def test_an_alert_with_no_bank_is_not_investigated_when_several_banks_share_the_platform(monkeypatch):
+    import json as _json
+
+    from app import worker
+
+    _key(_id("BK"))   # a bank key: a multi-bank deployment
+    worker._banks_cache["at"] = 0.0
+    ran = []
+
+    async def handle(msg):
+        ran.append(msg)
+
+    monkeypatch.setattr(worker, "_handle_risk_alert", handle)
+
+    class Msg:
+        data = _json.dumps({"payload": {"transaction_id": _id("EDGE-ONLY"), "risk_score": 90}}).encode()
+        subject = "sentinel.risk.alert"
+
+    asyncio.run(worker.process_risk_alert(Msg()))
+    assert ran == []
+    Msg.data = _json.dumps({"payload": {"transaction_id": _id("EDGE-ONLY"), "risk_score": 90,
+                                        "tenant_id": "BANK-A"}}).encode()
+    asyncio.run(worker.process_risk_alert(Msg()))
+    assert len(ran) == 1
+
+
+def test_platform_leads_score_each_bank_on_its_own():
+    a, b = _id("BA"), _id("BB")
+    admin_a, admin_b = _key(a, scopes="admin,read,write"), _key(b, scopes="admin,read,write")
+    staff = _id("SAME")      # the same staff id at two banks: different people
+    client.put(f"/v1/staff/{staff}/profile", json={"watchlisted": True}, headers=admin_a)
+    client.put(f"/v1/staff/{staff}/profile", json={"watchlisted": False}, headers=admin_b)
+    leads = [x for x in client.get("/v1/insider-leads", headers=MASTER).json()["leads"] if x["staff_id"] == staff]
+    assert [x.get("tenant_id") for x in leads] == [a]
+
+
+def test_a_low_confidence_face_is_a_verdict_an_unfinished_session_is_not():
+    from app.main import liveness_negative_verdicts
+
+    assert "LIVENESS_CONFIDENCE_TOO_LOW" in liveness_negative_verdicts
+    assert not {"LIVENESS_FAILED", "LIVENESS_NOT_COMPLETE", "INVALID_ATTESTATION_PAYLOAD"} & liveness_negative_verdicts
+
+
+def test_retention_clears_links_not_seen_for_two_years():
+    from app.compliance import run_retention
+    from app.entity_resolution import EntityLink
+
+    stale = (datetime.now(timezone.utc) - timedelta(days=800)).isoformat()
+    acct = _id("ACC")
+    with Session(engine) as s:
+        s.add(EntityLink(account_id=acct, identifier_type="PHONE", identifier_value=_id("h"), last_seen=stale))
+        s.commit()
+        assert run_retention(s, dry_run=True)["entity_links"] >= 1
