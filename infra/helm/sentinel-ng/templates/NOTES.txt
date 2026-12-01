@@ -1,0 +1,13 @@
+SentinelNG {{ .Chart.AppVersion }} is installed as {{ include "sentinel.fullname" . }}.
+
+Migrations ran before the workloads ({{ include "sentinel.fullname" . }}-migrate).
+Core API:  {{ include "sentinel.fullname" . }}-backend:8000   (GET /v1/ready, /metrics)
+{{- if .Values.edge.enabled }}
+Edge:      {{ include "sentinel.fullname" . }}-edge:8081     (asks the core within {{ .Values.edge.coreTimeoutMs }} ms)
+{{- end }}
+{{- if .Values.ingress.enabled }}
+Console:   https://{{ .Values.ingress.host }}
+{{- end }}
+
+Next: create managed admin keys (kubectl exec deploy/{{ include "sentinel.fullname" . }}-backend -- python -m app.bootstrap),
+then set config.SENTINEL_MASTER_KEY_ENABLED=false. Check GET /v1/admin/jurisdictions/fatf after each FATF plenary.

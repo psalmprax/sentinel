@@ -29,6 +29,7 @@ from .lists import EntityType, ListType, list_service
 from .models import AccountProfile, AccountStatus, Action, RiskAssessment, RiskLevel, Transaction, reporting_amount
 from .scorers import Scorer
 from .session_intel import SESSION_REASON_TEXT, customer_warning, latest as latest_session_signals, session_reasons
+from .tenancy import by_account  # noqa: E402
 
 logger = logging.getLogger("sentinel.decisioning")
 
@@ -76,6 +77,8 @@ REASON_TEXT = {
     "SIM_SWAP_RECENT": "The customer's SIM card was changed recently",
     "STRUCTURING_BELOW_THRESHOLD": "Repeated payments just under the reporting threshold (structuring)",
     "DORMANT_ACCOUNT": "A dormant account is moving money again (a common sign of a sold or hired mule account)",
+    "DEEPFAKE_MEDIA_DETECTED": "The verification provider found a synthetic face or voice for this account in the last 30 minutes",
+    "LIVENESS_FAILED": "The account failed a vendor-signed liveness check in the last 30 minutes",
     "DEGRADED_SHARED_STATE": "Shared counters were unavailable (Redis down), so a larger payment is held for review",
     "CALL_FOR_ACTION_JURISDICTION": "Counterparty in a FATF call-for-action jurisdiction",
     "INCREASED_MONITORING_JURISDICTION": "Counterparty in a FATF increased-monitoring jurisdiction",
@@ -297,38 +300,6 @@ def sender_velocity(session: Session, sender_id: str, hours: int) -> int:
 
 
 # ─────────────────────────────── Model ───────────────────────────────
-
-def ml_probability(txn: Transaction, profile: Dict[str, Any], sender: Optional[AccountProfile]) -> Optional[float]:
-    """Fraud probability from the trained model, or None when no model is available."""
-    try:
-        from .feature_engineering import feature_extractor
-        from .ml_pipeline import FEATURE_NAMES, fraud_trainer
-
-        if fraud_trainer.model is None:
-            fraud_trainer._load_model()
-        if fraud_trainer.model is None:
-            return None
-        features = feature_extractor.extract_all_features(
-            amount=txn.amount, currency=txn.currency, channel=txn.channel,
-            timestamp=txn.timestamp or datetime.now(timezone.utc).isoformat(),
-            sender_id=txn.sender_id, receiver_id=txn.receiver_id,
-            total_txn_count=profile.get("count", 0),
-            account_status=(sender.status.value if sender and hasattr(sender.status, "value") else "ACTIVE"),
-            location=txn.location, ip_address=txn.ip_address,
-            last_known_ip=sender.last_known_ip if sender else None,
-            hardware_imei=txn.hardware_imei, device_fingerprint=txn.device_fingerprint,
-            last_known_device=sender.last_known_device_id if sender else None,
-            is_new_recipient=txn.receiver_id not in profile.get("known_receivers", set()),
-            terminal_id=txn.terminal_id,
-        )
-        vector = [float(features.get(name, 0.0)) for name in FEATURE_NAMES]
-        return float(fraud_trainer.predict_proba(vector))
-    except Exception as exc:  # A model problem must never block scoring
-        logger.warning("ML scoring skipped: %s", exc)
-        return None
-
-
-# ─────────────────────────────── Replay ───────────────────────────────
 
 def needs_full_rerun(rules: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
     """True when the candidate changes a rule that replaying stored reasons can't reproduce."""
@@ -771,7 +742,7 @@ def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, A
     new_payers = distinct - known
     from .onboarding_intel import RISKY_OPENING_SCORE, opening_risk
 
-    pref = session.get(PaymentPreference, account)
+    pref = by_account(session, PaymentPreference, account)
     young = bool(pref and pref.opened_at and pref.opened_at >= _cutoff(90 * 24))
     opening = opening_risk(session, account) if young else None
     if opening and opening["score"] >= RISKY_OPENING_SCORE:
@@ -802,14 +773,14 @@ class DecisionEngine:
         txn = _in_reporting_currency(txn, reasons)
         inflow = (getattr(txn, "direction", None) or "outflow") == "inflow"
         lock_customer(session, txn.receiver_id if inflow else txn.sender_id)
-        sender = session.get(AccountProfile, txn.sender_id)
+        sender = by_account(session, AccountProfile, txn.sender_id)
 
         # 1. Hard stop: frozen sender (outflows). A credit to a frozen account is suspicious, not blocked.
         if not inflow and sender and sender.status == AccountStatus.FROZEN:
             reasons.append(_reason("ACCOUNT_LOCKED", 100))
             return self._finish(100.0, reasons, rules, txn, shadow_rules, hard_stop=True)
         if inflow:
-            receiver = session.get(AccountProfile, txn.receiver_id)
+            receiver = by_account(session, AccountProfile, txn.receiver_id)
             if receiver and receiver.status == AccountStatus.FROZEN:
                 reasons.append(_reason("CREDIT_TO_FROZEN_ACCOUNT", 30))
 
@@ -956,10 +927,10 @@ class DecisionEngine:
             except Exception as exc:  # a model problem must never block scoring
                 logger.warning("Champion model skipped: %s", exc)
                 pred = None
+            # Only the governed, outcome-trained champion affects decisions (one ML path since 2.10).
+            ml_score = None
             if pred:
                 model_label, ml_score = f"model {pred[0]}", pred[1]
-            else:
-                ml_score = ml_probability(txn, profile, sender)
             weight = float(rules.get("ml_blend_weight", 0.0))
             if ml_score is not None and weight > 0 and not blocked:
                 blended = (1 - weight) * score + weight * ml_score * 100
@@ -983,7 +954,7 @@ class DecisionEngine:
         if not inflow and rules.get("customer_warnings_enabled", True):
             from .payment_controls import PaymentPreference
 
-            pref = session.get(PaymentPreference, txn.sender_id)
+            pref = by_account(session, PaymentPreference, txn.sender_id)
             language = (pref.language if pref and pref.language else None) or (signals or {}).get("language")
             from .warning_lab import assign
 

@@ -159,7 +159,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: sentinel-registry.local/backend:2.9.0
+          image: sentinel-registry.local/backend:2.10.0
           ports:
             - containerPort: 8000
           env:

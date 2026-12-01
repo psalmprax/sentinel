@@ -19,6 +19,7 @@ uses them: a risky opening that starts collecting money from strangers is the cl
 """
 from __future__ import annotations
 
+from .tenancy import by_account
 import hashlib
 import hmac
 import os
@@ -45,6 +46,34 @@ class OnboardingRecord(SQLModel, table=True):
     flags: str = Field(default="", max_length=1000)
     created_at: str = Field(default_factory=lambda: _now().isoformat(), index=True)
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    # During an ONBOARDING_HASH_KEY rotation, the identity's hash under the previous key too: it ties this
+    # person's old and new hashes together, so they count as one identity across the rotation.
+    identity_hash_previous: Optional[str] = Field(default=None, index=True, max_length=64)
+
+
+def _distinct_people(pairs, own) -> int:
+    """Distinct identities among (identity_hash, identity_hash_previous) rows, excluding the applicant
+    (whose hashes under every key are ``own``): hashes tied by an alias are one person."""
+    parent: Dict[str, str] = {}
+
+    def find(x: str) -> str:
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        parent[find(a)] = find(b)
+
+    own = [h for h in own if h]
+    for h in own[1:]:
+        union(own[0], h)
+    for identity, previous in pairs:
+        find(identity)
+        if previous:
+            union(identity, previous)
+    excluded = {find(h) for h in own}
+    return len({find(identity) for identity, _ in pairs} - excluded)
 
 
 THRESHOLDS = {
@@ -80,6 +109,28 @@ def pseudonym(kind: str, value: Optional[str]) -> Optional[str]:
     return hmac.new(_key(), f"{label}:{value}".encode(), hashlib.sha256).hexdigest()
 
 
+def pseudonyms(kind: str, value: Optional[str]) -> List[str]:
+    """The value's hash under the current key and every previous key (ONBOARDING_HASH_KEY_PREVIOUS), so
+    openings recorded before a key rotation still match."""
+    from .config import hashing_keys
+
+    current = pseudonym(kind, value)
+    if current is None:
+        return []
+    if kind == "phone":
+        from .phones import e164
+
+        value = e164(value)
+    value = re.sub(r"\s", "", value or "")
+    label = "bvn" if kind == "NG_BVN" else kind
+    out = [current]
+    for key in hashing_keys("ONBOARDING_HASH_KEY")[1:]:
+        h = hmac.new(key, f"{label}:{value}".encode(), hashlib.sha256).hexdigest()
+        if h not in out:
+            out.append(h)
+    return out
+
+
 def assess(session: Session, id_type: str, id_number: str, phone: Optional[str],
            device_id: Optional[str]) -> Tuple[float, List[str]]:
     """Identity-reuse points and flags for one opening, from earlier openings (not counting this one)."""
@@ -87,27 +138,28 @@ def assess(session: Session, id_type: str, id_number: str, phone: Optional[str],
 
     month = (_now() - timedelta(days=30)).isoformat()
     day = (_now() - timedelta(days=1)).isoformat()
-    ident_h, phone_h = pseudonym(id_type, id_number), pseudonym("phone", phone)
+    ident_hs, phone_hs = pseudonyms(id_type, id_number), pseudonyms("phone", phone)
+    ident_h, phone_h = (ident_hs or [None])[0], (phone_hs or [None])[0]
     flags: List[str] = []
 
     if ident_h:
         openings = session.exec(select(func.count()).select_from(OnboardingRecord).where(
-            OnboardingRecord.identity_hash == ident_h, OnboardingRecord.created_at >= month)).one()
+            OnboardingRecord.identity_hash.in_(ident_hs), OnboardingRecord.created_at >= month)).one()
         if openings >= THRESHOLDS["identity_openings"]:
             flags.append("IDENTITY_REPEAT_OPENINGS")
     if device_id:
-        identities = set(session.exec(select(OnboardingRecord.identity_hash).where(
-            OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= month)).all())
-        if len(identities - {ident_h}) >= THRESHOLDS["device_identities"]:
+        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.identity_hash_previous).where(
+            OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= month)).all()
+        if _distinct_people(pairs, ident_hs) >= THRESHOLDS["device_identities"]:
             flags.append("DEVICE_SHARED_IDENTITIES")
         burst = session.exec(select(func.count()).select_from(OnboardingRecord).where(
             OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= day)).one()
         if burst >= THRESHOLDS["device_burst"]:
             flags.append("DEVICE_OPENING_BURST")
     if phone_h:
-        identities = set(session.exec(select(OnboardingRecord.identity_hash).where(
-            OnboardingRecord.phone_hash == phone_h, OnboardingRecord.created_at >= month)).all())
-        if len(identities - {ident_h}) >= THRESHOLDS["phone_identities"]:
+        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.identity_hash_previous).where(
+            OnboardingRecord.phone_hash.in_(phone_hs), OnboardingRecord.created_at >= month)).all()
+        if _distinct_people(pairs, ident_hs) >= THRESHOLDS["phone_identities"]:
             flags.append("PHONE_SHARED_IDENTITIES")
     for hit in consortium.lookup([("device", device_id, "device"), ("phone", phone, "phone")]):
         if hit["score"] >= 25:
@@ -120,12 +172,14 @@ def record(session: Session, id_type: str, id_number: str, phone: Optional[str],
     """Store the opening; with an account, also its opening date for the inbound mule checks."""
     from .payment_controls import PaymentPreference
 
-    row = OnboardingRecord(account_id=account_id, id_type=id_type, identity_hash=pseudonym(id_type, id_number) or "",
+    hashes = pseudonyms(id_type, id_number)
+    row = OnboardingRecord(account_id=account_id, id_type=id_type, identity_hash=(hashes or [""])[0],
+                           identity_hash_previous=hashes[1] if len(hashes) > 1 else None,
                            phone_hash=pseudonym("phone", phone),
                            device_id=device_id, ip_address=ip_address, score=score, flags=",".join(flags)[:1000])
     session.add(row)
     if account_id:
-        pref = session.get(PaymentPreference, account_id) or PaymentPreference(account_id=account_id)
+        pref = by_account(session, PaymentPreference, account_id) or PaymentPreference(account_id=account_id)
         if not pref.opened_at:
             pref.opened_at = row.created_at
             session.add(pref)

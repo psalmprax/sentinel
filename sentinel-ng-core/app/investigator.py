@@ -240,8 +240,8 @@ Start with THOUGHT:, then end with exactly one ACTION line."""
 
     @staticmethod
     def _tool_query_graph(account_id: str) -> Dict:
-        from .graph_store import current_graph
-        return _graph_facts(current_graph().get_account_risk_from_graph(account_id))
+        from .graph_store import account_risk
+        return _graph_facts(account_risk(account_id))
 
     @staticmethod
     def _tool_query_federation(account_id: str) -> Dict:

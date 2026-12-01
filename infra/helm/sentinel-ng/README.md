@@ -1,84 +1,63 @@
-# SentinelNG Helm Chart
+# SentinelNG Helm chart
 
-## Installation
+Installs the core API, the worker, the Go edge, the gateway and the console, runs database migrations before
+each install and upgrade, and (optionally) NATS JetStream with its consumer-lag exporter. PostgreSQL and Redis
+are external: a managed service, or `infra/k8s/postgres.yaml` / `redis.yaml` with `infra/k8s/pgbouncer.yaml`.
+Pods carry the `app` labels the plain manifests' network policies select on (`sentinel-backend`, `sentinel-worker`,
+`sentinel-go`, `nats`...), so the chart works with `infra/k8s/postgres.yaml`, `pgbouncer.yaml` and their policies.
+The plain manifests in `infra/k8s` are what CI deploys and exercises end to end in production mode
+(`infra/ci/kind-smoke.sh`); this chart renders the same workloads and is linted, rendered and schema-checked
+in CI with `ci/*.yaml`.
+
+## Before installing
+
+1. **Database**: PostgreSQL 15+ reached with `sslmode=verify-full` - through PgBouncer for the API, worker and
+   edge (`database-url`), directly for migrations (`database-direct-url`). If its certificate comes from a private
+   CA, put that CA in a Secret (`ca.crt`) named by `tls.databaseCaSecret` and add
+   `sslrootcert=/etc/sentinel/tls/database-ca.crt` to both URLs.
+2. **NATS and Redis TLS**: Secrets with `ca.crt` named by `tls.natsCaSecret` / `tls.redisCaSecret` (the in-chart
+   NATS also needs `tls.crt` and `tls.key` for `<release>-sentinel-ng-nats`).
+3. **KYC watchlist**: `kubectl create configmap sentinel-kyc-watchlist --from-file=watchlist.json` (required in
+   production; PEP, sanctions and known-fraud lists).
+4. **Secrets**, one of:
+   - `secrets.existingSecret`: a Secret you manage (External Secrets, Sealed Secrets) with the keys listed in
+     `values.yaml`;
+   - `secrets.mode: files` with `secrets.filesVolume` (e.g. the Secrets Store CSI driver backed by Vault, AWS
+     KMS / Secrets Manager, GCP Secret Manager or Azure Key Vault). The core and edge read `NAME_FILE` at start-up,
+     so secrets never sit in the pod environment;
+   - `secrets.values.*`: the chart creates the Secret (fine for staging; for production prefer the above).
 
 ```bash
-# Add repository
-helm repo add sentinelng https://psalmprax.github.io/sentinelNG
-
-# Install
-helm install sentinel-ng sentinelng/sentinel-ng
-
-# Upgrade
-helm upgrade sentinel-ng sentinelng/sentinel-ng
+helm install sentinel infra/helm/sentinel-ng -n sentinel --create-namespace -f my-values.yaml
 ```
 
-## Values
+## Rotating the hashing keys
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `replicaCount` | Number of replicas | 3 |
-| `image.repository` | Image repository | sentinel-registry.local |
-| `image.pullPolicy` | Image pull policy | IfNotPresent |
-| `service.type` | Service type | ClusterIP |
-| `service.port` | Service port | 8000 |
-| `ingress.enabled` | Enable ingress | true |
-| `ingress.hostname` | Ingress hostname | sentinel.example.com |
-| `resources.limits.cpu` | CPU limit | 2000m |
-| `resources.limits.memory` | Memory limit | 4Gi |
-| `resources.requests.cpu` | CPU request | 500m |
-| `resources.requests.memory` | Memory request | 1Gi |
-| `autoscaling.enabled` | Enable HPA | true |
-| `autoscaling.minReplicas` | Min replicas | 2 |
-| `autoscaling.maxReplicas` | Max replicas | 10 |
-| `autoscaling.targetCPUUtilizationPercentage` | Target CPU | 70 |
-| `config.database.url` | Database URL | postgresql://postgres:5432/sentinel |
-| `config.redis.url` | Redis URL | redis://redis:6379/0 |
-| `config.nats.url` | NATS URL | nats://nats:4222 |
-
-## Components
-
-This chart includes:
-
-- **Backend API** - Python FastAPI service
-- **Go Ingestion** - High-throughput transaction ingestion
-- **Frontend** - Admin dashboard
-- **PostgreSQL** - Primary database
-- **Redis** - Caching layer
-- **NATS** - Message broker
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    SentinelNG Architecture                   │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  ┌─────────┐    ┌──────────┐    ┌───────────────────┐    │
-│  │Ingress  │───▶│ Backend  │───▶│ PostgreSQL        │    │
-│  │(nginx) │    │(FastAPI) │    │                   │    │
-│  └─────────┘    └────┬─────┘    └───────────────────┘    │
-│                     │                                      │
-│         ┌──────────┼──────────┐                          │
-│         ▼          ▼          ▼                          │
-│   ┌─────────┐ ┌───────┐ ┌──────────┐                    │
-│   │  Redis  │ │ NATS  │ │Go Service│                    │
-│   │(Cache)  │ │(Queue)│ │Ingestion │                    │
-│   └─────────┘ └────────┘ └──────────┘                    │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## Security
-
-- TLS/SSL enabled by default
-- Network policies configured
-- Secrets managed via Kubernetes secrets
-- Pod security policies applied
+`ONBOARDING_HASH_KEY` and `ENTITY_LINK_PEPPER` key the hashes of national IDs, phones, e-mails and IPs. To rotate,
+put the new key in place and the old one in `*_PREVIOUS` (via `secrets.extraKeys`, e.g.
+`ONBOARDING_HASH_KEY_PREVIOUS: onboarding-hash-key-previous`): records hashed with the old key keep matching;
+entity links are re-hashed with the new key as accounts transact. Remove the previous key after 30 days
+(onboarding checks look back 30 days). `SENTINEL_API_KEY_PREVIOUS` with `SENTINEL_API_KEY_PREVIOUS_UNTIL` does the
+same for the master key.
 
 ## Monitoring
 
-- Prometheus metrics exposed on `/metrics`
-- Grafana dashboards available
-- Health checks on `/v1/health`
-- Readiness checks on `/v1/ready`
+The core, edge and NATS pods carry `prometheus.io/*` scrape annotations. With the Prometheus Operator, set
+`metrics.prometheusRule.enabled=true` for the alert rules in `files/alerts.yml` (degraded mode, the edge deciding
+alone, error rates, slow scoring, event and re-score backlogs, worker lag, stale FATF lists, block-rate spikes).
+
+## Main values
+
+| Value | Default | |
+|---|---|---|
+| `image.registry` / `image.tag` | `sentinel-registry.local` / chart version | images `backend`, `worker`, `go-ingestion`, `gateway`, `frontend` |
+| `config.*` | production settings | the core's environment (ConfigMap) |
+| `backend.autoscaling.*`, `worker.autoscaling.*` | 2-10, 2-8 | CPU HPA |
+| `backend.attachments.*` | 20Gi ReadWriteMany | case evidence, kept on uninstall |
+| `edge.enabled`, `edge.tenantId`, `edge.rulesOnly` | true, "", false | the Go edge asks the core within `edge.coreTimeoutMs` |
+| `migrations.enabled` | true | `alembic upgrade head` as a pre-install/pre-upgrade hook |
+| `ingress.enabled` | false | routes to the gateway |
+| `networkPolicy.enabled` | true | the core accepts the gateway, worker, edge and Prometheus |
+| `nats.enabled` | true | JetStream with the consumer-lag exporter |
+
+Requires Kubernetes 1.25+.

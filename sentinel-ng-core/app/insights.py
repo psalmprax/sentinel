@@ -7,6 +7,7 @@
 * Entity 360: one account's profile, lists, history and counterparty network.
 * Model health: score-distribution drift (PSI), alert-rate trend, shadow agreement.
 """
+from .tenancy import by_account
 import math
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
@@ -332,7 +333,7 @@ def rule_performance(days: int = Query(30, ge=1, le=365), session: Session = Dep
 @router.get("/entities/{account_id}")
 def entity_360(account_id: str, days: int = Query(90, ge=1, le=365), session: Session = Depends(get_session)):
     """Everything known about one account, plus its two-hop counterparty network."""
-    profile_row = session.get(AccountProfile, account_id)
+    profile_row = by_account(session, AccountProfile, account_id)
     cutoff = _cutoff(days * 24)
 
     def txns_for(acct: str, limit: int = 200):
@@ -415,7 +416,7 @@ def entity_360(account_id: str, days: int = Query(90, ge=1, le=365), session: Se
                      "last_seen": d.last_seen} for d in sorted(
             session.exec(select(DeviceBinding).where(DeviceBinding.account_id == account_id)).all(),
             key=lambda d: d.last_seen or "", reverse=True)[:10]],
-        "payment_settings": preference_dict(session.get(PaymentPreference, account_id), account_id,
+        "payment_settings": preference_dict(by_account(session, PaymentPreference, account_id), account_id,
                                             rules_provider.get(session)),
         "consortium": [{"reporters": c["reporters"], "categories": c["categories"], "latest": c["latest"]}
                        for c in consortium.lookup([("account", account_id, "account")])],
@@ -470,19 +471,6 @@ def model_health(session: Session = Depends(get_session)):
         model = {"available": True, "source": "outcomes", "type": info["algorithm"], "version": info["version"],
                  "trained_at": info["created_at"], "promoted_at": info["promoted_at"],
                  "n_train": info["n_train"], "n_test": info["n_test"], "metrics": info["metrics"]}
-    else:
-        try:
-            import json as _json
-
-            from .ml_pipeline import METADATA_PATH
-
-            if METADATA_PATH.exists():
-                meta = _json.loads(METADATA_PATH.read_text())
-                model = {"available": True, "source": "synthetic", "type": meta.get("model_type"),
-                         "version": meta.get("version"), "trained_at": meta.get("trained_at"),
-                         "metrics": meta.get("metrics", {})}
-        except Exception:
-            pass
     rules = rules_provider.get(session)
     alert = rules["auto_alert_score"]
     return {

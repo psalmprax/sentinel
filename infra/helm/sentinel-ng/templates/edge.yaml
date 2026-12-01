@@ -1,0 +1,103 @@
+{{- if .Values.edge.enabled }}
+{{- $fullname := include "sentinel.fullname" . }}
+{{- $sel := dict "root" . "component" "edge" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-edge
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+spec:
+  replicas: {{ .Values.edge.replicas }}
+  selector:
+    matchLabels:
+      {{- include "sentinel.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sentinel.podLabels" (dict "root" . "component" "edge" "app" "sentinel-go") | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: /metrics
+    spec:
+      {{- include "sentinel.podSecurity" . | nindent 6 }}
+      {{- include "sentinel.spread" $sel | nindent 6 }}
+      containers:
+      - name: edge
+        image: {{ include "sentinel.image" (dict "root" . "name" "go-ingestion") }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports:
+        - name: http
+          containerPort: 8081
+        envFrom:
+        - configMapRef:
+            name: {{ $fullname }}-config
+        env:
+        {{- $items := list (list "DATABASE_URL" "database-url") (list "REDIS_URL" "redis-url") (list "EDGE_API_KEYS" "edge-api-keys") }}
+        {{- if not .Values.edge.rulesOnly }}
+        {{- $items = append $items (list "CORE_API_KEY" "core-api-key") }}
+        {{- end }}
+        {{- include "sentinel.secretEnv" (dict "root" . "items" $items) | nindent 8 }}
+        {{- if .Values.edge.rulesOnly }}
+        - name: EDGE_RULES_ONLY
+          value: "true"
+        {{- else }}
+        - name: CORE_SCORE_URL
+          value: {{ printf "http://%s-backend:8000/v1/score" $fullname | quote }}
+        {{- end }}
+        - name: EDGE_CORE_TIMEOUT_MS
+          value: {{ .Values.edge.coreTimeoutMs | quote }}
+        - name: EDGE_TENANT_ID
+          value: {{ .Values.edge.tenantId | quote }}
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          {{- toYaml .Values.edge.resources | nindent 10 }}
+        livenessProbe:
+          httpGet: {path: /health, port: 8081}
+          initialDelaySeconds: 10
+          periodSeconds: 15
+        readinessProbe:
+          httpGet: {path: /ready, port: 8081}
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        volumeMounts:
+        - name: cluster-ca
+          mountPath: /etc/sentinel/tls
+          readOnly: true
+        {{- include "sentinel.secretMount" . | nindent 8 }}
+      volumes:
+      {{- include "sentinel.caVolume" . | nindent 6 }}
+      {{- include "sentinel.secretVolume" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-edge
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "sentinel.selector" $sel | nindent 4 }}
+  ports:
+  - name: http
+    port: 8081
+    targetPort: 8081
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-edge
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.edge.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "sentinel.selector" $sel | nindent 6 }}
+{{- end }}

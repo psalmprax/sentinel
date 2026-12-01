@@ -100,7 +100,7 @@ from .tenant_api import router as tenant_router  # noqa: E402
 from .ussd_adapter import ussd_adapter  # noqa: E402
 from .voice_biometrics import voice_scorer  # noqa: E402
 from .websockets import DASHBOARD_CHANNEL, notifier  # noqa: E402
-from .tenancy import current_tenant  # noqa: E402
+from .tenancy import by_account, current_tenant  # noqa: E402
 
 SERVICE_SOURCE = "sentinel-ng-core"
 
@@ -374,6 +374,9 @@ async def audit_log_middleware(request: Request, call_next):
 
 
 Instrumentator().instrument(app).expose(app, include_in_schema=False)
+from .ops_metrics import register as _register_ops_metrics  # noqa: E402
+
+_register_ops_metrics()
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -417,6 +420,12 @@ def readiness_check():
     except Exception:
         pass
     body = {"checks": checks, "outbox_backlog": broker.outbox_backlog()}
+    from .high_risk_jurisdictions import status as fatf_status
+
+    fatf = fatf_status()
+    if fatf["stale"]:
+        body["warnings"] = [f"FATF lists dated {fatf['as_of']} have missed a plenary: "
+                            "update them (PUT /v1/admin/jurisdictions/fatf)"]
     if not checks["database"]:
         return JSONResponse(status_code=503, content={"status": "not_ready", **body})
     return {"status": "ready" if all(checks.values()) else "degraded", **body}
@@ -568,7 +577,7 @@ MULE_SIGNALS = {"NEW_ACCOUNT_COLLECTING", "RISKY_OPENING_RECEIVING", "RAPID_PASS
 
 
 def _set_account_status(session: Session, account_id: str, status: AccountStatus) -> AccountProfile:
-    profile = session.get(AccountProfile, account_id)
+    profile = by_account(session, AccountProfile, account_id)
     if not profile:
         profile = AccountProfile(account_id=account_id, status=status)
     else:
@@ -615,7 +624,7 @@ async def freeze_account(
 @app.post("/v1/account/{account_id}/unfreeze", dependencies=[Depends(get_api_key)], tags=["Security"])
 async def unfreeze_account(account_id: str, request: Request, session: Session = Depends(get_session)):
     """Restore an account to active status after an investigation is cleared."""
-    if not session.get(AccountProfile, account_id):
+    if not by_account(session, AccountProfile, account_id):
         raise HTTPException(status_code=404, detail="Account profile not found")
     _set_account_status(session, account_id, AccountStatus.ACTIVE)
     core = await _core_restriction(account_id, "Investigation cleared", lift=True)
@@ -845,6 +854,10 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         # Snapshot now (the id is assigned by the flush): later commits expire ORM attributes.
         assessment_data = assessment.model_dump()
         session.commit()
+        # Counted once stored: shadow-rule replays and bulk what-ifs also decide, but are not live payments
+        from .ops_metrics import count_decision
+
+        count_decision(getattr(decision.level, "value", str(decision.level)))
 
         codes = {r["code"] for r in decision.reasons}
         if (rules.get("inbound_restrict_enabled") and txn.direction == "inflow"
@@ -904,6 +917,7 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         "location": txn_data["location"],
         "investigation_id": investigation_id,
         "hold": hold_data,
+        "tenant_id": current_tenant(),   # the worker investigates in this bank's context
     }
     if decision.score > rules["alert_publish_score"]:
         await broker.publish_event("sentinel.risk.alert", event)
@@ -1064,6 +1078,32 @@ def put_staff_profile(staff_id: str, body: insider_risk.StaffProfileIn, session:
             profile.linked_accounts else 0, "watchlisted": profile.watchlisted}
 
 
+@app.post("/v1/insider-score/{staff_id}/case", dependencies=[Depends(get_api_key)], tags=["Security"])
+def open_insider_case(staff_id: str, request: Request, days: int = Query(30, ge=1, le=365),
+                      session: Session = Depends(get_session)):
+    """Open an investigation case from a staff member's findings (or return the one already open)."""
+    actor = (getattr(request.state, "principal", None) or {}).get("name")
+    try:
+        return insider_risk.open_case(session, staff_id, days, actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.get("/v1/insider-leads", dependencies=[Depends(get_api_key)], tags=["Security"])
+def get_insider_leads(days: int = Query(30, ge=1, le=365), limit: int = Query(100, ge=1, le=500),
+                      session: Session = Depends(get_session)):
+    """Staff members with insider-risk findings in the window, highest score first."""
+    return insider_risk.leads(session, days, limit)
+
+
+@app.get("/v1/access-events", dependencies=[Depends(get_api_key)], tags=["Security"])
+def list_access_events(days: int = Query(7, ge=1, le=90), decision: Optional[str] = Query(None, pattern="^(ALLOW|STEP_UP|DENY|allow|step_up|deny)$"),
+                       account_id: Optional[str] = Query(None, max_length=128), limit: int = Query(200, ge=1, le=1000),
+                       session: Session = Depends(get_session)):
+    """Recent login and action checks with their decision and the reasons, newest first."""
+    return {"events": access_risk.recent(session, days, decision, account_id, limit)}
+
+
 @app.get("/v1/insider-score/{staff_id}", dependencies=[Depends(get_api_key)], tags=["Security"])
 def get_staff_risk(staff_id: str, days: int = Query(30, ge=1, le=365), session: Session = Depends(get_session)):
     """Insider-risk leads for a staff member from their audit events, compared with their peers. Each finding
@@ -1139,12 +1179,26 @@ async def create_liveness_challenge(account_id: str):
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+# The provider completed the check and judged the face not live (Rekognition below LIVENESS_MIN_CONFIDENCE).
+# Rekognition's FAILED status is a session that did not complete, not a verdict.
+liveness_negative_verdicts = frozenset({"LIVENESS_CONFIDENCE_TOO_LOW"})
+
+
 @app.post("/v1/identity/liveness/verify", dependencies=[Depends(get_api_key)], tags=["Identity"])
-async def verify_liveness(challenge_id: str, payload: str = "", signature: str = ""):
+async def verify_liveness(challenge_id: str, payload: str = "", signature: str = "",
+                          session: Session = Depends(get_session)):
     """Verify a liveness attestation signed by the liveness vendor's backend. The response names the account
-    the challenge was issued for: check it is the account you are authenticating."""
+    the challenge was issued for: check it is the account you are authenticating. The verdict is recorded,
+    so a failed check counts against the account's payments for the next 30 minutes."""
+    from . import media_verification
+
     account_id = liveness_service.account_for(challenge_id)
     result = await run_in_threadpool(liveness_service.verify, challenge_id, payload, signature)
+    # Only a verdict counts in scoring: a pass, or the provider saying the face was not live. A malformed or
+    # unsigned attestation, an expired challenge or a provider outage says nothing about the customer.
+    if account_id and (result["ok"] or result["message"] in liveness_negative_verdicts):
+        await run_in_threadpool(media_verification.record, session, "liveness", bool(result["ok"]),
+                                account_id=account_id, provider=liveness_service.provider)
     if not result["ok"]:
         raise HTTPException(status_code=403, detail=result["message"])
     return {"status": "success", "message": result["message"], "account_id": account_id,
@@ -1166,7 +1220,8 @@ async def analyze_video_onboarding(session_id: str, video_metadata: Dict[str, An
     return await run_in_threadpool(video_detector.analyze_video_stream, session_id, video_metadata)
 
 
-async def _deepfake_upload(media: UploadFile, kind: str) -> Dict[str, Any]:
+async def _deepfake_upload(media: UploadFile, kind: str, session: Session, account_id: Optional[str] = None,
+                           session_id: Optional[str] = None) -> Dict[str, Any]:
     from . import resemble_detect
 
     if not resemble_detect.configured():
@@ -1182,15 +1237,23 @@ async def _deepfake_upload(media: UploadFile, kind: str) -> Dict[str, Any]:
     except resemble_detect.DetectUnavailable as exc:
         return {"available": False, "recommendation": "MANUAL_REVIEW", "error": str(exc), "provider": "resemble"}
     risk = round(verdict["probability_fake"] * 100, 1)
+    from . import media_verification
+
+    await run_in_threadpool(media_verification.record, session,
+                            "voice_deepfake" if kind == "audio" else "video_deepfake", not verdict["is_deepfake"],
+                            account_id=account_id, session_id=session_id, provider="resemble", risk=risk)
     return {"available": True, **verdict, "risk_score": risk,
             "recommendation": "BLOCK" if verdict["is_deepfake"] else "ALLOW"}
 
 
 @app.post("/v1/identity/video/deepfake-check", dependencies=[Depends(get_api_key)], tags=["Identity"])
-async def video_deepfake_check(video: UploadFile = File(...)):
+async def video_deepfake_check(video: UploadFile = File(...), account_id: Optional[str] = Query(None, max_length=128),
+                               session_id: Optional[str] = Query(None, max_length=128),
+                               session: Session = Depends(get_session)):
     """Onboarding video (up to 100 MB) checked for face deepfakes by the configured provider (Resemble Detect).
-    An unavailable provider returns available=false and MANUAL_REVIEW, never a pass."""
-    return await _deepfake_upload(video, "video")
+    An unavailable provider returns available=false and MANUAL_REVIEW, never a pass. With account_id or
+    session_id the verdict is recorded and a detected deepfake counts against that account's payments."""
+    return await _deepfake_upload(video, "video", session, account_id, session_id)
 
 
 # ─────────────────────────────── Channel scorers ───────────────────────────────
@@ -1208,10 +1271,39 @@ async def analyze_voice(account_id: str, audio_metadata: Dict[str, Any]):
 
 
 @app.post("/v1/voice/deepfake-check", dependencies=[Depends(get_api_key)], tags=["Channels"])
-async def voice_deepfake_check(audio: UploadFile = File(...)):
+async def voice_deepfake_check(audio: UploadFile = File(...), account_id: Optional[str] = Query(None, max_length=128),
+                               session_id: Optional[str] = Query(None, max_length=128),
+                               session: Session = Depends(get_session)):
     """A call recording (up to 20 MB) checked for a synthetic or cloned voice by the configured provider
-    (Resemble Detect). An unavailable provider returns available=false and MANUAL_REVIEW, never a pass."""
-    return await _deepfake_upload(audio, "audio")
+    (Resemble Detect). An unavailable provider returns available=false and MANUAL_REVIEW, never a pass. With
+    account_id or session_id the verdict is recorded and counts against that account's payments."""
+    return await _deepfake_upload(audio, "audio", session, account_id, session_id)
+
+
+class FatfListsIn(BaseModel):
+    call_for_action: List[str] = Field(..., max_length=60)
+    increased_monitoring: List[str] = Field(..., max_length=120)
+    as_of: str = Field(..., description="Date of the FATF plenary statement, YYYY-MM-DD")
+
+
+@app.get("/v1/admin/jurisdictions/fatf", dependencies=[Depends(get_api_key)], tags=["Admin"])
+def get_fatf_lists():
+    """The FATF lists wire scoring uses, their date, source, and whether they have missed a plenary."""
+    from .high_risk_jurisdictions import status
+
+    return status()
+
+
+@app.put("/v1/admin/jurisdictions/fatf", dependencies=[Depends(get_api_key)], tags=["Admin"])
+def put_fatf_lists(body: FatfListsIn, request: Request, session: Session = Depends(get_session)):
+    """Replace the FATF lists after a plenary (platform admins); every worker uses them within a minute."""
+    from .high_risk_jurisdictions import update
+
+    actor = (getattr(request.state, "principal", None) or {}).get("name")
+    try:
+        return update(session, body.call_for_action, body.increased_monitoring, body.as_of, actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 class WireIn(BaseModel):

@@ -237,8 +237,12 @@ async function simulateTransaction() {
   addTerminalLine(`Amount ${naira.format(txn.amount)} to ${txn.receiver_id}`);
 
   try {
-    const auth = await api(`/v1/authorize/${encodeURIComponent(senderId)}`);
-    addTerminalLine(`Device-bound authentication: ${auth.auth_method.replace(/_/g, ' ').toLowerCase()}, no OTP needed`, 'risk-low');
+    const auth = await api('/v1/authorize', {
+      method: 'POST', body: { account_id: senderId, action: 'high_value_payment', device_id: `DEV_${senderId}` },
+    });
+    const methods = (auth.step_up_methods || []).map((m) => m.replace(/_/g, ' ')).join(', ');
+    addTerminalLine(`Authentication: ${String(auth.decision).toLowerCase()}${methods ? ` (step-up: ${methods})` : ''}`,
+      auth.decision === 'ALLOW' ? 'risk-low' : 'risk-msg');
 
     const result = await api('/v1/score', { method: 'POST', body: txn });
     const riskClass = `risk-${String(result.risk_level).toLowerCase()}`;
@@ -247,7 +251,7 @@ async function simulateTransaction() {
 
     if (result.risk_score > 20) {
       const mesh = await api(`/v1/mesh-query/${encodeURIComponent(txn.receiver_id)}`);
-      addTerminalLine(`Federated mesh: ${mesh.mule_cluster_hits} hits across ${mesh.peer_nodes_queried} institutions`,
+      addTerminalLine(`Consortium: ${mesh.mule_cluster_hits} alerts from ${mesh.peer_nodes_queried} banks`,
         mesh.threat_level === 'CRITICAL' ? 'risk-high' : 'system-msg');
     }
     if (result.risk_score > 50) {

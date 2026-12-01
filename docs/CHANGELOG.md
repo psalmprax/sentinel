@@ -4,6 +4,103 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.10.0] - 2026-12-01
+
+Bugs and gaps from the 2.9 review: one account number at two banks is two customers, investigations read
+only the account's neighbourhood, the worker investigates in the right bank, one model path, operations
+tooling (alerts, Helm, secrets from Vault/KMS, key rotation, FATF updates without a release), a production-mode
+cluster test, and console screens and SDK calls for every 2.9 capability.
+
+### Upgrade notes (read before deploying)
+1. **Migrations 0013-0016.**
+   - 0013: `accountprofile`, `behaviorprofile`, `paymentpreference` and `customerprofilerecord` get an
+     integer `id`; the account number is unique per bank (`coalesce(tenant_id, '')`, `account_id`), no longer
+     globally. Downgrading works only while no account number is shared by two banks.
+   - 0014: `media_verification` (vendor verdicts on faces and voices).
+   - 0015: `access_event` keeps the decision, score and reasons.
+   - 0016: `fraud_case.restricted` (insider cases, admins only; existing ones are marked) and
+     `onboardingrecord.identity_hash_previous`.
+2. **Go edge per bank.** Set `EDGE_TENANT_ID` on an edge that serves one bank (empty: unscoped, as before).
+3. **Model artifacts removed.** The seven `/v1/admin/model-artifacts` routes and the legacy ensemble are gone;
+   only the champion promoted under `/v1/admin/models` scores, and `/v1/explain` no longer reports the ensemble.
+4. **PostgreSQL TLS in Kubernetes.** `postgres.yaml` now serves TLS from a `postgres-tls` Secret (`tls.crt`,
+   `tls.key` for `postgres-service`). PgBouncer pointed at a host that does not exist (`postgres`, now
+   `postgres-service`) and verified a PostgreSQL that served no TLS; it now keeps prepared statements
+   (`max_prepared_statements = 200`) for the Go edge. Clients trust the database CA from the optional
+   `sentinel-database-ca` Secret at `/etc/sentinel/tls/database-ca.crt` (`sslrootcert=` in `database-url`).
+5. **Network policy.** The backend's policy did not admit the Go edge, so on clusters that enforce
+   NetworkPolicy the edge always decided alone. Re-apply `networkpolicy.yaml`.
+6. **NATS exporter.** `nats.yaml` gains a `prometheus-nats-exporter` sidecar (port 7777) for worker lag.
+7. **Helm chart rebuilt** (values changed throughout): read `infra/helm/sentinel-ng/README.md`. It no longer
+   depends on Bitnami charts; PostgreSQL and Redis are external.
+8. **Deepfake endpoints** take optional `account_id` and `session_id` so a vendor's verdict counts in scoring.
+9. **FATF list updates** (`PUT /v1/admin/jurisdictions/fatf`) need the admin scope.
+
+### Fixed
+- **Bank isolation in the worker and the agents.** The standalone worker never installed the per-bank query
+  filters (only the API did), so setting the alert's bank had no effect and its investigations read every bank's
+  data. The council's agents ran in a thread that dropped the bank context. Both now run scoped
+  (`tenancy.in_thread`). Edge alerts name the edge's bank (`EDGE_TENANT_ID`); on a multi-bank platform an alert
+  whose bank cannot be established is logged and not investigated. Platform-wide insider leads score each bank
+  separately.
+- **Insider cases** were readable with a read-only key through `/v1/cases`; they are now restricted to admins on
+  every case route and left out of the case counts, and a case moved to Pending is still the open one for that
+  employee.
+- Access checks stored their decision on the newest event of the account (a concurrent check could take it)
+  and without the final reasons (`ACCOUNT_FROZEN`, `NO_SAFE_STEP_UP`); each check now keeps its own.
+- A failed database read of the FATF lists fell back to the built-in ones for a minute; the last lists read are
+  kept. Recorded media verdicts: every kind counts (a row limit could hide a deepfake), inflows check the
+  receiving customer, and only real liveness verdicts count (a completed check below the confidence threshold;
+  not malformed attestations, unfinished sessions or provider errors).
+- Hashing-key rotation: entity links keep both hash versions while a previous pepper is configured, so accounts
+  still cluster, and links not seen for `ENTITY_LINK_RETENTION_DAYS` (730) are deleted by retention; during a
+  rotation, openings also store the identity's hash under the previous key, so one person is one identity and
+  different people stay different.
+- `sentinel_decisions_total` counts stored live decisions only, not shadow replays or bulk what-ifs.
+- Helm: the migrations hook no longer needs a service account the chart creates (it did not exist yet on
+  install), and keeps a pre-existing named one;
+  file-mounted secrets no longer require chart-made Secret values; pods carry the `app` labels the plain
+  PostgreSQL, PgBouncer and NATS policies select on. The cluster test fails if network policy is not enforced.
+- One account number at two banks was one customer: a freeze, payment preferences, behaviour profile or
+  KYC profile at one bank applied at the other. Now per bank, in the core and the Go edge.
+- The worker investigated risk alerts outside the alert's bank context; it now runs each alert in its bank.
+- Investigations built a graph of the whole bank (or, before 2.9, every bank) for each alert; they now read
+  only the account's two-hop neighbourhood, bounded.
+- The landing page demo called a removed endpoint, and its prevention figures read as measured results; they
+  are now labelled as targets and illustrations.
+
+### Added
+- **Operations:**
+  - Alert rules (`infra/prometheus/alerts.yml`, PrometheusRule `infra/k8s/alerts.yaml`): dependency down, the
+    edge deciding alone, error rates, slow scoring, event and re-score backlogs, worker lag, stale FATF lists,
+    block-rate spikes. New gauges: `sentinel_dependency_up`, `sentinel_degraded_drill_active`,
+    `sentinel_outbox_backlog`, `sentinel_fatf_lists_age_days`, `sentinel_decisions_total`, and on the edge
+    `sentinel_edge_outbox_backlog`, `sentinel_edge_rescore_backlog`, `sentinel_edge_core_circuit_open`.
+  - Secrets from files: `NAME_FILE` for every secret setting in the core and the edge (Vault Agent, Secrets
+    Store CSI with KMS-backed stores, Kubernetes secrets). Setting both `NAME` and `NAME_FILE` is refused.
+  - Hashing-key rotation: `ONBOARDING_HASH_KEY_PREVIOUS` and `ENTITY_LINK_PEPPER_PREVIOUS` keep old hashes
+    matching; entity links move to the new pepper when seen again.
+  - FATF lists updatable at runtime (`GET/PUT /v1/admin/jurisdictions/fatf`); `/v1/ready` warns when they have
+    missed a plenary (130 days).
+  - A full Helm chart: core, worker, edge, gateway, console, migrations hook, HPA, PDB, ingress, network
+    policies, PrometheusRule, optional NATS; secrets from an existing Secret or mounted files.
+- **Production-mode cluster test:** the kind smoke runs with `ENV=production` and every start-up check:
+  PostgreSQL over TLS, PgBouncer with `verify-full`, network policy applied, alerting metrics checked.
+- **Insider findings open cases** (`POST /v1/insider-score/{staff}/case`) and are listed
+  (`GET /v1/insider-leads`).
+- **Recorded vendor verdicts count in scoring:** liveness failures and deepfake detections on an account or
+  session add `LIVENESS_FAILED` / `DEEPFAKE_MEDIA_DETECTED`. Client-reported voice and video signals stay
+  experimental.
+- **Console:** Insider leads, Sign-in risk, Network analytics; Resilience and FATF lists on System; draft STR
+  (goAML XML) from an investigation.
+- **SDKs:** every SDK has authorize, session check, staff activity, insider score/leads/case and cross-border,
+  exercised against a live API in CI.
+
+### Removed
+- The legacy `ml_probability` path; `/v1/admin/model-artifacts/*`.
+
+---
+
 ## [2.9.0] - 2026-11-27
 
 Every experimental area was rebuilt on real data or removed. The Go edge asks the core for each decision, the

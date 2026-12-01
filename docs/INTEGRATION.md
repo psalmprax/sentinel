@@ -21,7 +21,7 @@ Integration means connecting SentinelNG to your bank's existing computer systems
 
 ### How Easy Is It?
 
-**Very easy.** We've created SDKs in 12 programming languages. Your IT team just needs to:
+**Very easy.** There are SDKs in 9 programming languages. Your IT team just needs to:
 
 1. Add our SDK to your code (like adding any library)
 2. Call our scoring API when a transaction happens
@@ -42,8 +42,21 @@ We speak every language your developers might need:
 | C++ | Legacy systems |
 | Rust | High-speed trading |
 | PHP | Web applications |
-| Dart/Flutter | Mobile apps |
+| Dart/Flutter | Dart services and Flutter back-office tools |
 | .NET | Microsoft ecosystem |
+
+Every SDK has the same calls (names follow each language's style; CI runs each one against a live API):
+
+| Call | Endpoint | Key needs |
+|---|---|---|
+| score transaction | `POST /v1/score` | score |
+| authorize | `POST /v1/authorize`: ALLOW, STEP_UP (with the methods still safe) or DENY before a login or a sensitive change | score |
+| session check | `POST /v1/auth/session-check`: takeover risk; report login outcomes here | score |
+| score cross-border | `POST /v1/cross-border/score` | score |
+| report staff activity | `POST /v1/staff-activity` | write |
+| insider score / insider leads / open insider case | `GET /v1/insider-score/{staff}`, `GET /v1/insider-leads`, `POST /v1/insider-score/{staff}/case` | admin |
+
+Keys are server-side secrets: call SentinelNG from the bank's back end, never from an app on a customer's phone.
 
 ---
 

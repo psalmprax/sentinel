@@ -17,10 +17,24 @@ from app.security import current_actor
 from app.case_management import CaseAttachment, CasePriority, CaseStatus, FraudCase, case_service
 from app.security import verify_api_key
 
+def _admin(request: Request) -> bool:
+    from app.security import has_scope
+
+    return has_scope(getattr(request.state, "principal", None) or {}, "admin")
+
+
+def _restricted_cases_need_admin(request: Request) -> None:
+    """Insider-risk cases name an employee: without the admin scope they do not exist (404), on every route
+    that takes a case id: detail, update, comments, attachments and export."""
+    case_id = request.path_params.get("case_id")
+    if case_id and not _admin(request) and case_service.is_restricted(case_id):
+        raise HTTPException(404, f"Case '{case_id}' not found")
+
+
 router = APIRouter(
     prefix="/v1/cases",
     tags=["Case Management"],
-    dependencies=[Depends(verify_api_key)],
+    dependencies=[Depends(verify_api_key), Depends(_restricted_cases_need_admin)],
 )
 
 
@@ -44,8 +58,9 @@ def _priority(value: Optional[str]) -> Optional[CasePriority]:
 
 # NOTE: static paths must be declared before "/{case_id}" or they are shadowed.
 @router.get("/stats/summary")
-def get_case_stats(tenant_id: Optional[str] = None):
-    return case_service.get_stats(tenant_id=tenant_id)
+def get_case_stats(request: Request, tenant_id: Optional[str] = None):
+    # Counts would reveal a restricted (insider) case's existence, status and priority to non-admins
+    return case_service.get_stats(tenant_id=tenant_id, include_restricted=_admin(request))
 
 
 @router.post("/", status_code=201)
@@ -72,6 +87,7 @@ def create_case(
 
 @router.get("/")
 def list_cases(
+    request: Request,
     tenant_id: Optional[str] = None,
     status: Optional[str] = None,
     priority: Optional[str] = None,
@@ -86,6 +102,7 @@ def list_cases(
         assigned_to=assigned_to,
         limit=limit,
         offset=offset,
+        include_restricted=_admin(request),
     )
 
 

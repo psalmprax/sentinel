@@ -78,6 +78,57 @@ class SentinelClient {
         return this._request('post', '/v1/identity/onboard', regData);
     }
 
+    // ── Logins and sensitive actions ──────────────────────────────────────────────
+
+    /**
+     * Risk-based authentication before a login or a sensitive action (add_beneficiary, change_phone,
+     * change_email, reset_credentials, enrol_device, high_value_payment): decision ALLOW, STEP_UP or DENY,
+     * the step-up methods still safe, and the reasons.
+     * @param {string} accountId
+     * @param {string} [action='login']
+     * @param {Object} [fields] - device_id, ip_address, session_id, phone (E.164)
+     */
+    async authorize(accountId, action = 'login', fields = {}) {
+        return this._request('post', '/v1/authorize', { account_id: accountId, action, ...fields });
+    }
+
+    /**
+     * Account-takeover risk of a session; also where login outcomes are reported
+     * (event: login_success, login_failure, step_up_passed, ...).
+     */
+    async sessionCheck(accountId, event = 'session_check', fields = {}) {
+        return this._request('post', '/v1/auth/session-check', { account_id: accountId, event, ...fields });
+    }
+
+    // ── Insider risk (admin keys) ─────────────────────────────────────────────────
+
+    /** Staff audit events (staff_id, event_type, account_id, record_count, occurred_at), up to 5,000 per call. */
+    async reportStaffActivity(events) {
+        return this._request('post', '/v1/staff-activity', { events });
+    }
+
+    /** One staff member's findings, each with its evidence. */
+    async insiderScore(staffId, days = 30) {
+        return this._request('get', `/v1/insider-score/${encodeURIComponent(staffId)}`, undefined, { days });
+    }
+
+    /** Staff with findings, highest score first. */
+    async insiderLeads(days = 30) {
+        return this._request('get', '/v1/insider-leads', undefined, { days });
+    }
+
+    /** Open an investigation case from a staff member's findings (or get the one already open). */
+    async openInsiderCase(staffId, days = 30) {
+        return this._request('post', `/v1/insider-score/${encodeURIComponent(staffId)}/case`, undefined, { days });
+    }
+
+    // ── Cross-border ──────────────────────────────────────────────────────────────
+
+    /** Score an international wire: FATF jurisdictions, corridor and correspondent risk. */
+    async scoreCrossBorder(payment) {
+        return this._request('post', '/v1/cross-border/score', payment);
+    }
+
     _sleep(ms) {
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
@@ -87,11 +138,11 @@ class SentinelClient {
         return Math.random() * ceiling;
     }
 
-    async _request(method, path, data) {
+    async _request(method, path, data, params) {
         let lastError = null;
         for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
             try {
-                const response = await this.client.request({ method, url: path, data });
+                const response = await this.client.request({ method, url: path, data, params });
                 return response.data;
             } catch (error) {
                 lastError = error;
@@ -135,4 +186,3 @@ module.exports.SentinelAPIError = SentinelAPIError;
 module.exports.SentinelConnectionError = SentinelConnectionError;
 module.exports.SentinelClient = SentinelClient;   // import { SentinelClient } from '@sentinel/sdk'
 module.exports.default = SentinelClient;
-module.exports.SentinelConnectionError = SentinelConnectionError;

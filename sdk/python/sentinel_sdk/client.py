@@ -1,5 +1,6 @@
 import asyncio
 import time
+from urllib.parse import quote
 
 import httpx
 from typing import Optional, Dict, List, Any
@@ -79,6 +80,11 @@ class Transaction(BaseModel):
     video_texture_entropy: Optional[float] = None
     video_blink_rate_bpm: Optional[float] = None
     video_audio_sync_diff_ms: Optional[float] = None
+
+
+def _present(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Optional fields that were given (None means "not sent")."""
+    return {k: v for k, v in fields.items() if v is not None}
 
 
 def _payload(txn: "Transaction") -> Dict[str, Any]:
@@ -175,9 +181,62 @@ class SentinelClient:
             params={"account_id": account_id},
         )
 
+    # ── Logins and sensitive actions ──────────────────────────────────────────────────────────
+
+    def authorize(self, account_id: str, action: str = "login", **fields: Any) -> Dict[str, Any]:
+        """Risk-based authentication before a login or a sensitive action (``add_beneficiary``,
+        ``change_phone``, ``change_email``, ``reset_credentials``, ``enrol_device``, ``high_value_payment``).
+
+        Returns ``decision`` (ALLOW, STEP_UP or DENY), the ``step_up_methods`` still safe in this situation and
+        the ``reasons``. Optional fields: ``device_id``, ``ip_address``, ``session_id``, ``phone`` (E.164)."""
+        return self._request_sync("POST", f"{self.base_url}/v1/authorize",
+                                  json={"account_id": account_id, "action": action, **_present(fields)})
+
+    async def authorize_async(self, account_id: str, action: str = "login", **fields: Any) -> Dict[str, Any]:
+        """``authorize`` for asyncio callers."""
+        return await self._request_async("POST", f"{self.base_url}/v1/authorize",
+                                         json={"account_id": account_id, "action": action, **_present(fields)})
+
+    def session_check(self, account_id: str, event: str = "session_check", **fields: Any) -> Dict[str, Any]:
+        """Account-takeover risk of a session, and the place to report login outcomes (``event``:
+        ``login_success``, ``login_failure``, ``step_up_passed``...) so each account's history builds."""
+        return self._request_sync("POST", f"{self.base_url}/v1/auth/session-check",
+                                  json={"account_id": account_id, "event": event, **_present(fields)})
+
+    # ── Insider risk (admin keys) ──────────────────────────────────────────────────────────────
+
+    def report_staff_activity(self, events: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Send staff audit events (``staff_id``, ``event_type``: customer_lookup, contact_change,
+        account_change, override, export or login; ``account_id``, ``record_count``, ``occurred_at``),
+        up to 5,000 per call."""
+        return self._request_sync("POST", f"{self.base_url}/v1/staff-activity", json={"events": events})
+
+    def insider_score(self, staff_id: str, days: int = 30) -> Dict[str, Any]:
+        """One staff member's findings over ``days``, each with its evidence."""
+        return self._request_sync("GET", f"{self.base_url}/v1/insider-score/{quote(staff_id, safe='')}",
+                                  params={"days": days})
+
+    def insider_leads(self, days: int = 30) -> Dict[str, Any]:
+        """Staff with findings, highest score first."""
+        return self._request_sync("GET", f"{self.base_url}/v1/insider-leads", params={"days": days})
+
+    def open_insider_case(self, staff_id: str, days: int = 30) -> Dict[str, Any]:
+        """Open an investigation case from a staff member's findings (or get the one already open)."""
+        return self._request_sync("POST", f"{self.base_url}/v1/insider-score/{quote(staff_id, safe='')}/case",
+                                  params={"days": days})
+
+    # ── Cross-border ──────────────────────────────────────────────────────────────────────────
+
+    def score_cross_border(self, payment: Dict[str, Any]) -> Dict[str, Any]:
+        """Score an international wire (``receiver_country``, ``amount``, ``currency``, ``sender_id``...):
+        FATF jurisdictions, corridor and correspondent risk."""
+        return self._request_sync("POST", f"{self.base_url}/v1/cross-border/score", json=payment)
+
     def _handle_response(self, response: httpx.Response) -> Dict[str, Any]:
-        if response.status_code in (401, 403):
+        if response.status_code == 401:
             raise SentinelAuthError("Invalid API Key")
+        if response.status_code == 403:
+            raise SentinelAuthError("This API key lacks the permission for this call")
         if response.status_code >= 400:
             try:
                 detail = response.json().get("detail", "Unknown error")

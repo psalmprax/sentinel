@@ -1,0 +1,25 @@
+# Secrets from Vault / a KMS-backed store through the Secrets Store CSI driver; external NATS; no edge.
+secrets:
+  existingSecret: ""
+  mode: files
+  filesVolume:
+    csi:
+      driver: secrets-store.csi.k8s.io
+      readOnly: true
+      volumeAttributes:
+        secretProviderClass: sentinel
+  extraKeys:
+    ONBOARDING_HASH_KEY_PREVIOUS: onboarding-hash-key-previous
+serviceAccount:
+  create: false
+  name: sentinel-vault        # bound to the SecretProviderClass
+natsUrl: "tls://nats.messaging:4222"
+nats:
+  enabled: false
+edge:
+  enabled: false
+gateway:
+  enabled: false
+tls:
+  redisCaSecret: ""
+  databaseCaSecret: ""

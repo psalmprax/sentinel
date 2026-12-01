@@ -35,10 +35,11 @@ PLATFORM_ONLY_PREFIXES = (
     "/v1/admin/rules", "/v1/admin/models", "/v1/admin/ml", "/v1/admin/consortium", "/v1/admin/compliance/retention",
     "/v1/admin/integrations", "/v1/tenant",
     "/v1/admin/degraded",  # a drill marks a dependency down for every bank
+    "/v1/admin/jurisdictions/fatf",  # lists every bank's wire scoring uses
     "/v1/admin/fx", "/v1/admin/sanctions",
     # Shared by every bank: approved scam phrases feed every bank's scoring, a warning experiment changes the
     # wording every bank's customers see, and models, the score cache and drift monitoring are deployment-wide.
-    "/v1/admin/scam-intel/phrases", "/v1/admin/warnings/experiments", "/v1/admin/model-artifacts",
+    "/v1/admin/scam-intel/phrases", "/v1/admin/warnings/experiments",
     "/v1/admin/cache", "/v1/admin/drift",
 )
 
@@ -51,8 +52,33 @@ def reset_current_tenant(token) -> None:
     _current_tenant.reset(token)
 
 
+async def in_thread(fn, *args):
+    """Run blocking work on the default executor with this task's context (the bank in particular):
+    run_in_executor alone starts the thread with no context, so its queries would span every bank."""
+    import asyncio
+    import contextvars
+
+    return await asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, fn, *args)
+
+
 def current_tenant() -> Optional[str]:
     return _current_tenant.get()
+
+
+def by_account(session, model, account_id: str):
+    """The calling bank's row of a per-account table (account numbers are unique only within a bank:
+    two banks can both have 0123456789). Queries on these tables are tenant-scoped, so this never returns
+    another bank's row; in the platform context (no bank) it returns the single-bank row."""
+    from sqlmodel import select
+
+    return session.exec(select(model).where(model.account_id == account_id)).first()
+
+
+def account_key_index(table: str):
+    """Unique (bank, account) index; COALESCE so a single-bank deployment (no tenant) is unique too."""
+    from sqlalchemy import Index, text
+
+    return Index(f"uq_{table}_tenant_account", text("coalesce(tenant_id, '')"), "account_id", unique=True)
 
 
 def _strict_models():
@@ -79,13 +105,14 @@ def _strict_models():
     from .chargeback import ChargebackRecord
     from .access_risk import AccessEvent
     from .insider_risk import StaffEvent, StaffProfile
+    from .media_verification import MediaVerification
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
             DeviceBinding, PaymentPreference, SessionSignal,
             PaymentHold, EntityLink, BehaviorProfile, GraphEdge, BulkJob, VoiceEnrollment,
             GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun, OnboardingRecord, RecallRequest, ScamReport,
             IncumbentDecision, PilotOutcome, Webhook, RecoveryHold, CustomerProfileRecord,
-            ChargebackRecord, AccessEvent, StaffEvent, StaffProfile]
+            ChargebackRecord, AccessEvent, StaffEvent, StaffProfile, MediaVerification]
 
 
 def _shared_models():

@@ -1,0 +1,118 @@
+{{- if .Values.nats.enabled }}
+{{- $fullname := include "sentinel.fullname" . }}
+{{- $sel := dict "root" . "component" "nats" }}
+{{- if not .Values.tls.natsCaSecret }}
+{{- fail "nats.enabled needs tls.natsCaSecret: a Secret with tls.crt, tls.key and ca.crt for the NATS service" }}
+{{- end }}
+# NATS with JetStream (events stored on disk, redelivered until acknowledged) and the exporter that reports
+# consumer lag (jetstream_consumer_num_pending) for the SentinelWorkerLag alert.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-nats
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: nats
+spec:
+  serviceName: {{ $fullname }}-nats
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "sentinel.selector" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sentinel.podLabels" (dict "root" . "component" "nats" "app" "nats") | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "7777"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+      - name: nats
+        image: {{ .Values.nats.image }}
+        args: ["-js", "-sd", "/data", "-m", "8222", "--tls", "--tlscert", "/tls/tls.crt", "--tlskey", "/tls/tls.key",
+               "--tlscacert", "/tls/ca.crt"]
+        ports:
+        - name: client
+          containerPort: 4222
+        - name: monitoring
+          containerPort: 8222
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          {{- toYaml .Values.nats.resources | nindent 10 }}
+        readinessProbe:
+          httpGet: {path: "/healthz?js-enabled-only=true", port: 8222}
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          httpGet: {path: /healthz, port: 8222}
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+        - name: data
+          mountPath: /data
+      - name: metrics
+        image: {{ .Values.nats.exporterImage }}
+        args: ["-p", "7777", "-varz", "-jsz=consumers", "http://localhost:8222"]
+        ports:
+        - name: metrics
+          containerPort: 7777
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {cpu: 200m, memory: 128Mi}
+      volumes:
+      - name: tls
+        secret:
+          secretName: {{ .Values.tls.natsCaSecret }}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      {{- with .Values.nats.storageClass }}
+      storageClassName: {{ . }}
+      {{- end }}
+      resources:
+        requests:
+          storage: {{ .Values.nats.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-nats
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: nats
+spec:
+  selector:
+    {{- include "sentinel.selector" $sel | nindent 4 }}
+  ports:
+  - name: client
+    port: 4222
+    targetPort: 4222
+  - name: monitoring
+    port: 8222
+    targetPort: 8222
+  - name: metrics
+    port: 7777
+    targetPort: 7777
+{{- end }}

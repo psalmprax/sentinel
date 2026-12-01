@@ -1,0 +1,54 @@
+{{- if .Values.migrations.enabled }}
+{{- $fullname := include "sentinel.fullname" . }}
+# alembic upgrade head before the workloads start or change. Connects to PostgreSQL directly
+# (database-direct-url): long migrations should not hold a pooled PgBouncer connection.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-migrate
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "sentinel.podLabels" (dict "root" . "component" "migrate" "app" "sentinel-backend") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "sentinel.podCommon" . | nindent 6 }}
+      {{- /* A pre-existing account (create=false) exists before the hook: keep it (CSI secrets may be bound to
+           it). One the chart creates does not exist yet on install, so the hook uses the default account. */}}
+      {{- if and (not .Values.serviceAccount.create) .Values.serviceAccount.name }}
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- end }}
+      containers:
+      - name: alembic
+        image: {{ include "sentinel.image" (dict "root" . "name" "backend") }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command: ["alembic", "upgrade", "head"]
+        env:
+        {{- include "sentinel.secretEnv" (dict "root" . "items" (list (list "DATABASE_URL" "database-direct-url")) "noExtra" true) | nindent 8 }}
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          {{- toYaml .Values.migrations.resources | nindent 10 }}
+        volumeMounts:
+        - name: cluster-ca
+          mountPath: /etc/sentinel/tls
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        {{- include "sentinel.secretMount" . | nindent 8 }}
+      volumes:
+      {{- include "sentinel.caVolume" . | nindent 6 }}
+      - name: tmp
+        emptyDir: {}
+      {{- include "sentinel.secretVolume" . | nindent 6 }}
+{{- end }}

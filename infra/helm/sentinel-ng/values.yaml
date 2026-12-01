@@ -1,205 +1,198 @@
-# Default values for sentinel-ng chart
-# This file supports both development and production use cases
-
-replicaCount: 3
+# SentinelNG Helm values. Every workload runs non-root with a read-only root filesystem.
+# Before installing: the Secret (secrets.*), TLS CA Secrets (tls.*), and a KYC watchlist ConfigMap.
 
 image:
-  repository: sentinel-registry.local
+  registry: sentinel-registry.local     # images: backend, worker, go-ingestion, gateway, frontend
+  tag: "2.10.0"
   pullPolicy: IfNotPresent
-  # Overrides the image tag whose default is the chart version
-  tag: "2.9.0"
-
 imagePullSecrets: []
 
-secrets:
-  databaseUrl: ""
-  redisUrl: ""
-  sentinelApiKey: ""
-  onboardingHashKey: ""     # 32+ chars; hashes national IDs and phones (keep it when upgrading, or hashes stop matching)
-  entityLinkPepper: ""      # 32+ chars; hashes phones, e-mails and IPs in entity links
-  modelSigningKey: ""       # 32+ chars; signs trained models (app/artifact_signing.py)
 nameOverride: ""
 fullnameOverride: ""
 
 serviceAccount:
-  # Specifies whether a service account should be created
   create: true
-  # The name of the service account to use.
-  # If not set and create is true, a name is generated using the fullname template
   name: ""
-
-podAnnotations: {}
 
 podSecurityContext:
   runAsNonRoot: true
   seccompProfile:
     type: RuntimeDefault
-  # fsGroup: 2000
 
-securityContext:
+containerSecurityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
   capabilities:
     drop: ["ALL"]
-  # capabilities:
-  #   drop:
-  #   - ALL
-  # readOnlyRootFilesystem: true
-  # runAsNonRoot: true
-  # runAsUser: 1000
 
-service:
-  type: ClusterIP
-  port: 8000
-  annotations: {}
-
-ingress:
-  enabled: true
-  className: "nginx"
-  annotations:
-    cert-manager.io/cluster-issuer: "letsencrypt-prod"
-    nginx.ingress.kubernetes.io/ssl-redirect: "true"
-  hosts:
-    - host: sentinel.example.com
-      paths:
-        - path: /
-          pathType: Prefix
-  tls:
-   - secretName: sentinel-tls
-     hosts:
-       - sentinel.example.com
-
-resources:
-  # We usually recommend not to specify default resources and to leave this as a conscious
-  # choice for the user. This also allows the user to override the resources.
-  limits:
-    cpu: 2000m
-    memory: 4Gi
-  requests:
-    cpu: 500m
-    memory: 1Gi
-
-autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 10
-  targetCPUUtilizationPercentage: 70
-  targetMemoryUtilizationPercentage: 80
-
-# Node selector for pods
 nodeSelector: {}
-
-# Tolerations for pods
 tolerations: []
 
-# Affinity for pods
-affinity:
-  podAntiAffinity:
-    preferredDuringSchedulingIgnoredDuringExecution:
-    - weight: 100
-      podAffinityTerm:
-        labelSelector:
-          matchExpressions:
-          - key: app
-            operator: In
-            values:
-            - sentinel-ng
-        topologyKey: kubernetes.io/hostname
+# Secrets. Keys: database-url (PgBouncer, sslmode=verify-full), database-direct-url (PostgreSQL, for
+# migrations), redis-url (rediss://), sentinel-api-key, onboarding-hash-key, entity-link-pepper,
+# model-signing-key (32+ characters each), edge-api-keys, core-api-key (a core key with the score scope).
+secrets:
+  # Use a Secret you manage (External Secrets, Sealed Secrets, kubectl): set its name and leave values empty.
+  existingSecret: ""
+  # "env": secretKeyRef environment variables. "files": mounted files and NAME_FILE variables, which the core
+  # and edge read at start-up - use with filesVolume for Vault or the Secrets Store CSI driver (KMS-backed).
+  mode: env
+  mountPath: /etc/sentinel/secrets
+  filesVolume: {}
+  #  csi:
+  #    driver: secrets-store.csi.k8s.io
+  #    readOnly: true
+  #    volumeAttributes: {secretProviderClass: sentinel}
+  # Extra secret settings, ENV_NAME: secret-key (e.g. GEMINI_API_KEY: gemini-api-key, or rotation:
+  # ONBOARDING_HASH_KEY_PREVIOUS: onboarding-hash-key-previous).
+  extraKeys: {}
+  # Only when existingSecret is empty: the chart creates the Secret from these.
+  values:
+    databaseUrl: ""
+    databaseDirectUrl: ""
+    redisUrl: ""
+    sentinelApiKey: ""
+    onboardingHashKey: ""
+    entityLinkPepper: ""
+    modelSigningKey: ""
+    edgeApiKeys: ""
+    coreApiKey: ""
 
-# Application configuration
+# Private CAs (Secrets with ca.crt), mounted at /etc/sentinel/tls. Empty: not mounted (public CAs).
+tls:
+  natsCaSecret: nats-tls
+  redisCaSecret: redis-tls
+  databaseCaSecret: sentinel-database-ca    # sslrootcert=/etc/sentinel/tls/database-ca.crt in database-url
+
+# NATS JetStream URL; empty with nats.enabled uses the chart's NATS.
+natsUrl: ""
+
+# PEP / sanctions / known-fraud lists (required in production): a ConfigMap with watchlist.json.
+kycWatchlist:
+  configMap: sentinel-kyc-watchlist
+
+# Settings for the core and worker (the sentinel-config ConfigMap). See docs/CONFIGURATION.md.
 config:
-  database:
-    url: ""
-    pool_size: 20
-    max_overflow: 10
-  
-  redis:
-    url: ""
-    ttl: 300
-  
-  nats:
-    url: "tls://nats:4222"
-    max_reconnect: 60
-  
-  kafka:
-    brokers: ""
-    consumer_group: "sentinel-consumers"
-  
-  jwt:
-    secret: ""
-    ttl_hours: 24
-  
-  rate_limiting:
-    free_tier: 100
-    standard_tier: 1000
-    premium_tier: 10000
-  
-  cors:
-    allowed_origins: "https://sentinel.example.com"
+  ENV: production
+  CORS_ALLOWED_ORIGINS: https://sentinel.example.com
+  NATS_JETSTREAM: "true"
+  SENTINEL_EXPERIMENTAL: "false"
+  SENTINEL_SCHEMA_MANAGEMENT: alembic
+  # After creating managed admin keys (python -m app.bootstrap), set "false".
+  SENTINEL_MASTER_KEY_ENABLED: "true"
+  SENTINEL_LLM_PROVIDER: none
+  DEGRADED_POLICY: enforce
+  MODEL_DIR: /app/models
+  ATTACHMENT_DIR: /data/attachments
+  THREEDS_ENABLED: "false"
+  BIOMETRIC_ENABLED: "false"
+  LIVENESS_ENABLED: "false"
+  NIBSS_ENABLED: "false"
+  CORE_BANKING_ENABLED: "false"
+  NOTIFICATIONS_ENABLED: "false"
 
-# Environment variables
-env:
-  - name: ENV
-    value: "production"
-  - name: LOG_LEVEL
-    value: "INFO"
-  - name: SENTRY_DSN
-    value: ""
+extraEnv: []
 
-# Liveness probe
-livenessProbe:
-  httpGet:
-    path: /v1/health
-    port: 8000
-  initialDelaySeconds: 30
-  periodSeconds: 10
-  timeoutSeconds: 5
-  failureThreshold: 3
-
-# Readiness probe
-readinessProbe:
-  httpGet:
-    path: /v1/ready
-    port: 8000
-  initialDelaySeconds: 10
-  periodSeconds: 5
-  timeoutSeconds: 3
-  failureThreshold: 3
-
-# Persistence for database
-persistence:
-  enabled: true
-  storageClass: "gp3"
-  accessMode: ReadWriteOnce
-  size: 50Gi
-
-# Backup configuration
-backup:
-  enabled: true
-  schedule: "0 2 * * *"
-  retention_days: 30
-
-# Monitoring
-monitoring:
-  prometheus:
+backend:
+  replicas: 2
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  autoscaling:
     enabled: true
-    scrape_interval: 30s
-  grafana:
-    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    minAvailable: 1
+  # Case evidence, readable from every replica: ReadWriteMany (EFS, Filestore, Azure Files, CephFS).
+  attachments:
+    size: 20Gi
+    accessMode: ReadWriteMany
+    storageClass: ""
+    existingClaim: ""
 
-# Network policies
+worker:
+  replicas: 2
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    minAvailable: 1
+
+edge:
+  enabled: true
+  replicas: 2
+  coreTimeoutMs: 150
+  # The bank this edge serves (multi-bank deployments run one edge per bank); empty: unscoped.
+  tenantId: ""
+  # true: decide on the edge's own rules without asking the core (skips mule, consortium and scam checks).
+  rulesOnly: false
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  pdb:
+    minAvailable: 1
+
+gateway:
+  enabled: true
+  replicas: 2
+  resources:
+    requests: {cpu: 100m, memory: 64Mi}
+    limits: {cpu: "1", memory: 256Mi}
+
+frontend:
+  enabled: true
+  replicas: 2
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 256Mi}
+
+# alembic upgrade head before install and upgrade (database-direct-url).
+migrations:
+  enabled: true
+  activeDeadlineSeconds: 7200
+  resources:
+    requests: {cpu: 250m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+ingress:
+  enabled: false
+  className: nginx
+  host: sentinel.example.com
+  tlsSecret: sentinel-tls
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "11m"
+
 networkPolicy:
   enabled: true
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              name: production
-      ports:
-        - protocol: TCP
-          port: 8000
+  # Namespace Prometheus scrapes from
+  monitoringNamespace: monitoring
 
-# Service mesh
-serviceMesh:
-  enabled: false
-  provider: istio
+metrics:
+  # Alert rules (files/alerts.yml) as a PrometheusRule; needs the Prometheus Operator.
+  prometheusRule:
+    enabled: false
+    labels:
+      release: prometheus
+
+# NATS JetStream in the chart, with the consumer-lag exporter. tls.natsCaSecret's Secret needs tls.crt and
+# tls.key for <release>-sentinel-ng-nats too.
+nats:
+  enabled: true
+  image: nats:2.10.26-alpine
+  exporterImage: natsio/prometheus-nats-exporter:0.20.3
+  storage: 10Gi
+  storageClass: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}

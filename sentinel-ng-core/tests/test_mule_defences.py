@@ -1,3 +1,4 @@
+from app.tenancy import by_account
 """Mule defences: patterns at account opening, and a risky opening that starts collecting money."""
 import os
 import uuid
@@ -84,7 +85,7 @@ def test_a_risky_opening_that_collects_from_strangers_is_restricted(monkeypatch)
         from app.models import AccountProfile
 
         with Session(engine) as s:
-            assert s.get(AccountProfile, account).status.value == "FROZEN"     # debits blocked, money kept
+            assert by_account(s, AccountProfile, account).status.value == "FROZEN"     # debits blocked, money kept
     finally:
         rule("inbound_restrict_enabled", False)
         rule("inbound_restrict_score", 60)

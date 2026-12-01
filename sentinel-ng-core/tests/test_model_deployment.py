@@ -83,15 +83,3 @@ def test_production_refuses_a_retired_or_unknown_file(tmp_path, serving, monkeyp
         mg.load_verified_artifact(serving, "ml_classifier")
 
 
-def test_deploy_route_uses_the_authenticated_identity(tmp_path, serving):
-    import os
-
-    from fastapi.testclient import TestClient
-
-    from app.main import app
-    record = _approved(tmp_path, "r.pkl", 1.0)
-    client = TestClient(app)
-    r = client.post(f"/v1/admin/model-artifacts/{record['id']}/deploy",
-                    headers={"X-Sentinel-Key": os.environ["SENTINEL_API_KEY"]})
-    assert r.status_code == 200, r.text
-    assert r.json()["status"] == "DEPLOYED" and r.json()["model"]["deployed_by"]

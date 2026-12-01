@@ -174,6 +174,73 @@ impl SentinelClient {
         Ok(assessment)
     }
 
+    // ── Logins and sensitive actions ──────────────────────────────────────────
+
+    /// Risk-based authentication before a login or a sensitive action (`login`, `add_beneficiary`,
+    /// `change_phone`, `change_email`, `reset_credentials`, `enrol_device`, `high_value_payment`).
+    /// `decision` is ALLOW, STEP_UP or DENY, with `step_up_methods` still safe and the `reasons`.
+    /// `fields` may carry `device_id`, `ip_address`, `session_id`, `phone` (E.164).
+    pub async fn authorize(&self, account_id: &str, action: &str, fields: serde_json::Value)
+        -> Result<serde_json::Value, Box<dyn Error>> {
+        let body = with(fields, &[("account_id", account_id), ("action", action)]);
+        self.call(reqwest::Method::POST, "/v1/authorize", &[], Some(&body)).await
+    }
+
+    /// Account-takeover risk of a session; also where login outcomes are reported
+    /// (`event`: login_success, login_failure, step_up_passed...).
+    pub async fn session_check(&self, account_id: &str, event: &str, fields: serde_json::Value)
+        -> Result<serde_json::Value, Box<dyn Error>> {
+        let body = with(fields, &[("account_id", account_id), ("event", event)]);
+        self.call(reqwest::Method::POST, "/v1/auth/session-check", &[], Some(&body)).await
+    }
+
+    // ── Insider risk (admin keys) ─────────────────────────────────────────────
+
+    /// Staff audit events (`staff_id`, `event_type`, `occurred_at`, `account_id`, `record_count`), up to 5,000.
+    pub async fn report_staff_activity(&self, events: &[serde_json::Value]) -> Result<serde_json::Value, Box<dyn Error>> {
+        let body = serde_json::json!({ "events": events });
+        self.call(reqwest::Method::POST, "/v1/staff-activity", &[], Some(&body)).await
+    }
+
+    /// One staff member's findings over the last `days` days, with evidence.
+    pub async fn insider_score(&self, staff_id: &str, days: u32) -> Result<serde_json::Value, Box<dyn Error>> {
+        let path = format!("/v1/insider-score/{}", encode(staff_id));
+        self.call(reqwest::Method::GET, &path, &[("days", days.to_string())], None).await
+    }
+
+    /// Staff with findings, highest score first.
+    pub async fn insider_leads(&self, days: u32) -> Result<serde_json::Value, Box<dyn Error>> {
+        self.call(reqwest::Method::GET, "/v1/insider-leads", &[("days", days.to_string())], None).await
+    }
+
+    /// Open an investigation case from a staff member's findings, or get the one already open.
+    pub async fn open_insider_case(&self, staff_id: &str, days: u32) -> Result<serde_json::Value, Box<dyn Error>> {
+        let path = format!("/v1/insider-score/{}/case", encode(staff_id));
+        self.call(reqwest::Method::POST, &path, &[("days", days.to_string())], Some(&serde_json::json!({}))).await
+    }
+
+    // ── Cross-border ──────────────────────────────────────────────────────────
+
+    /// Score an international wire (`receiver_country`, `amount`, `currency`...).
+    pub async fn score_cross_border(&self, payment: &serde_json::Value) -> Result<serde_json::Value, Box<dyn Error>> {
+        self.call(reqwest::Method::POST, "/v1/cross-border/score", &[], Some(payment)).await
+    }
+
+    async fn call(&self, method: reqwest::Method, path: &str, query: &[(&str, String)],
+                  body: Option<&serde_json::Value>) -> Result<serde_json::Value, Box<dyn Error>> {
+        let mut req = self.http_client.request(method, format!("{}{}", self.base_url, path)).query(query);
+        if let Some(body) = body {
+            req = req.json(body);
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let detail = resp.text().await.unwrap_or_default();
+            return Err(format!("Sentinel API Error: {} {}", status, detail).into());
+        }
+        Ok(resp.json::<serde_json::Value>().await?)
+    }
+
     pub async fn onboard_identity(&self, reg_data: &serde_json::Value) -> Result<serde_json::Value, Box<dyn Error>> {
         let url = format!("{}/v1/identity/onboard", self.base_url);
         let resp = self.http_client.post(&url)
@@ -188,4 +255,24 @@ impl SentinelClient {
         let result = resp.json::<serde_json::Value>().await?;
         Ok(result)
     }
+}
+
+/// `fields` (an object, or null) with the required keys set.
+fn with(fields: serde_json::Value, required: &[(&str, &str)]) -> serde_json::Value {
+    let mut body = match fields {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    for (key, value) in required {
+        body.insert((*key).to_string(), serde_json::Value::String((*value).to_string()));
+    }
+    serde_json::Value::Object(body)
+}
+
+/// Percent-encode one path segment.
+fn encode(segment: &str) -> String {
+    segment.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+        _ => format!("%{:02X}", b),
+    }).collect()
 }

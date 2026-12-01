@@ -302,9 +302,43 @@ jobs:
           ignore-unfixed: "true"
           vuln-type: os,library
 
+  helm-chart:
+    # The Helm chart linted and rendered with real Helm for each ci/*.yaml value set, every rendered object and
+    # the plain manifests checked against the Kubernetes schemas; the alert rules checked by promtool.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Alert rules are in sync and valid
+        run: |
+          python3 -m pip install --quiet pyyaml
+          python3 scripts/sync_alert_rules.py --check
+          docker run --rm -v "$PWD/infra/prometheus:/rules:ro" --entrypoint promtool prom/prometheus:v3.1.0 \
+            check rules /rules/alerts.yml
+      - name: Lint and render
+        run: |
+          mkdir -p rendered
+          for v in infra/helm/sentinel-ng/ci/*.yaml; do
+            helm lint --strict infra/helm/sentinel-ng -f "$v"
+            helm template sentinel infra/helm/sentinel-ng -n sentinel -f "$v" > "rendered/$(basename "$v")"
+          done
+          if helm template sentinel infra/helm/sentinel-ng > /dev/null 2>&1; then
+            echo "::error::the chart rendered without any secrets configured"; exit 1
+          fi
+      - name: Kubernetes schemas (chart and plain manifests)
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar xz kubeconform
+          ./kubeconform -strict -summary -kubernetes-version 1.30.0 -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            rendered/ infra/k8s/
+
   kubernetes-smoke:
-    # The manifests deployed on a throwaway cluster: migrations, readiness, scoring through the core and the
-    # edge, JetStream durability across a worker outage and a NATS restart, degraded mode, edge fallback.
+    # The manifests deployed in production mode on a throwaway cluster (PostgreSQL over verify-full TLS via
+    # PgBouncer): migrations, readiness, scoring through the core and the edge, JetStream durability across a
+    # worker outage and a NATS restart, degraded mode, edge fallback, alerting metrics, network policy.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -315,6 +349,7 @@ jobs:
           docker build -t sentinel-registry.local/backend:$V sentinel-ng-core
           docker tag sentinel-registry.local/backend:$V sentinel-registry.local/worker:$V
           docker build -t sentinel-registry.local/go-ingestion:$V sentinel-ng-go
+          docker build -t sentinel-registry.local/pgbouncer:1.22 infra/pgbouncer
       - name: Install kind
         run: |
           curl -fsSLo kind https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64

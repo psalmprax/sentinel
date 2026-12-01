@@ -63,19 +63,49 @@ class EntityResolutionService:
             return hashlib.sha256(f"{identifier_type}:{pepper}:{value}".encode()).hexdigest()
         return value
 
+    @staticmethod
+    def _candidates(identifier_type: str, raw_value: Optional[str]) -> List[str]:
+        """Stored forms of a value under the current and previous peppers (ENTITY_LINK_PEPPER_PREVIOUS)."""
+        current = EntityResolutionService._normalize(identifier_type, raw_value)
+        if not current:
+            return []
+        if identifier_type not in ("IP", "EMAIL", "PHONE"):
+            return [current]
+        import hashlib
+
+        from .config import hashing_keys
+        value = (raw_value or "").strip().lower()
+        out = [current]
+        for key in hashing_keys("ENTITY_LINK_PEPPER")[1:]:
+            h = hashlib.sha256(f"{identifier_type}:{key.decode()}:{value}".encode()).hexdigest()
+            if h not in out:
+                out.append(h)
+        return out
+
     def _link(self, session: Session, account_id: str, identifier_type: str,
-              normalized_value: str, source: str) -> bool:
-        """Create or refresh one link; True when it is new."""
-        existing = session.exec(
+              normalized_value: str, source: str, candidates: Optional[List[str]] = None) -> bool:
+        """Create or refresh one link; True when it is new under the current pepper.
+
+        During a pepper rotation the account keeps a row for every version of the hash (current and
+        ENTITY_LINK_PEPPER_PREVIOUS): clusters compare stored hashes exactly, so this account still matches
+        accounts last seen under the old pepper as well as new ones. Rows under a retired pepper stop being
+        written once it is removed and age out with retention."""
+        values = list(dict.fromkeys([normalized_value, *(candidates or [])]))
+        rows = {r.identifier_value: r for r in session.exec(
             select(EntityLink)
             .where(EntityLink.account_id == account_id)
             .where(EntityLink.identifier_type == identifier_type)
-            .where(EntityLink.identifier_value == normalized_value)
-        ).first()
-        if existing:
+            .where(EntityLink.identifier_value.in_(values))
+        ).all()}
+        now = datetime.now(timezone.utc)
+        for value in values:
+            existing = rows.get(value)
+            if existing is None:
+                session.add(EntityLink(account_id=account_id, identifier_type=identifier_type,
+                                       identifier_value=value, source=source))
+                continue
             # Refresh at most hourly: rewriting last_seen on every payment cost an UPDATE and a commit per
             # identifier per payment, for a timestamp only read at day granularity.
-            now = datetime.now(timezone.utc)
             try:
                 seen = datetime.fromisoformat(str(existing.last_seen).replace("Z", "+00:00"))
                 seen = seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)
@@ -85,15 +115,8 @@ class EntityResolutionService:
             if stale:
                 existing.last_seen = now.isoformat()
                 session.add(existing)
-            return False
-        session.add(EntityLink(
-            account_id=account_id,
-            identifier_type=identifier_type,
-            identifier_value=normalized_value,
-            source=source,
-        ))
-        session.flush()        # a repeated identifier in the same batch must find this row
-        return True
+        session.flush()        # a repeated identifier in the same batch must find these rows
+        return normalized_value not in rows
 
     def link_identifiers(self, links: List[Dict], source: str = "manual") -> Dict[str, int]:
         """
@@ -107,10 +130,11 @@ class EntityResolutionService:
             for item in links:
                 account_id = (item.get("account_id") or "").strip()
                 itype = (item.get("identifier_type") or "").strip().upper()
-                normalized = self._normalize(itype, item.get("value"))
+                candidates = self._candidates(itype, item.get("value"))
+                normalized = candidates[0] if candidates else None
                 if not account_id or not normalized:
                     continue
-                if self._link(session, account_id, itype, normalized, source):
+                if self._link(session, account_id, itype, normalized, source, candidates):
                     added += 1
                 else:
                     refreshed += 1

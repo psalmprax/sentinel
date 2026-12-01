@@ -5,7 +5,7 @@ import asyncio
 import json
 from typing import Any, ClassVar, Dict, List
 # Deferred imports: crewai, langchain_google_genai
-from .graph_store import current_graph
+from .graph_store import account_risk
 from .regulatory_reporter import regulatory_reporter
 from .database import engine
 from .models import Transaction
@@ -132,7 +132,7 @@ class NetworkPatternTool(BaseTool):
     description: str = "Analyze the transaction graph for suspicious network patterns."
 
     def _run(self, account_id: str) -> str:
-        return str(current_graph().get_account_risk_from_graph(account_id))
+        return str(account_risk(account_id))
 
 class ComplianceTool(BaseTool):
     name: str = "Evaluate Compliance"
@@ -292,8 +292,10 @@ class InvestigatorCouncil:
 
         # Run the investigation with a fallback for demonstration robustness
         try:
-            loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(None, sentinel_crew.kickoff)
+            from .tenancy import in_thread
+
+            # The agents' tools query in this bank's context (a bare run_in_executor would drop it)
+            result = await in_thread(sentinel_crew.kickoff)
             return result
         except Exception as e:
             import logging

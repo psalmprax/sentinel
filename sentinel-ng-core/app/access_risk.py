@@ -15,6 +15,7 @@ is DENY, with a verified call-back as the way forward.
 """
 from __future__ import annotations
 
+from .tenancy import by_account
 import ipaddress
 import logging
 from datetime import datetime, timedelta, timezone
@@ -70,6 +71,11 @@ class AccessEvent(SQLModel, table=True):
     device_id: Optional[str] = Field(default=None, max_length=128)
     ip_address: Optional[str] = Field(default=None, max_length=45)
     created_at: str = Field(default_factory=utc_now_iso, index=True)
+    # The assessment of this access (2.10): what was asked, the decision and why, for the analysts' view
+    action: Optional[str] = Field(default=None, max_length=32)
+    decision: Optional[str] = Field(default=None, index=True, max_length=16)
+    risk_score: Optional[float] = None
+    flags: Optional[str] = Field(default=None, max_length=512)
 
 
 class SessionCheckIn(BaseModel):
@@ -148,7 +154,7 @@ def history(session: Session, account_id: str) -> Dict[str, Set[str]]:
             devices.add(device)
         if network_of(ip):
             networks.add(network_of(ip))
-    profile = session.get(AccountProfile, account_id)
+    profile = by_account(session, AccountProfile, account_id)
     if profile:
         devices.update(d for d in (profile.last_known_device_id, profile.last_known_imei) if d)
         if network_of(profile.last_known_ip):
@@ -192,7 +198,8 @@ def _consortium_hits(session: Session, account_id: str) -> int:
 
 
 def assess(session: Session, payload: SessionCheckIn) -> Dict[str, Any]:
-    """Risk of this access; records it as an AccessEvent."""
+    """Risk of this access. Adds its AccessEvent to the session (``result["_event"]``) without committing:
+    the caller stores the decision on that same row and commits once."""
     flags: List[str] = []
     seen = history(session, payload.account_id)
     has_history = bool(seen["devices"] or seen["networks"])
@@ -223,15 +230,15 @@ def assess(session: Session, payload: SessionCheckIn) -> Dict[str, Any]:
     except Exception as exc:
         logger.warning("[ACCESS] Consortium lookup failed: %s", exc)
 
-    profile = session.get(AccountProfile, payload.account_id)
+    profile = by_account(session, AccountProfile, payload.account_id)
     frozen = bool(profile and profile.status == AccountStatus.FROZEN)
 
-    session.add(AccessEvent(account_id=payload.account_id, event=payload.event, device_id=payload.device_id,
-                            ip_address=payload.ip_address))
-    session.commit()
-
     score = float(min(sum(POINTS[f] for f in flags), 100))
+    event = AccessEvent(account_id=payload.account_id, event=payload.event, device_id=payload.device_id,
+                        ip_address=payload.ip_address, risk_score=score)
+    session.add(event)
     return {
+        "_event": event,
         "account_id": payload.account_id,
         "risk_score": score,
         "flags": flags,
@@ -250,7 +257,32 @@ def session_check(session: Session, payload: SessionCheckIn) -> Dict[str, Any]:
     score = result["risk_score"]
     result["recommended_action"] = ("DENY" if result["account_frozen"] or score >= deny else
                                     "STEP_UP" if score >= step_up else "ALLOW")
+    reasons = result["flags"] + (["ACCOUNT_FROZEN"] if result["account_frozen"] else [])
+    _record_decision(session, result.pop("_event"), "login", result["recommended_action"], reasons)
     return result
+
+
+def _record_decision(session: Session, event: AccessEvent, action: str, decision: str, reasons: List[str]) -> None:
+    """Store the decision and its reasons on this check's own event, with the assessment, in one commit."""
+    event.action, event.decision = action, decision
+    event.flags = ",".join(dict.fromkeys(reasons))[:512] or None
+    session.add(event)
+    session.commit()
+
+
+def recent(session: Session, days: int = 7, decision: Optional[str] = None, account_id: Optional[str] = None,
+           limit: int = 200) -> List[Dict[str, Any]]:
+    """Recent assessed accesses, newest first (the bank's own: AccessEvent is tenant-scoped)."""
+    query = select(AccessEvent).where(AccessEvent.created_at >= _since(days), AccessEvent.decision.is_not(None))
+    if decision:
+        query = query.where(AccessEvent.decision == decision.upper())
+    if account_id:
+        query = query.where(AccessEvent.account_id == account_id)
+    rows = session.exec(query.order_by(AccessEvent.id.desc()).limit(limit)).all()
+    return [{"id": r.id, "account_id": r.account_id, "action": r.action, "decision": r.decision,
+             "risk_score": r.risk_score, "flags": [f for f in (r.flags or "").split(",") if f],
+             "event": r.event, "device_id": r.device_id, "ip_address": r.ip_address, "created_at": r.created_at}
+            for r in rows]
 
 
 def safe_methods(flags: Iterable[str]) -> List[str]:
@@ -283,5 +315,6 @@ def authorize(session: Session, payload: AuthorizeIn) -> Dict[str, Any]:
             methods = ["verified_callback"]
     else:
         decision, methods = "ALLOW", []
+    _record_decision(session, result.pop("_event"), payload.action, decision, reasons)
     return {**result, "action": payload.action, "decision": decision, "step_up_methods": methods,
             "reasons": reasons, "thresholds": {"step_up": step_up, "deny": deny}}

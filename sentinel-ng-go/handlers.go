@@ -273,7 +273,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 var errDuplicate = errors.New("duplicate transaction")
 
 func alertPayload(txn Transaction, a RiskAssessment) map[string]interface{} {
-	return map[string]interface{}{
+	p := map[string]interface{}{
 		"transaction_id":     a.TransactionID,
 		"risk_score":         a.RiskScore,
 		"risk_level":         a.RiskLevel,
@@ -287,6 +287,11 @@ func alertPayload(txn Transaction, a RiskAssessment) map[string]interface{} {
 		"channel":            txn.Channel,
 		"location":           txn.Location,
 	}
+	// The worker investigates in this bank's context; an edge serving one bank says which (EDGE_TENANT_ID)
+	if tenant := edgeTenant(); tenant != "" {
+		p["tenant_id"] = tenant
+	}
+	return p
 }
 
 // replayScore makes retries safe: the same transaction sent again (for example after a

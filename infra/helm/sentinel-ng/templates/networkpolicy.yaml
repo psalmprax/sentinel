@@ -1,0 +1,58 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $root := . }}
+# The core API accepts the gateway, the worker and the edge (which asks it for each decision), plus Prometheus.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sentinel.fullname" . }}-backend
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "sentinel.selector" (dict "root" . "component" "backend") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+  - from:
+    {{- range list "gateway" "worker" "edge" }}
+    - podSelector:
+        matchLabels:
+          {{- include "sentinel.selector" (dict "root" $root "component" .) | nindent 10 }}
+    {{- end }}
+    {{- with .Values.networkPolicy.monitoringNamespace }}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ . }}
+    {{- end }}
+    ports:
+    - protocol: TCP
+      port: 8000
+{{- if .Values.edge.enabled }}
+---
+# The edge accepts the gateway and Prometheus.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sentinel.fullname" . }}-edge
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "sentinel.selector" (dict "root" . "component" "edge") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          {{- include "sentinel.selector" (dict "root" . "component" "gateway") | nindent 10 }}
+    {{- with .Values.networkPolicy.monitoringNamespace }}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ . }}
+    {{- end }}
+    ports:
+    - protocol: TCP
+      port: 8081
+{{- end }}
+{{- end }}

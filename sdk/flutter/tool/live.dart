@@ -19,5 +19,30 @@ Future<void> main() async {
     stderr.writeln('Dart SDK check failed: $r');
     exit(1);
   }
-  print('Dart SDK OK ${r['recommended_action']} ${typologies.first['code']}');
+  void check(bool ok, String what) {
+    if (!ok) {
+      stderr.writeln('Dart SDK check failed: $what');
+      exit(1);
+    }
+  }
+
+  final tag = DateTime.now().microsecondsSinceEpoch;
+  final account = 'SDK-DART-ACC-$tag';
+  await client.sessionCheck(account,
+      event: 'login_success', fields: {'device_id': 'PHONE-1', 'ip_address': '102.89.10.20'});
+  final auth = await client.authorize(account, action: 'change_phone', fields: {'device_id': 'NEW-PHONE'});
+  check(auth['decision'] == 'STEP_UP', 'authorize');
+  final staff = 'SDK-DART-STAFF-$tag';
+  final sent = await client.reportStaffActivity([
+    {'staff_id': staff, 'event_type': 'export', 'record_count': 9000,
+     'occurred_at': DateTime.now().toUtc().toIso8601String()}
+  ]);
+  check(sent['accepted'] == 1, 'staff activity');
+  check((((await client.insiderScore(staff))['alerts']) as List).contains('BULK_EXPORT'), 'insider score');
+  check(((await client.insiderLeads())['leads'] as List).any((l) => l['staff_id'] == staff), 'insider leads');
+  final kase = await client.openInsiderCase(staff);
+  check((await client.openInsiderCase(staff))['case_id'] == kase['case_id'], 'insider case');
+  final wire = await client.scoreCrossBorder({'receiver_country': 'KP', 'amount': 10000, 'currency': 'USD'});
+  check((wire['flags'] as List).contains('CALL_FOR_ACTION_JURISDICTION'), 'cross-border');
+  print('Dart SDK OK ${r['recommended_action']} ${typologies.first['code']} ${auth['decision']}');
 }

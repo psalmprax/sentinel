@@ -88,6 +88,62 @@ export interface RiskAssessment {
     typologies: Typology[];
 }
 
+export type SensitiveAction = 'login' | 'add_beneficiary' | 'change_phone' | 'change_email' | 'reset_credentials'
+    | 'enrol_device' | 'high_value_payment';
+
+export interface AccessFields {
+    device_id?: string;
+    ip_address?: string;
+    session_id?: string;             // links session SDK signals (remote access, screen sharing, a call)
+    phone?: string;                  // E.164, for the SIM-swap check
+}
+
+export interface SessionRisk {
+    account_id: string;
+    risk_score: number;
+    flags: string[];
+    account_frozen: boolean;
+    history: { known_devices: number; known_networks: number; first_access: boolean };
+    failed_logins_15m: number;
+    recommended_action?: 'ALLOW' | 'STEP_UP' | 'DENY';
+    [key: string]: unknown;
+}
+
+export interface AuthorizeResult extends SessionRisk {
+    action: SensitiveAction;
+    decision: 'ALLOW' | 'STEP_UP' | 'DENY';
+    /** Methods the situation has not compromised, strongest first (SMS OTP is dropped after a SIM swap). */
+    step_up_methods: string[];
+    reasons: string[];
+    thresholds: { step_up: number; deny: number };
+}
+
+export interface StaffEvent {
+    staff_id: string;
+    event_type: 'customer_lookup' | 'contact_change' | 'account_change' | 'override' | 'export' | 'login';
+    occurred_at: string;             // ISO 8601
+    account_id?: string;
+    branch_id?: string;
+    record_count?: number;
+    [key: string]: unknown;
+}
+
+export interface InsiderFinding {
+    code: string;
+    points: number;
+    evidence: Record<string, unknown>;
+}
+
+export interface InsiderScore {
+    staff_id: string;
+    window_days: number;
+    events: number;
+    risk_score: number;
+    status: 'FLAGGED' | 'WATCH' | 'CLEAN';
+    findings: InsiderFinding[];
+    alerts: string[];
+}
+
 export interface ClientOptions {
     timeoutMs?: number;
     maxRetries?: number;
@@ -105,6 +161,13 @@ export class SentinelClient {
     constructor(apiKey: string, baseUrl?: string, options?: ClientOptions);
     scoreTransaction(txn: Transaction): Promise<RiskAssessment>;
     onboardIdentity(regData: Record<string, unknown>): Promise<Record<string, unknown>>;
+    authorize(accountId: string, action?: SensitiveAction, fields?: AccessFields): Promise<AuthorizeResult>;
+    sessionCheck(accountId: string, event?: string, fields?: AccessFields): Promise<SessionRisk>;
+    reportStaffActivity(events: StaffEvent[]): Promise<{ accepted: number }>;
+    insiderScore(staffId: string, days?: number): Promise<InsiderScore>;
+    insiderLeads(days?: number): Promise<{ window_days: number; staff_with_activity: number; leads: InsiderScore[] }>;
+    openInsiderCase(staffId: string, days?: number): Promise<{ case_id: string; created: boolean; [key: string]: unknown }>;
+    scoreCrossBorder(payment: Record<string, unknown>): Promise<{ flags: string[]; [key: string]: unknown }>;
 }
 
 export default SentinelClient;

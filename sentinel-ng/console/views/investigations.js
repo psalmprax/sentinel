@@ -168,6 +168,30 @@ export async function render(view, ctx) {
     }
   }
 
+  /* The suspicious transaction report in goAML XML, for the MLRO to review and file (nothing is filed here). */
+  function strButton(c) {
+    const btn = h('button', { class: 'btn', type: 'button' }, icon('download'), 'Draft STR (goAML XML)');
+    btn.addEventListener('click', () => busy(btn, async () => {
+      try {
+        const report = await api(`/v1/admin/investigation/${c.investigation_id}/sar`, { method: 'POST' });
+        const url = URL.createObjectURL(new Blob([report.xml], { type: 'application/xml' }));
+        const a = h('a', { href: url, download: `STR-${c.investigation_id}-${c.transaction_id}.xml` });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        const gaps = [...(report.missing || []), ...(report.schema_errors || [])];
+        toast(report.complete ? 'STR drafted: complete, ready for the MLRO to review'
+          : `STR drafted with ${gaps.length} gap${gaps.length === 1 ? '' : 's'} to fill before filing: ${gaps.slice(0, 3).join('; ')}`,
+        { error: !report.complete, timeout: report.complete ? 4000 : 9000 });
+      } catch (err) {
+        const missing = err.body?.detail?.missing;
+        toast(missing ? `goAML is not configured: ${missing.join('; ')}` : err.message, { error: true, timeout: 9000 });
+      }
+    }));
+    return btn;
+  }
+
   function renderDetail() {
     const c = cases.find((x) => x.investigation_id === selectedId);
     if (!c) {
@@ -211,6 +235,9 @@ export async function render(view, ctx) {
         c.reason_codes?.length ? reasonList(c.reason_codes)
           : h('div', {}, (c.flags || []).map((f) => h('span', { class: 'chip' }, humanize(f))))),
       h('div', { class: 'section' }, h('h3', {}, 'Investigation narrative'), narrative(c.narrative)),
+      canWrite ? h('div', { class: 'section' }, h('h3', {}, 'Suspicious transaction report'),
+        h('p', { class: 'muted', style: { margin: '0 0 10px' } }, 'Drafts the goAML XML from this case and the customer’s profile, and lists what is missing. The MLRO reviews and files it; nothing is sent from here.'),
+        strButton(c)) : null,
       decision(c));
   }
 

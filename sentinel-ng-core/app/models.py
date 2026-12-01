@@ -11,6 +11,8 @@ from sqlmodel import Field, SQLModel
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
+from .tenancy import account_key_index
+
 class RiskLevel(str, Enum):
     LOW = "LOW"
     MEDIUM = "MEDIUM"
@@ -29,7 +31,11 @@ class AccountStatus(str, Enum):
     UNDER_INVESTIGATION = "UNDER_INVESTIGATION"
 
 class AccountProfile(SQLModel, table=True):
-    account_id: str = Field(primary_key=True)
+    # Account numbers are unique only within a bank: the key is (bank, account), via a surrogate id.
+    __table_args__ = (account_key_index("accountprofile"),)
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: str = Field(index=True)
     status: AccountStatus = Field(default=AccountStatus.ACTIVE)
     total_deposit_volume: float = 0.0
     total_withdrawal_volume: float = 0.0
