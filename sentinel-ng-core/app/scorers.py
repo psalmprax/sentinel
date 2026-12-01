@@ -208,8 +208,10 @@ class Scorer:
             from .database import engine
             from .media_verification import recent_failures
 
+            # The bank's own customer: the payer for an outflow, the receiver for an inflow
+            own = txn.receiver_id if (getattr(txn, "direction", None) or "outflow") == "inflow" else txn.sender_id
             with _Session(engine) as media_session:
-                for code, points in recent_failures(media_session, txn.sender_id, txn.session_id):
+                for code, points in recent_failures(media_session, own, txn.session_id):
                     contribute(points, [code])
         except Exception as exc:
             logger.warning("Media verification lookup skipped for %s: %s", txn.transaction_id, exc)

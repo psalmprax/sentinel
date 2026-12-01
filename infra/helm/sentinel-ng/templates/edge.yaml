@@ -16,7 +16,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "sentinel.selector" $sel | nindent 8 }}
+        {{- include "sentinel.podLabels" (dict "root" . "component" "edge" "app" "sentinel-go") | nindent 8 }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         prometheus.io/scrape: "true"

@@ -1,6 +1,6 @@
 # Secrets from Vault / a KMS-backed store through the Secrets Store CSI driver; external NATS; no edge.
 secrets:
-  existingSecret: sentinel-secrets
+  existingSecret: ""
   mode: files
   filesVolume:
     csi:

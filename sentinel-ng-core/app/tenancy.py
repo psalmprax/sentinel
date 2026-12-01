@@ -52,6 +52,15 @@ def reset_current_tenant(token) -> None:
     _current_tenant.reset(token)
 
 
+async def in_thread(fn, *args):
+    """Run blocking work on the default executor with this task's context (the bank in particular):
+    run_in_executor alone starts the thread with no context, so its queries would span every bank."""
+    import asyncio
+    import contextvars
+
+    return await asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, fn, *args)
+
+
 def current_tenant() -> Optional[str]:
     return _current_tenant.get()
 

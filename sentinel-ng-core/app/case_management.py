@@ -56,6 +56,8 @@ class FraudCase(SQLModel, table=True):
     
     title: str
     description: Optional[str] = None
+    # Cases about a named employee (insider risk): only admins see them, as with the leads themselves
+    restricted: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
     
     status: str = Field(default=CaseStatus.OPEN.value)
     priority: str = Field(default=CasePriority.MEDIUM.value)
@@ -114,6 +116,7 @@ class CaseManagementService:
     def _serialize(case: "FraudCase") -> dict:
         return {
             "case_id": case.case_id,
+            "restricted": bool(case.restricted),
             "title": case.title,
             "description": case.description,
             "status": case.status,
@@ -159,6 +162,10 @@ class CaseManagementService:
             session.commit()
         return case_id
 
+    def is_restricted(self, case_id: str) -> bool:
+        with Session(engine) as session:
+            return bool(session.exec(select(FraudCase.restricted).where(FraudCase.case_id == case_id)).first())
+
     def get_case(self, case_id: str) -> Optional[dict]:
         with Session(engine) as session:
             case = session.exec(select(FraudCase).where(FraudCase.case_id == case_id)).first()
@@ -191,9 +198,12 @@ class CaseManagementService:
         assigned_to: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
+        include_restricted: bool = True,
     ) -> List[dict]:
         with Session(engine) as session:
             query = select(FraudCase)
+            if not include_restricted:
+                query = query.where(FraudCase.restricted == False)  # noqa: E712
             if tenant_id:
                 query = query.where(FraudCase.tenant_id == tenant_id)
             if status:

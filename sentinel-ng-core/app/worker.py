@@ -7,6 +7,11 @@ from .database import engine, init_db
 from sqlmodel import Session
 from .models import InvestigationReport, Action, Transaction
 from .notifications import NotificationService
+from . import tenancy as _tenancy
+
+# The bank context set per alert only filters queries once the session hooks are installed; the API installs
+# them in app.main, which this process never imports (before 2.10 the worker ran every query unscoped).
+_tenancy.install()
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("sentinel.worker")

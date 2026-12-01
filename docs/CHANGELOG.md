@@ -12,12 +12,14 @@ tooling (alerts, Helm, secrets from Vault/KMS, key rotation, FATF updates withou
 cluster test, and console screens and SDK calls for every 2.9 capability.
 
 ### Upgrade notes (read before deploying)
-1. **Migrations 0013-0015.**
+1. **Migrations 0013-0016.**
    - 0013: `accountprofile`, `behaviorprofile`, `paymentpreference` and `customerprofilerecord` get an
      integer `id`; the account number is unique per bank (`coalesce(tenant_id, '')`, `account_id`), no longer
      globally. Downgrading works only while no account number is shared by two banks.
    - 0014: `media_verification` (vendor verdicts on faces and voices).
    - 0015: `access_event` keeps the decision, score and reasons.
+   - 0016: `fraud_case.restricted` (insider cases, admins only; existing ones are marked) and
+     `onboardingrecord.hash_key_id`.
 2. **Go edge per bank.** Set `EDGE_TENANT_ID` on an edge that serves one bank (empty: unscoped, as before).
 3. **Model artifacts removed.** The seven `/v1/admin/model-artifacts` routes and the legacy ensemble are gone;
    only the champion promoted under `/v1/admin/models` scores, and `/v1/explain` no longer reports the ensemble.
@@ -35,6 +37,23 @@ cluster test, and console screens and SDK calls for every 2.9 capability.
 9. **FATF list updates** (`PUT /v1/admin/jurisdictions/fatf`) need the admin scope.
 
 ### Fixed
+- **Bank isolation in the worker and the agents.** The standalone worker never installed the per-bank query
+  filters (only the API did), so setting the alert's bank had no effect and its investigations read every bank's
+  data. The council's agents ran in a thread that dropped the bank context. Both now run scoped
+  (`tenancy.in_thread`).
+- **Insider cases** were readable with a read-only key through `/v1/cases`; they are now restricted to admins on
+  every case route, and a case moved to Pending is still the open one for that employee.
+- Access checks stored their decision on the newest event of the account (a concurrent check could take it)
+  and without the final reasons (`ACCOUNT_FROZEN`, `NO_SAFE_STEP_UP`); each check now keeps its own.
+- A failed database read of the FATF lists fell back to the built-in ones for a minute; the last lists read are
+  kept. Recorded media verdicts: every kind counts (a row limit could hide a deepfake), inflows check the
+  receiving customer, and only real liveness verdicts count (not malformed attestations or provider errors).
+- Hashing-key rotation: entity links keep both hash versions while a previous pepper is configured, so accounts
+  still cluster; onboarding counts identities per key, so one person hashed with both keys is one identity.
+- `sentinel_decisions_total` counts stored live decisions only, not shadow replays or bulk what-ifs.
+- Helm: the migrations hook no longer needs the release's service account (it did not exist yet on install);
+  file-mounted secrets no longer require chart-made Secret values; pods carry the `app` labels the plain
+  PostgreSQL, PgBouncer and NATS policies select on. The cluster test fails if network policy is not enforced.
 - One account number at two banks was one customer: a freeze, payment preferences, behaviour profile or
   KYC profile at one bank applied at the other. Now per bank, in the core and the Go edge.
 - The worker investigated risk alerts outside the alert's bank context; it now runs each alert in its bank.

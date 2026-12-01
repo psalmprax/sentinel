@@ -52,8 +52,9 @@ def recent_failures(session: Session, account_id: Optional[str], session_id: Opt
         return []
     minutes = int(os.getenv("MEDIA_VERIFICATION_WINDOW_MINUTES", "30"))
     since = ((now or datetime.now(timezone.utc)) - timedelta(minutes=minutes)).isoformat()
-    query = select(MediaVerification.kind).where(MediaVerification.passed == False,  # noqa: E712
-                                                 MediaVerification.created_at >= since)
+    # Distinct kinds (three at most): a limit on rows could drop a rarer, heavier verdict.
+    query = select(MediaVerification.kind).distinct().where(MediaVerification.passed == False,  # noqa: E712
+                                                            MediaVerification.created_at >= since)
     if account_id and session_id:
         from sqlalchemy import or_
 
@@ -62,7 +63,7 @@ def recent_failures(session: Session, account_id: Optional[str], session_id: Opt
         query = query.where(MediaVerification.account_id == account_id)
     else:
         query = query.where(MediaVerification.session_id == session_id)
-    kinds = set(session.exec(query.limit(20)).all())
+    kinds = set(session.exec(query).all())
     out = []
     if kinds & {"video_deepfake", "voice_deepfake"}:
         out.append(("DEEPFAKE_MEDIA_DETECTED", POINTS["DEEPFAKE_MEDIA_DETECTED"]))

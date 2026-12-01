@@ -50,10 +50,17 @@ def _stored() -> dict:
         from .models import SystemRule
 
         with Session(engine) as session:
-            for rule in session.exec(select(SystemRule).where(SystemRule.rule_key.startswith("fatf_"))).all():
+            for rule in session.exec(select(SystemRule).where(SystemRule.rule_key.startswith("fatf_"))
+                                     .execution_options(skip_tenant_scope=True)).all():
                 values[rule.rule_key] = rule.rule_value
-    except Exception:
-        pass
+    except Exception as exc:
+        # Keep the last lists read: falling back to the built-in ones on a database hiccup would silently
+        # drop jurisdictions an operator added. Retry at the next minute.
+        import logging
+
+        logging.getLogger(__name__).warning("FATF lists not refreshed (%s); keeping the last ones read", exc)
+        _cache["at"] = time.monotonic()
+        return _cache["values"]
     _cache.update(at=time.monotonic(), values=values)
     return values
 

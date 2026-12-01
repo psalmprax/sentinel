@@ -19,10 +19,10 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "sentinel.selector" (dict "root" . "component" "migrate") | nindent 8 }}
+        {{- include "sentinel.podLabels" (dict "root" . "component" "migrate" "app" "sentinel-backend") | nindent 8 }}
     spec:
       restartPolicy: Never
-      {{- include "sentinel.podSecurity" . | nindent 6 }}
+      {{- include "sentinel.podCommon" . | nindent 6 }}
       containers:
       - name: alembic
         image: {{ include "sentinel.image" (dict "root" . "name" "backend") }}

@@ -854,6 +854,10 @@ async def score_transaction(request: Request, response: Response, payload: Trans
         # Snapshot now (the id is assigned by the flush): later commits expire ORM attributes.
         assessment_data = assessment.model_dump()
         session.commit()
+        # Counted once stored: shadow-rule replays and bulk what-ifs also decide, but are not live payments
+        from .ops_metrics import count_decision
+
+        count_decision(getattr(decision.level, "value", str(decision.level)))
 
         codes = {r["code"] for r in decision.reasons}
         if (rules.get("inbound_restrict_enabled") and txn.direction == "inflow"
@@ -1185,7 +1189,9 @@ async def verify_liveness(challenge_id: str, payload: str = "", signature: str =
 
     account_id = liveness_service.account_for(challenge_id)
     result = await run_in_threadpool(liveness_service.verify, challenge_id, payload, signature)
-    if account_id:
+    # Only a verdict counts in scoring: a pass, or the provider saying the face was not live. A malformed or
+    # unsigned attestation, an expired challenge or a provider outage says nothing about the customer.
+    if account_id and (result["ok"] or result["message"] == "LIVENESS_FAILED"):
         await run_in_threadpool(media_verification.record, session, "liveness", bool(result["ok"]),
                                 account_id=account_id, provider=liveness_service.provider)
     if not result["ok"]:

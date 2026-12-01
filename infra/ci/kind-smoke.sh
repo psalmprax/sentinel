@@ -228,11 +228,11 @@ done
 metrics="$(kubectl exec toolbox -- curl -sS http://nats-service:7777/metrics)"
 grep -q '^jetstream_consumer_num_pending' <<< "$metrics" || {
   echo "$metrics" | grep -v '^#' | head -20; fail "the NATS exporter does not report consumer lag"; }
+# kind's CNI (kindnetd, kind 0.24+) enforces NetworkPolicy: a pod the policy does not name must be refused.
 if kubectl exec intruder -- curl -sS -m 5 -o /dev/null http://backend-service:8000/health 2>/dev/null; then
-  echo "NOTE: this cluster's CNI does not enforce NetworkPolicy; isolation not checked"
-else
-  echo "network policy enforced: an unlabelled pod cannot reach the core, the edge and gateway can"
+  fail "an unlabelled pod reached the core: the network policy is not enforced"
 fi
+echo "network policy enforced: an unlabelled pod cannot reach the core; the edge and gateway can"
 
 log "all checks passed"
 trap - ERR

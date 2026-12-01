@@ -22,7 +22,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "sentinel.selector" $sel | nindent 8 }}
+        {{- include "sentinel.podLabels" (dict "root" . "component" "nats" "app" "nats") | nindent 8 }}
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "7777"

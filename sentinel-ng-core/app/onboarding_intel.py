@@ -46,6 +46,23 @@ class OnboardingRecord(SQLModel, table=True):
     flags: str = Field(default="", max_length=1000)
     created_at: str = Field(default_factory=lambda: _now().isoformat(), index=True)
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+    # Fingerprint of the ONBOARDING_HASH_KEY that made the hashes (2.10): during a key rotation the same
+    # person has an old and a new hash, so identities are only counted against hashes made with one key.
+    hash_key_id: Optional[str] = Field(default=None, max_length=8)
+
+
+def hash_key_id() -> str:
+    """Short fingerprint of the current hashing key (not the key; safe to store)."""
+    return hashlib.sha256(b"key-id:" + _key()).hexdigest()[:8]
+
+
+def _distinct_identities(pairs, exclude) -> int:
+    """Most distinct identities hashed with any one key (older rows, without one, form their own group)."""
+    groups: Dict[Optional[str], set] = {}
+    for identity, key_id in pairs:
+        if identity not in exclude:
+            groups.setdefault(key_id, set()).add(identity)
+    return max((len(g) for g in groups.values()), default=0)
 
 
 THRESHOLDS = {
@@ -120,18 +137,18 @@ def assess(session: Session, id_type: str, id_number: str, phone: Optional[str],
         if openings >= THRESHOLDS["identity_openings"]:
             flags.append("IDENTITY_REPEAT_OPENINGS")
     if device_id:
-        identities = set(session.exec(select(OnboardingRecord.identity_hash).where(
-            OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= month)).all())
-        if len(identities - set(ident_hs)) >= THRESHOLDS["device_identities"]:
+        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.hash_key_id).where(
+            OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= month)).all()
+        if _distinct_identities(pairs, set(ident_hs)) >= THRESHOLDS["device_identities"]:
             flags.append("DEVICE_SHARED_IDENTITIES")
         burst = session.exec(select(func.count()).select_from(OnboardingRecord).where(
             OnboardingRecord.device_id == device_id, OnboardingRecord.created_at >= day)).one()
         if burst >= THRESHOLDS["device_burst"]:
             flags.append("DEVICE_OPENING_BURST")
     if phone_h:
-        identities = set(session.exec(select(OnboardingRecord.identity_hash).where(
-            OnboardingRecord.phone_hash.in_(phone_hs), OnboardingRecord.created_at >= month)).all())
-        if len(identities - set(ident_hs)) >= THRESHOLDS["phone_identities"]:
+        pairs = session.exec(select(OnboardingRecord.identity_hash, OnboardingRecord.hash_key_id).where(
+            OnboardingRecord.phone_hash.in_(phone_hs), OnboardingRecord.created_at >= month)).all()
+        if _distinct_identities(pairs, set(ident_hs)) >= THRESHOLDS["phone_identities"]:
             flags.append("PHONE_SHARED_IDENTITIES")
     for hit in consortium.lookup([("device", device_id, "device"), ("phone", phone, "phone")]):
         if hit["score"] >= 25:
@@ -145,7 +162,7 @@ def record(session: Session, id_type: str, id_number: str, phone: Optional[str],
     from .payment_controls import PaymentPreference
 
     row = OnboardingRecord(account_id=account_id, id_type=id_type, identity_hash=pseudonym(id_type, id_number) or "",
-                           phone_hash=pseudonym("phone", phone),
+                           phone_hash=pseudonym("phone", phone), hash_key_id=hash_key_id(),
                            device_id=device_id, ip_address=ip_address, score=score, flags=",".join(flags)[:1000])
     session.add(row)
     if account_id:

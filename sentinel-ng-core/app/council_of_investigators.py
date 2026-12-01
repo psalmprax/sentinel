@@ -292,8 +292,10 @@ class InvestigatorCouncil:
 
         # Run the investigation with a fallback for demonstration robustness
         try:
-            loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(None, sentinel_crew.kickoff)
+            from .tenancy import in_thread
+
+            # The agents' tools query in this bank's context (a bare run_in_executor would drop it)
+            result = await in_thread(sentinel_crew.kickoff)
             return result
         except Exception as e:
             import logging
