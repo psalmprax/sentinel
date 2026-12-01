@@ -174,7 +174,8 @@ int main() {
         json alerts = client.insider_score(staff)["alerts"];
         if (std::find(alerts.begin(), alerts.end(), "BULK_EXPORT") == alerts.end()) return fail("insider score");
         bool listed = false;
-        for (const auto& lead : client.insider_leads()["leads"]) listed = listed || lead.value("staff_id", "") == staff;
+        json leads = client.insider_leads();   // a named value: ranging over a temporary's member would dangle
+        for (const auto& lead : leads["leads"]) listed = listed || lead.value("staff_id", "") == staff;
         if (!listed) return fail("insider leads");
         json first = client.open_insider_case(staff);
         if (client.open_insider_case(staff)["case_id"] != first["case_id"]) return fail("insider case");

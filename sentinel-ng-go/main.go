@@ -97,7 +97,8 @@ func newApp(apiKeys ...string) *fiber.App {
 
 	// The Prometheus collectors register globally, so they are created once per process.
 	promOnce.Do(func() {
-		prom = fiberprometheus.New("sentinel_go")
+		// The default registry: it also serves the edge gauges (metrics.go) and the Go process metrics.
+		prom = fiberprometheus.NewWithDefaultRegistry("sentinel_go")
 		registerEdgeMetrics()
 	})
 	prom.RegisterAt(app, "/metrics")
