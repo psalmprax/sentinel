@@ -34,11 +34,15 @@ METRIC_FIELDS = {
 }
 
 
+from .tenancy import by_account, account_key_index
+
 class BehaviorProfile(SQLModel, table=True):
     """Incremental per-account behavioral baseline (Welford statistics)."""
     __tablename__ = "behavior_profile"
+    __table_args__ = (account_key_index("behavior_profile"),)
 
-    account_id: str = Field(primary_key=True)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: str = Field(index=True)
     sample_count: int = 0
     # JSON-encoded {metric: [mean, M2]} Welford accumulators
     stats_json: str = "{}"
@@ -108,7 +112,7 @@ class BehavioralBiometricsService:
         import json
 
         with Session(engine) as db:
-            profile = db.get(BehaviorProfile, account_id)
+            profile = by_account(db, BehaviorProfile, account_id)
             buffer: Dict[str, List[float]] = {}
             sessions = 0
             if profile is not None:
@@ -177,7 +181,7 @@ class BehavioralBiometricsService:
         stats: Dict = {}
         sessions = 0
         with Session(engine) as db:
-            profile = db.get(BehaviorProfile, account_id)
+            profile = by_account(db, BehaviorProfile, account_id)
             if profile is not None:
                 try:
                     stored = json.loads(profile.stats_json)

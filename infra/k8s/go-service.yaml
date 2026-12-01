@@ -63,6 +63,10 @@ spec:
               key: core-api-key
         - name: EDGE_CORE_TIMEOUT_MS
           value: "150"
+        # In a deployment shared by several banks, the bank this edge serves: account numbers are unique only
+        # within a bank, so the edge's reads of per-account core tables are limited to it. Empty: one bank.
+        - name: EDGE_TENANT_ID
+          value: ""
         volumeMounts:
         - name: cluster-ca
           mountPath: /etc/sentinel/tls

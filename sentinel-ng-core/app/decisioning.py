@@ -29,6 +29,7 @@ from .lists import EntityType, ListType, list_service
 from .models import AccountProfile, AccountStatus, Action, RiskAssessment, RiskLevel, Transaction, reporting_amount
 from .scorers import Scorer
 from .session_intel import SESSION_REASON_TEXT, customer_warning, latest as latest_session_signals, session_reasons
+from .tenancy import by_account  # noqa: E402
 
 logger = logging.getLogger("sentinel.decisioning")
 
@@ -771,7 +772,7 @@ def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, A
     new_payers = distinct - known
     from .onboarding_intel import RISKY_OPENING_SCORE, opening_risk
 
-    pref = session.get(PaymentPreference, account)
+    pref = by_account(session, PaymentPreference, account)
     young = bool(pref and pref.opened_at and pref.opened_at >= _cutoff(90 * 24))
     opening = opening_risk(session, account) if young else None
     if opening and opening["score"] >= RISKY_OPENING_SCORE:
@@ -802,14 +803,14 @@ class DecisionEngine:
         txn = _in_reporting_currency(txn, reasons)
         inflow = (getattr(txn, "direction", None) or "outflow") == "inflow"
         lock_customer(session, txn.receiver_id if inflow else txn.sender_id)
-        sender = session.get(AccountProfile, txn.sender_id)
+        sender = by_account(session, AccountProfile, txn.sender_id)
 
         # 1. Hard stop: frozen sender (outflows). A credit to a frozen account is suspicious, not blocked.
         if not inflow and sender and sender.status == AccountStatus.FROZEN:
             reasons.append(_reason("ACCOUNT_LOCKED", 100))
             return self._finish(100.0, reasons, rules, txn, shadow_rules, hard_stop=True)
         if inflow:
-            receiver = session.get(AccountProfile, txn.receiver_id)
+            receiver = by_account(session, AccountProfile, txn.receiver_id)
             if receiver and receiver.status == AccountStatus.FROZEN:
                 reasons.append(_reason("CREDIT_TO_FROZEN_ACCOUNT", 30))
 
@@ -983,7 +984,7 @@ class DecisionEngine:
         if not inflow and rules.get("customer_warnings_enabled", True):
             from .payment_controls import PaymentPreference
 
-            pref = session.get(PaymentPreference, txn.sender_id)
+            pref = by_account(session, PaymentPreference, txn.sender_id)
             language = (pref.language if pref and pref.language else None) or (signals or {}).get("language")
             from .warning_lab import assign
 

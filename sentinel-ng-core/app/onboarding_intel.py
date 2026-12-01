@@ -19,6 +19,7 @@ uses them: a risky opening that starts collecting money from strangers is the cl
 """
 from __future__ import annotations
 
+from .tenancy import by_account
 import hashlib
 import hmac
 import os
@@ -125,7 +126,7 @@ def record(session: Session, id_type: str, id_number: str, phone: Optional[str],
                            device_id=device_id, ip_address=ip_address, score=score, flags=",".join(flags)[:1000])
     session.add(row)
     if account_id:
-        pref = session.get(PaymentPreference, account_id) or PaymentPreference(account_id=account_id)
+        pref = by_account(session, PaymentPreference, account_id) or PaymentPreference(account_id=account_id)
         if not pref.opened_at:
             pref.opened_at = row.created_at
             session.add(pref)

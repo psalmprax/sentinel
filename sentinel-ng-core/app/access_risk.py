@@ -15,6 +15,7 @@ is DENY, with a verified call-back as the way forward.
 """
 from __future__ import annotations
 
+from .tenancy import by_account
 import ipaddress
 import logging
 from datetime import datetime, timedelta, timezone
@@ -148,7 +149,7 @@ def history(session: Session, account_id: str) -> Dict[str, Set[str]]:
             devices.add(device)
         if network_of(ip):
             networks.add(network_of(ip))
-    profile = session.get(AccountProfile, account_id)
+    profile = by_account(session, AccountProfile, account_id)
     if profile:
         devices.update(d for d in (profile.last_known_device_id, profile.last_known_imei) if d)
         if network_of(profile.last_known_ip):
@@ -223,7 +224,7 @@ def assess(session: Session, payload: SessionCheckIn) -> Dict[str, Any]:
     except Exception as exc:
         logger.warning("[ACCESS] Consortium lookup failed: %s", exc)
 
-    profile = session.get(AccountProfile, payload.account_id)
+    profile = by_account(session, AccountProfile, payload.account_id)
     frozen = bool(profile and profile.status == AccountStatus.FROZEN)
 
     session.add(AccessEvent(account_id=payload.account_id, event=payload.event, device_id=payload.device_id,

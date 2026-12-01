@@ -14,6 +14,7 @@ from .models import RiskAssessment
 from .rules_engine import rules_provider
 from .security import current_actor, verify_api_key
 from .session_intel import SessionSignalsIn, record
+from .tenancy import by_account  # noqa: E402
 
 session_router = APIRouter(prefix="/v1/session", tags=["Session intelligence"],
                            dependencies=[Depends(verify_api_key)])
@@ -320,7 +321,7 @@ class PaymentSettings(BaseModel):
 def get_payment_settings(account_id: str, session: Session = Depends(get_session)):
     from .payment_controls import PaymentPreference, preference_dict
 
-    return preference_dict(session.get(PaymentPreference, account_id), account_id, rules_provider.get(session))
+    return preference_dict(by_account(session, PaymentPreference, account_id), account_id, rules_provider.get(session))
 
 
 @channel_router.put("/customers/{account_id}/payment-settings")
@@ -332,7 +333,7 @@ def put_payment_settings(account_id: str, body: PaymentSettings, request: Reques
 
     from .payment_controls import PaymentPreference, preference_dict
 
-    pref = session.get(PaymentPreference, account_id) or PaymentPreference(account_id=account_id)
+    pref = by_account(session, PaymentPreference, account_id) or PaymentPreference(account_id=account_id)
     changes = body.model_dump(exclude_none=True, exclude={"reset_limit"})
     for key, value in changes.items():
         setattr(pref, key, value)

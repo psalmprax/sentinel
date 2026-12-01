@@ -100,6 +100,19 @@ func InitRedis() {
 // coreAccountFrozen checks the Python core's account table, so an analyst
 // freezing an account in the console blocks it at the edge too. Returns false
 // if the core table does not exist (e.g. the edge running standalone).
+// edgeTenant is the bank this edge serves (EDGE_TENANT_ID). Account numbers are unique only within a bank,
+// so in a deployment shared by several banks every read of a per-account core table is limited to it.
+// Unset: a single-bank deployment, no filter.
+func edgeTenant() string { return strings.TrimSpace(os.Getenv("EDGE_TENANT_ID")) }
+
+// tenantCond returns " AND <col> = ?" and its argument when the edge serves a bank, else nothing.
+func tenantCond(col string) (string, []interface{}) {
+	if t := edgeTenant(); t != "" {
+		return " AND " + col + " = ?", []interface{}{t}
+	}
+	return "", nil
+}
+
 // lastKnown is the core's device and network baseline for an account (empty when unknown).
 type lastKnown struct{ IMEI, IP, Device string }
 
@@ -108,8 +121,9 @@ type lastKnown struct{ IMEI, IP, Device string }
 func coreLastKnown(db *gorm.DB, accountID string) lastKnown {
 	var imei, ip, device *string
 	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
-	err := quiet.Raw(`SELECT last_known_imei, last_known_ip, last_known_device_id FROM accountprofile WHERE account_id = ?`,
-		accountID).Row().Scan(&imei, &ip, &device)
+	cond, targs := tenantCond("tenant_id")
+	err := quiet.Raw(`SELECT last_known_imei, last_known_ip, last_known_device_id FROM accountprofile WHERE account_id = ?`+cond,
+		append([]interface{}{accountID}, targs...)...).Row().Scan(&imei, &ip, &device)
 	if err != nil {
 		return lastKnown{}
 	}
@@ -125,8 +139,9 @@ func coreLastKnown(db *gorm.DB, accountID string) lastKnown {
 func coreAccountFrozen(db *gorm.DB, accountID string) bool {
 	var status string
 	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
-	err := quiet.Raw(`SELECT CAST(status AS TEXT) FROM accountprofile WHERE account_id = ?`, accountID).
-		Row().Scan(&status)
+	cond, targs := tenantCond("tenant_id")
+	err := quiet.Raw(`SELECT CAST(status AS TEXT) FROM accountprofile WHERE account_id = ?`+cond,
+		append([]interface{}{accountID}, targs...)...).Row().Scan(&status)
 	return err == nil && strings.EqualFold(status, StatusFrozen)
 }
 
@@ -213,8 +228,9 @@ func corePolicyFacts(db *gorm.DB, accountID, device string, now time.Time) Polic
 	var instantEnabled sql.NullBool
 	var dailyLimit sql.NullFloat64
 	var accountType sql.NullString
-	if err := quiet.Raw(`SELECT instant_transfers_enabled, daily_limit, account_type FROM paymentpreference WHERE account_id = ?`,
-		accountID).Row().Scan(&instantEnabled, &dailyLimit, &accountType); err == nil {
+	cond, targs := tenantCond("tenant_id")
+	if err := quiet.Raw(`SELECT instant_transfers_enabled, daily_limit, account_type FROM paymentpreference WHERE account_id = ?`+cond,
+		append([]interface{}{accountID}, targs...)...).Row().Scan(&instantEnabled, &dailyLimit, &accountType); err == nil {
 		facts.InstantDisabled = instantEnabled.Valid && !instantEnabled.Bool
 	}
 	limitKey := "instant_limit_individual"
@@ -231,11 +247,11 @@ func corePolicyFacts(db *gorm.DB, accountID, device string, now time.Time) Polic
 	// Device binding. The core owns bindings; the edge only reads them.
 	coolStart := now.Add(-time.Duration(coolHours * float64(time.Hour)))
 	var boundDevice, boundAt sql.NullString
-	_ = quiet.Raw(`SELECT device_id, bound_at FROM devicebinding WHERE account_id = ? AND active = ? ORDER BY id DESC LIMIT 1`,
-		accountID, true).Row().Scan(&boundDevice, &boundAt)
+	_ = quiet.Raw(`SELECT device_id, bound_at FROM devicebinding WHERE account_id = ? AND active = ?`+cond+` ORDER BY id DESC LIMIT 1`,
+		append([]interface{}{accountID, true}, targs...)...).Row().Scan(&boundDevice, &boundAt)
 	var otherDevices int64
-	_ = quiet.Raw(`SELECT COUNT(*) FROM devicebinding WHERE account_id = ? AND device_id <> ?`, accountID, device).
-		Row().Scan(&otherDevices)
+	_ = quiet.Raw(`SELECT COUNT(*) FROM devicebinding WHERE account_id = ? AND device_id <> ?`+cond,
+		append([]interface{}{accountID, device}, targs...)...).Row().Scan(&otherDevices)
 	if device != "" {
 		switch {
 		case boundDevice.Valid && boundDevice.String != device && otherDevices+1 > 1:
@@ -255,9 +271,10 @@ func corePolicyFacts(db *gorm.DB, accountID, device string, now time.Time) Polic
 // outflowSince sums the customer's outflows recorded by the core and by this edge since t.
 func outflowSince(db *gorm.DB, accountID string, since time.Time) float64 {
 	var core, edge sql.NullFloat64
+	cond, targs := tenantCond("t.tenant_id")
 	_ = db.Raw(`SELECT COALESCE(SUM(t.amount), 0) FROM "transaction" t JOIN riskassessment a ON a.transaction_id = t.transaction_id
-		WHERE t.sender_id = ? AND a.created_at >= ? AND (t.direction IS NULL OR t.direction <> 'inflow')`,
-		accountID, since.UTC().Format(time.RFC3339Nano)).Row().Scan(&core)
+		WHERE t.sender_id = ? AND a.created_at >= ? AND (t.direction IS NULL OR t.direction <> 'inflow')`+cond,
+		append([]interface{}{accountID, since.UTC().Format(time.RFC3339Nano)}, targs...)...).Row().Scan(&core)
 	_ = db.Raw(`SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE sender_id = ? AND timestamp >= ?`,
 		accountID, since).Row().Scan(&edge)
 	return core.Float64 + edge.Float64

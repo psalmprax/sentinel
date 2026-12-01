@@ -536,3 +536,16 @@ def test_worker_investigates_in_the_banks_context():
     finally:
         worker._handle_risk_alert = original
     assert seen["tenant"] == bank and current_tenant() is None
+
+
+def test_same_account_number_at_two_banks_stays_two_customers():
+    a, b = _id("BA"), _id("BB")
+    key_a, key_b = _key(a, scopes="score,read,write,admin"), _key(b, scopes="score,read,write,admin")
+    nuban = "0123456789"
+    assert client.post(f"/v1/account/{nuban}/freeze", headers=key_a).status_code == 200
+    pay = {"sender_id": nuban, "receiver_id": _id("R"), "amount": 1000, "channel": "WEB", "timestamp": _now()}
+    at_a = client.post("/v1/score", headers=key_a, json={**pay, "transaction_id": _id("A")}).json()
+    at_b = client.post("/v1/score", headers=key_b, json={**pay, "transaction_id": _id("B")}).json()
+    assert at_a["recommended_action"] != "APPROVE"
+    assert at_b["recommended_action"] == "APPROVE", "bank A's freeze reached bank B's customer"
+    client.post(f"/v1/account/{nuban}/unfreeze", headers=key_a)

@@ -55,6 +55,22 @@ def current_tenant() -> Optional[str]:
     return _current_tenant.get()
 
 
+def by_account(session, model, account_id: str):
+    """The calling bank's row of a per-account table (account numbers are unique only within a bank:
+    two banks can both have 0123456789). Queries on these tables are tenant-scoped, so this never returns
+    another bank's row; in the platform context (no bank) it returns the single-bank row."""
+    from sqlmodel import select
+
+    return session.exec(select(model).where(model.account_id == account_id)).first()
+
+
+def account_key_index(table: str):
+    """Unique (bank, account) index; COALESCE so a single-bank deployment (no tenant) is unique too."""
+    from sqlalchemy import Index, text
+
+    return Index(f"uq_{table}_tenant_account", text("coalesce(tenant_id, '')"), "account_id", unique=True)
+
+
 def _strict_models():
     from .case_management import FraudCase
     from .claims import FraudClaim

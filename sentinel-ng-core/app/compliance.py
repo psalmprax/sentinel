@@ -12,6 +12,7 @@
 * **Data-subject access** (NDPA right of access and portability): everything
   SentinelNG holds about one account in a single export, itself audited.
 """
+from .tenancy import by_account
 import logging
 import os
 import re
@@ -191,8 +192,8 @@ def subject_export(session: Session, account_id: str) -> Dict[str, Any]:
                              "warning_response": a.warning_response} for a in assessments.get(t.transaction_id, [])]
         payments.append(row)
 
-    profile = session.get(AccountProfile, account_id)
-    pref = session.get(PaymentPreference, account_id)
+    profile = by_account(session, AccountProfile, account_id)
+    pref = by_account(session, PaymentPreference, account_id)
     return {
         "account_id": account_id,
         "generated_at": datetime.now(timezone.utc).isoformat(),

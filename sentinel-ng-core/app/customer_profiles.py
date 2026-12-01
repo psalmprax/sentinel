@@ -30,6 +30,8 @@ logger = logging.getLogger("sentinel.customer_profiles")
 
 # ───────────────────────────── the profile shape ─────────────────────────────
 
+from .tenancy import by_account, account_key_index
+
 class Address(BaseModel):
     line1: str = PField(min_length=1, max_length=200)
     city: str = PField(min_length=1, max_length=100)
@@ -119,8 +121,10 @@ class CustomerProfile(BaseModel):
 
 class CustomerProfileRecord(SQLModel, table=True):
     __tablename__ = "customer_profile"
+    __table_args__ = (account_key_index("customer_profile"),)
 
-    account_id: str = Field(primary_key=True, max_length=128)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: str = Field(index=True, max_length=128)
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
     sealed: str                                             # "v1:<key id>:<base64 nonce|ciphertext>"
     source: str = Field(default="upload", max_length=32)
@@ -185,7 +189,7 @@ def store(session: Session, profiles: Iterable[CustomerProfile], tenant_id: Opti
           source: str = "upload") -> int:
     count = 0
     for profile in profiles:
-        record = session.get(CustomerProfileRecord, profile.account) or CustomerProfileRecord(account_id=profile.account,
+        record = by_account(session, CustomerProfileRecord, profile.account) or CustomerProfileRecord(account_id=profile.account,
                                                                                             sealed="")
         record.sealed = seal(profile.model_dump_json().encode())
         record.tenant_id, record.source = tenant_id, source
@@ -197,14 +201,14 @@ def store(session: Session, profiles: Iterable[CustomerProfile], tenant_id: Opti
 
 
 def stored(session: Session, account: str) -> Optional[CustomerProfile]:
-    record = session.get(CustomerProfileRecord, account)
+    record = by_account(session, CustomerProfileRecord, account)
     if record is None:
         return None
     return CustomerProfile.model_validate_json(unseal(record.sealed))
 
 
 def delete(session: Session, account: str) -> bool:
-    record = session.get(CustomerProfileRecord, account)
+    record = by_account(session, CustomerProfileRecord, account)
     if record is None:
         return False
     session.delete(record)

@@ -100,7 +100,7 @@ from .tenant_api import router as tenant_router  # noqa: E402
 from .ussd_adapter import ussd_adapter  # noqa: E402
 from .voice_biometrics import voice_scorer  # noqa: E402
 from .websockets import DASHBOARD_CHANNEL, notifier  # noqa: E402
-from .tenancy import current_tenant  # noqa: E402
+from .tenancy import by_account, current_tenant  # noqa: E402
 
 SERVICE_SOURCE = "sentinel-ng-core"
 
@@ -568,7 +568,7 @@ MULE_SIGNALS = {"NEW_ACCOUNT_COLLECTING", "RISKY_OPENING_RECEIVING", "RAPID_PASS
 
 
 def _set_account_status(session: Session, account_id: str, status: AccountStatus) -> AccountProfile:
-    profile = session.get(AccountProfile, account_id)
+    profile = by_account(session, AccountProfile, account_id)
     if not profile:
         profile = AccountProfile(account_id=account_id, status=status)
     else:
@@ -615,7 +615,7 @@ async def freeze_account(
 @app.post("/v1/account/{account_id}/unfreeze", dependencies=[Depends(get_api_key)], tags=["Security"])
 async def unfreeze_account(account_id: str, request: Request, session: Session = Depends(get_session)):
     """Restore an account to active status after an investigation is cleared."""
-    if not session.get(AccountProfile, account_id):
+    if not by_account(session, AccountProfile, account_id):
         raise HTTPException(status_code=404, detail="Account profile not found")
     _set_account_status(session, account_id, AccountStatus.ACTIVE)
     core = await _core_restriction(account_id, "Investigation cleared", lift=True)

@@ -35,6 +35,8 @@ def _now() -> datetime:
     return now()
 
 
+from .tenancy import by_account, account_key_index
+
 class DeviceBinding(SQLModel, table=True):
     """Devices a customer has used for mobile or internet banking. One active binding per account."""
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -49,7 +51,10 @@ class DeviceBinding(SQLModel, table=True):
 
 class PaymentPreference(SQLModel, table=True):
     """Customer-controlled instant-payment settings and the account's onboarding date."""
-    account_id: str = Field(primary_key=True, max_length=128)
+    __table_args__ = (account_key_index("paymentpreference"),)
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: str = Field(index=True, max_length=128)
     account_type: str = Field(default="individual", max_length=16)  # individual | corporate
     instant_transfers_enabled: bool = True
     daily_limit: Optional[float] = None  # None = the rule default for the account type
@@ -193,7 +198,7 @@ def evaluate(session: Session, txn, rules: Dict[str, Any], profile: Optional[Dic
     if not rules.get("cbn_ip_controls_enabled", True):
         return blocks
     channel = (txn.channel or "").upper()
-    pref = session.get(PaymentPreference, customer)
+    pref = by_account(session, PaymentPreference, customer)
     cap = float(rules["new_device_limit_amount"])
     hours = int(rules["new_device_cooldown_hours"])
     window_start = (_now() - timedelta(hours=hours))

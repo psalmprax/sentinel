@@ -1,3 +1,4 @@
+from app.tenancy import by_account
 """
 Platform feature tests: graph persistence, funds tracing, entity resolution,
 behavioral biometrics, payment holds, explainability, drift monitoring, model
@@ -112,7 +113,7 @@ class TestFundsTracer:
         assert all(freeze.get(a) in ("FROZEN", "ALREADY_FROZEN") for a in frozen_targets)
         with Session(engine) as s:
             for account in frozen_targets:
-                profile = s.get(AccountProfile, account)
+                profile = by_account(s, AccountProfile, account)
                 assert profile is not None and profile.status == AccountStatus.FROZEN
 
 
