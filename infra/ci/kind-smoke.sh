@@ -36,6 +36,7 @@ dump() {
   for app in sentinel-backend sentinel-worker sentinel-go; do
     echo "--- logs: $app"; kubectl logs -l app=$app --tail=80 --all-containers || true
   done
+  echo "--- previous container: sentinel-go"; kubectl logs deployment/sentinel-go --previous --tail=40 || true
   kubectl logs job/sentinel-migrate --tail=80 || true
   kubectl logs nats-0 --tail=40 --all-containers || true
   kubectl logs postgres-0 -c postgres --tail=40 || true

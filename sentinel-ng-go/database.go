@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -32,6 +33,9 @@ func InitDB() {
 	cfg := &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)}
 	var err error
 	if strings.HasPrefix(dsn, "postgres") {
+		// Fail with a message rather than hang when the database (or a network policy) drops the connection.
+		dsn = withConnectTimeout(dsn, 10)
+		log.Printf("Connecting to PostgreSQL at %s", dsnHost(dsn))
 		DB, err = gorm.Open(postgres.Open(dsn), cfg)
 	} else {
 		// Accept sqlite:///abs/path, sqlite://rel/path and bare paths.
@@ -290,4 +294,26 @@ func applyRedisTimeouts(opts *redis.Options, dial, readWrite time.Duration) {
 	opts.WriteTimeout = readWrite
 	opts.DialerRetries = envInt("REDIS_DIAL_ATTEMPTS", 1)
 	opts.MaxRetries = -1 // no command retries either: a cache miss is cheaper than a slow payment
+}
+
+// withConnectTimeout adds connect_timeout (seconds) to a PostgreSQL URL that has none.
+func withConnectTimeout(dsn string, seconds int) string {
+	u, err := url.Parse(dsn)
+	if err != nil || u.Scheme == "" {
+		return dsn
+	}
+	q := u.Query()
+	if q.Get("connect_timeout") == "" {
+		q.Set("connect_timeout", strconv.Itoa(seconds))
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+// dsnHost is host:port of a PostgreSQL URL, for logs (never the credentials).
+func dsnHost(dsn string) string {
+	if u, err := url.Parse(dsn); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return "(unparsed DATABASE_URL)"
 }

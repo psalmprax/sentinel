@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -81,5 +82,19 @@ func TestTenantConditionFollowsEdgeTenant(t *testing.T) {
 	cond, args := tenantCond("t.tenant_id")
 	if cond != " AND t.tenant_id = ?" || len(args) != 1 || args[0] != "bank-a" {
 		t.Fatalf("expected the bank filter, got %q %v", cond, args)
+	}
+}
+
+func TestDatabaseURLGetsAConnectTimeout(t *testing.T) {
+	got := withConnectTimeout("postgresql://u:p@pgbouncer:6432/db?sslmode=verify-full&sslrootcert=/etc/ca.crt", 10)
+	parsed, err := url.Parse(got)
+	if err != nil || parsed.Query().Get("connect_timeout") != "10" || parsed.Query().Get("sslrootcert") != "/etc/ca.crt" {
+		t.Fatalf("got %q", got)
+	}
+	if kept := withConnectTimeout("postgresql://u:p@h/db?connect_timeout=3", 10); !strings.Contains(kept, "connect_timeout=3") {
+		t.Fatalf("an explicit timeout was replaced: %q", kept)
+	}
+	if host := dsnHost(got); host != "pgbouncer:6432" {
+		t.Fatalf("host %q", host)
 	}
 }

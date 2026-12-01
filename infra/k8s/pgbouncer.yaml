@@ -168,6 +168,11 @@ spec:
     - podSelector:
         matchLabels:
           app: sentinel-worker
+    # The Go edge reads account status and limits and keeps its own tables (until 2.10 it was left out, so
+    # on clusters that enforce policies its connections were dropped and it never started).
+    - podSelector:
+        matchLabels:
+          app: sentinel-go
     ports:
     - protocol: TCP
       port: 6432
