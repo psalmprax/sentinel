@@ -190,11 +190,11 @@ sleep 8
 out=""
 for i in 1 2 3 4 5; do
   out="$(core POST /v1/score "$(payment CI-DEG-$i CI-DEG-S$i 600000)")"
-  echo "$out" | grep -q DEGRADED_SHARED_STATE && break
+  grep -q DEGRADED_SHARED_STATE <<< "$out" && break
   sleep 6
 done
 echo "$out" | head -c 600; echo
-echo "$out" | grep -q DEGRADED_SHARED_STATE || fail "no degraded-mode hold with Redis down"
+grep -q DEGRADED_SHARED_STATE <<< "$out" || fail "no degraded-mode hold with Redis down"
 core GET /v1/admin/degraded | head -c 400; echo
 kubectl scale statefulset redis --replicas=1
 kubectl rollout status statefulset/redis --timeout=180s
@@ -212,19 +212,22 @@ for _ in $(seq 1 30); do
 done
 [ "$backlog" = "0" ] || fail "the edge's re-score backlog did not drain"
 out="$(core GET "/v1/admin/transactions?q=CI-EDGE-1&limit=5")"
-echo "$out" | grep -q DECIDED_AT_EDGE_FIRST || fail "the core's re-score of CI-EDGE-1 is missing or unmarked"
+grep -q DECIDED_AT_EDGE_FIRST <<< "$out" || fail "the core's re-score of CI-EDGE-1 is missing or unmarked"
 
 log "6. metrics for the alert rules, and the network policy"
 metrics="$(kubectl exec toolbox -- curl -sS http://backend-service:8000/metrics)"
 for m in sentinel_dependency_up sentinel_outbox_backlog sentinel_fatf_lists_age_days sentinel_decisions_total; do
-  echo "$metrics" | grep -q "^$m" || fail "core /metrics lacks $m"
+  grep -q "^$m" <<< "$metrics" || fail "core /metrics lacks $m"
 done
 metrics="$(kubectl exec toolbox -- curl -sS http://sentinel-go:8081/metrics)"
 for m in sentinel_edge_rescore_backlog sentinel_edge_outbox_backlog sentinel_edge_core_circuit_open; do
-  echo "$metrics" | grep -q "^$m" || fail "edge /metrics lacks $m"
+  grep -q "^$m" <<< "$metrics" || fail "edge /metrics lacks $m"
 done
-kubectl exec toolbox -- curl -sS http://nats-service:7777/metrics | grep -q '^jetstream_consumer_num_pending' \
-  || fail "the NATS exporter does not report consumer lag"
+# Captured, then searched without a pipe: with pipefail, grep -q closing a pipe early fails the writer
+# (curl exit 23, or echo on output larger than the pipe buffer) even on a match.
+metrics="$(kubectl exec toolbox -- curl -sS http://nats-service:7777/metrics)"
+grep -q '^jetstream_consumer_num_pending' <<< "$metrics" || {
+  echo "$metrics" | grep -v '^#' | head -20; fail "the NATS exporter does not report consumer lag"; }
 if kubectl exec intruder -- curl -sS -m 5 -o /dev/null http://backend-service:8000/health 2>/dev/null; then
   echo "NOTE: this cluster's CNI does not enforce NetworkPolicy; isolation not checked"
 else
