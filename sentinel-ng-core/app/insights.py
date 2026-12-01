@@ -471,19 +471,6 @@ def model_health(session: Session = Depends(get_session)):
         model = {"available": True, "source": "outcomes", "type": info["algorithm"], "version": info["version"],
                  "trained_at": info["created_at"], "promoted_at": info["promoted_at"],
                  "n_train": info["n_train"], "n_test": info["n_test"], "metrics": info["metrics"]}
-    else:
-        try:
-            import json as _json
-
-            from .ml_pipeline import METADATA_PATH
-
-            if METADATA_PATH.exists():
-                meta = _json.loads(METADATA_PATH.read_text())
-                model = {"available": True, "source": "synthetic", "type": meta.get("model_type"),
-                         "version": meta.get("version"), "trained_at": meta.get("trained_at"),
-                         "metrics": meta.get("metrics", {})}
-        except Exception:
-            pass
     rules = rules_provider.get(session)
     alert = rules["auto_alert_score"]
     return {

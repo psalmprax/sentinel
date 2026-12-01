@@ -7,7 +7,8 @@ removed (the synthetic-data ML endpoints, superseded by the governed registry at
 in-memory mobile registry, superseded by device binding and session signals).
 
 Still experimental: the contribution of client-supplied voice and video signals to /v1/score (app.scorers).
-The vendor-backed /v1/voice and /v1/identity checks themselves are production features.
+The vendor-backed /v1/voice and /v1/identity checks are production features, and since 2.10 their recorded
+verdicts on an account or session (app.media_verification) count in scoring without this switch.
 
 With ``SENTINEL_EXPERIMENTAL`` unset or false the scorer skips those contributions, and any path listed in
 EXPERIMENTAL_PREFIXES (none at present; the mechanism stays for future work) answers 404 with an explanation.

@@ -24,7 +24,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: sentinel-go
-        image: sentinel-registry.local/go-ingestion:2.9.0
+        image: sentinel-registry.local/go-ingestion:2.10.0
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8081
