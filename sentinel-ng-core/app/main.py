@@ -1065,6 +1065,17 @@ def put_staff_profile(staff_id: str, body: insider_risk.StaffProfileIn, session:
             profile.linked_accounts else 0, "watchlisted": profile.watchlisted}
 
 
+@app.post("/v1/insider-score/{staff_id}/case", dependencies=[Depends(get_api_key)], tags=["Security"])
+def open_insider_case(staff_id: str, request: Request, days: int = Query(30, ge=1, le=365),
+                      session: Session = Depends(get_session)):
+    """Open an investigation case from a staff member's findings (or return the one already open)."""
+    actor = (getattr(request.state, "principal", None) or {}).get("name")
+    try:
+        return insider_risk.open_case(session, staff_id, days, actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
 @app.get("/v1/insider-score/{staff_id}", dependencies=[Depends(get_api_key)], tags=["Security"])
 def get_staff_risk(staff_id: str, days: int = Query(30, ge=1, le=365), session: Session = Depends(get_session)):
     """Insider-risk leads for a staff member from their audit events, compared with their peers. Each finding
@@ -1141,11 +1152,18 @@ async def create_liveness_challenge(account_id: str):
 
 
 @app.post("/v1/identity/liveness/verify", dependencies=[Depends(get_api_key)], tags=["Identity"])
-async def verify_liveness(challenge_id: str, payload: str = "", signature: str = ""):
+async def verify_liveness(challenge_id: str, payload: str = "", signature: str = "",
+                          session: Session = Depends(get_session)):
     """Verify a liveness attestation signed by the liveness vendor's backend. The response names the account
-    the challenge was issued for: check it is the account you are authenticating."""
+    the challenge was issued for: check it is the account you are authenticating. The verdict is recorded,
+    so a failed check counts against the account's payments for the next 30 minutes."""
+    from . import media_verification
+
     account_id = liveness_service.account_for(challenge_id)
     result = await run_in_threadpool(liveness_service.verify, challenge_id, payload, signature)
+    if account_id:
+        await run_in_threadpool(media_verification.record, session, "liveness", bool(result["ok"]),
+                                account_id=account_id, provider=liveness_service.provider)
     if not result["ok"]:
         raise HTTPException(status_code=403, detail=result["message"])
     return {"status": "success", "message": result["message"], "account_id": account_id,
@@ -1167,7 +1185,8 @@ async def analyze_video_onboarding(session_id: str, video_metadata: Dict[str, An
     return await run_in_threadpool(video_detector.analyze_video_stream, session_id, video_metadata)
 
 
-async def _deepfake_upload(media: UploadFile, kind: str) -> Dict[str, Any]:
+async def _deepfake_upload(media: UploadFile, kind: str, session: Session, account_id: Optional[str] = None,
+                           session_id: Optional[str] = None) -> Dict[str, Any]:
     from . import resemble_detect
 
     if not resemble_detect.configured():
@@ -1183,15 +1202,23 @@ async def _deepfake_upload(media: UploadFile, kind: str) -> Dict[str, Any]:
     except resemble_detect.DetectUnavailable as exc:
         return {"available": False, "recommendation": "MANUAL_REVIEW", "error": str(exc), "provider": "resemble"}
     risk = round(verdict["probability_fake"] * 100, 1)
+    from . import media_verification
+
+    await run_in_threadpool(media_verification.record, session,
+                            "voice_deepfake" if kind == "audio" else "video_deepfake", not verdict["is_deepfake"],
+                            account_id=account_id, session_id=session_id, provider="resemble", risk=risk)
     return {"available": True, **verdict, "risk_score": risk,
             "recommendation": "BLOCK" if verdict["is_deepfake"] else "ALLOW"}
 
 
 @app.post("/v1/identity/video/deepfake-check", dependencies=[Depends(get_api_key)], tags=["Identity"])
-async def video_deepfake_check(video: UploadFile = File(...)):
+async def video_deepfake_check(video: UploadFile = File(...), account_id: Optional[str] = Query(None, max_length=128),
+                               session_id: Optional[str] = Query(None, max_length=128),
+                               session: Session = Depends(get_session)):
     """Onboarding video (up to 100 MB) checked for face deepfakes by the configured provider (Resemble Detect).
-    An unavailable provider returns available=false and MANUAL_REVIEW, never a pass."""
-    return await _deepfake_upload(video, "video")
+    An unavailable provider returns available=false and MANUAL_REVIEW, never a pass. With account_id or
+    session_id the verdict is recorded and a detected deepfake counts against that account's payments."""
+    return await _deepfake_upload(video, "video", session, account_id, session_id)
 
 
 # ─────────────────────────────── Channel scorers ───────────────────────────────
@@ -1209,10 +1236,13 @@ async def analyze_voice(account_id: str, audio_metadata: Dict[str, Any]):
 
 
 @app.post("/v1/voice/deepfake-check", dependencies=[Depends(get_api_key)], tags=["Channels"])
-async def voice_deepfake_check(audio: UploadFile = File(...)):
+async def voice_deepfake_check(audio: UploadFile = File(...), account_id: Optional[str] = Query(None, max_length=128),
+                               session_id: Optional[str] = Query(None, max_length=128),
+                               session: Session = Depends(get_session)):
     """A call recording (up to 20 MB) checked for a synthetic or cloned voice by the configured provider
-    (Resemble Detect). An unavailable provider returns available=false and MANUAL_REVIEW, never a pass."""
-    return await _deepfake_upload(audio, "audio")
+    (Resemble Detect). An unavailable provider returns available=false and MANUAL_REVIEW, never a pass. With
+    account_id or session_id the verdict is recorded and counts against that account's payments."""
+    return await _deepfake_upload(audio, "audio", session, account_id, session_id)
 
 
 class WireIn(BaseModel):

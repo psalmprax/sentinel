@@ -516,8 +516,7 @@ class TestPlatformEndpointsWiring:
 
     def test_drift_and_models_admin_endpoints(self):
         assert client.get("/v1/admin/drift/status", headers=HEADERS).status_code == 200
-        models = client.get("/v1/admin/model-artifacts", headers=HEADERS).json()
-        assert "models" in models
+        assert client.get("/v1/admin/models", headers=HEADERS).status_code == 200
 
     def test_bulk_endpoints_auth_required(self):
         assert client.post("/v1/admin/bulk/score", json={"transactions": []}).status_code == 403

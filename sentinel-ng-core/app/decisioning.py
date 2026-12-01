@@ -77,6 +77,8 @@ REASON_TEXT = {
     "SIM_SWAP_RECENT": "The customer's SIM card was changed recently",
     "STRUCTURING_BELOW_THRESHOLD": "Repeated payments just under the reporting threshold (structuring)",
     "DORMANT_ACCOUNT": "A dormant account is moving money again (a common sign of a sold or hired mule account)",
+    "DEEPFAKE_MEDIA_DETECTED": "The verification provider found a synthetic face or voice for this account in the last 30 minutes",
+    "LIVENESS_FAILED": "The account failed a vendor-signed liveness check in the last 30 minutes",
     "DEGRADED_SHARED_STATE": "Shared counters were unavailable (Redis down), so a larger payment is held for review",
     "CALL_FOR_ACTION_JURISDICTION": "Counterparty in a FATF call-for-action jurisdiction",
     "INCREASED_MONITORING_JURISDICTION": "Counterparty in a FATF increased-monitoring jurisdiction",
@@ -298,38 +300,6 @@ def sender_velocity(session: Session, sender_id: str, hours: int) -> int:
 
 
 # ─────────────────────────────── Model ───────────────────────────────
-
-def ml_probability(txn: Transaction, profile: Dict[str, Any], sender: Optional[AccountProfile]) -> Optional[float]:
-    """Fraud probability from the trained model, or None when no model is available."""
-    try:
-        from .feature_engineering import feature_extractor
-        from .ml_pipeline import FEATURE_NAMES, fraud_trainer
-
-        if fraud_trainer.model is None:
-            fraud_trainer._load_model()
-        if fraud_trainer.model is None:
-            return None
-        features = feature_extractor.extract_all_features(
-            amount=txn.amount, currency=txn.currency, channel=txn.channel,
-            timestamp=txn.timestamp or datetime.now(timezone.utc).isoformat(),
-            sender_id=txn.sender_id, receiver_id=txn.receiver_id,
-            total_txn_count=profile.get("count", 0),
-            account_status=(sender.status.value if sender and hasattr(sender.status, "value") else "ACTIVE"),
-            location=txn.location, ip_address=txn.ip_address,
-            last_known_ip=sender.last_known_ip if sender else None,
-            hardware_imei=txn.hardware_imei, device_fingerprint=txn.device_fingerprint,
-            last_known_device=sender.last_known_device_id if sender else None,
-            is_new_recipient=txn.receiver_id not in profile.get("known_receivers", set()),
-            terminal_id=txn.terminal_id,
-        )
-        vector = [float(features.get(name, 0.0)) for name in FEATURE_NAMES]
-        return float(fraud_trainer.predict_proba(vector))
-    except Exception as exc:  # A model problem must never block scoring
-        logger.warning("ML scoring skipped: %s", exc)
-        return None
-
-
-# ─────────────────────────────── Replay ───────────────────────────────
 
 def needs_full_rerun(rules: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
     """True when the candidate changes a rule that replaying stored reasons can't reproduce."""
@@ -957,10 +927,10 @@ class DecisionEngine:
             except Exception as exc:  # a model problem must never block scoring
                 logger.warning("Champion model skipped: %s", exc)
                 pred = None
+            # Only the governed, outcome-trained champion affects decisions (one ML path since 2.10).
+            ml_score = None
             if pred:
                 model_label, ml_score = f"model {pred[0]}", pred[1]
-            else:
-                ml_score = ml_probability(txn, profile, sender)
             weight = float(rules.get("ml_blend_weight", 0.0))
             if ml_score is not None and weight > 0 and not blocked:
                 blended = (1 - weight) * score + weight * ml_score * 100

@@ -264,6 +264,21 @@ class TestInsider:
         assert changed["evidence"]["accounts"][0]["account_id"] == victims[2]
         assert client.get(f"/v1/insider-score/{peer}", headers=key).json()["status"] == "CLEAN"
 
+    def test_findings_open_one_case(self):
+        tenant = _id("BK")
+        key = self.admin(tenant)
+        staff = _id("STF")
+        client.put(f"/v1/staff/{staff}/profile", json={"watchlisted": True}, headers=key)
+        first = client.post(f"/v1/insider-score/{staff}/case", headers=key)
+        assert first.status_code == 200 and first.json()["created"], first.text
+        again = client.post(f"/v1/insider-score/{staff}/case", headers=key).json()
+        assert again == {**first.json(), "created": False}
+        case = client.get(f"/v1/cases/{first.json()['case_id']}", headers=key)
+        assert case.status_code == 200 and "STAFF_WATCHLIST" in case.json()["description"]
+        other = _key(_id("BK2"), scopes="admin,read,write")
+        assert client.get(f"/v1/cases/{first.json()['case_id']}", headers=other).status_code == 404
+        assert client.post(f"/v1/insider-score/{_id('CLEAN')}/case", headers=key).status_code == 409
+
     def test_self_dealing_exports_and_watchlist(self):
         tenant = _id("BK")
         key = self.admin(tenant)
@@ -549,3 +564,21 @@ def test_same_account_number_at_two_banks_stays_two_customers():
     assert at_a["recommended_action"] != "APPROVE"
     assert at_b["recommended_action"] == "APPROVE", "bank A's freeze reached bank B's customer"
     client.post(f"/v1/account/{nuban}/unfreeze", headers=key_a)
+
+
+def test_recorded_vendor_verdicts_count_client_signals_do_not():
+    from app import media_verification
+
+    acct = _id("ACC")
+    pay = {"sender_id": acct, "receiver_id": _id("R"), "amount": 2000, "channel": "MOBILE", "timestamp": _now()}
+    clean = client.post("/v1/score", headers=MASTER, json={**pay, "transaction_id": _id("M")}).json()
+    assert not {"LIVENESS_FAILED", "DEEPFAKE_MEDIA_DETECTED"} & {r["code"] for r in clean["reason_codes"]}
+    with Session(engine) as s:
+        media_verification.record(s, "liveness", False, account_id=acct, provider="test")
+        media_verification.record(s, "voice_deepfake", False, account_id=acct, provider="resemble", risk=93.0)
+    after = client.post("/v1/score", headers=MASTER, json={**pay, "transaction_id": _id("M")}).json()
+    codes = {r["code"] for r in after["reason_codes"]}
+    assert {"LIVENESS_FAILED", "DEEPFAKE_MEDIA_DETECTED"} <= codes and after["recommended_action"] != "APPROVE"
+    other_bank = _key(_id("BK"))
+    elsewhere = client.post("/v1/score", headers=other_bank, json={**pay, "transaction_id": _id("M")}).json()
+    assert not {"LIVENESS_FAILED", "DEEPFAKE_MEDIA_DETECTED"} & {r["code"] for r in elsewhere["reason_codes"]}

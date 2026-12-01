@@ -95,13 +95,14 @@ def _strict_models():
     from .chargeback import ChargebackRecord
     from .access_risk import AccessEvent
     from .insider_risk import StaffEvent, StaffProfile
+    from .media_verification import MediaVerification
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
             DeviceBinding, PaymentPreference, SessionSignal,
             PaymentHold, EntityLink, BehaviorProfile, GraphEdge, BulkJob, VoiceEnrollment,
             GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun, OnboardingRecord, RecallRequest, ScamReport,
             IncumbentDecision, PilotOutcome, Webhook, RecoveryHold, CustomerProfileRecord,
-            ChargebackRecord, AccessEvent, StaffEvent, StaffProfile]
+            ChargebackRecord, AccessEvent, StaffEvent, StaffProfile, MediaVerification]
 
 
 def _shared_models():

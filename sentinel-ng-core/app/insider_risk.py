@@ -243,3 +243,38 @@ def score_staff(session: Session, staff_id: str, days: int = 30) -> Dict[str, An
         "findings": findings,
         "alerts": [f["code"] for f in findings],
     }
+
+
+def open_case(session: Session, staff_id: str, days: int = 30, actor: Optional[str] = None) -> Dict[str, Any]:
+    """Turn a staff member's findings into an investigation case (one open case per staff member).
+
+    The case carries every finding and its evidence, so it goes through the same queue, assignment and
+    resolution as fraud alerts. Refused when there is nothing to investigate.
+    """
+    import json
+    import secrets
+
+    from .case_management import CasePriority, CaseStatus, FraudCase
+
+    result = score_staff(session, staff_id, days)
+    if not result["findings"]:
+        raise ValueError(f"no insider-risk findings for {staff_id} in the last {days} days")
+    marker = f"insider:{staff_id}"
+    existing = session.exec(select(FraudCase).where(
+        FraudCase.title == f"Insider risk: staff {staff_id}",
+        FraudCase.status.in_([CaseStatus.OPEN.value, CaseStatus.IN_PROGRESS.value]))).first()
+    if existing:
+        return {"case_id": existing.case_id, "created": False, "staff_id": staff_id}
+    lines = [f"{marker} | score {result['risk_score']} ({result['status']}) over {days} days, {result['events']} events"]
+    for f in result["findings"]:
+        lines.append(f"- {f['code']} (+{f['points']}): {json.dumps(f['evidence'], default=str)[:1500]}")
+    case = FraudCase(
+        case_id=f"CASE_{secrets.token_hex(6).upper()}",
+        title=f"Insider risk: staff {staff_id}",
+        description="\n".join(lines)[:8000],
+        priority=(CasePriority.HIGH if result["status"] == "FLAGGED" else CasePriority.MEDIUM).value,
+        created_by=actor,
+    )
+    session.add(case)
+    session.commit()
+    return {"case_id": case.case_id, "created": True, "staff_id": staff_id}
