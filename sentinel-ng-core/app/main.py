@@ -1085,6 +1085,21 @@ def open_insider_case(staff_id: str, request: Request, days: int = Query(30, ge=
         raise HTTPException(status_code=409, detail=str(exc))
 
 
+@app.get("/v1/insider-leads", dependencies=[Depends(get_api_key)], tags=["Security"])
+def get_insider_leads(days: int = Query(30, ge=1, le=365), limit: int = Query(100, ge=1, le=500),
+                      session: Session = Depends(get_session)):
+    """Staff members with insider-risk findings in the window, highest score first."""
+    return insider_risk.leads(session, days, limit)
+
+
+@app.get("/v1/access-events", dependencies=[Depends(get_api_key)], tags=["Security"])
+def list_access_events(days: int = Query(7, ge=1, le=90), decision: Optional[str] = Query(None, pattern="^(ALLOW|STEP_UP|DENY|allow|step_up|deny)$"),
+                       account_id: Optional[str] = Query(None, max_length=128), limit: int = Query(200, ge=1, le=1000),
+                       session: Session = Depends(get_session)):
+    """Recent login and action checks with their decision and the reasons, newest first."""
+    return {"events": access_risk.recent(session, days, decision, account_id, limit)}
+
+
 @app.get("/v1/insider-score/{staff_id}", dependencies=[Depends(get_api_key)], tags=["Security"])
 def get_staff_risk(staff_id: str, days: int = Query(30, ge=1, le=365), session: Session = Depends(get_session)):
     """Insider-risk leads for a staff member from their audit events, compared with their peers. Each finding

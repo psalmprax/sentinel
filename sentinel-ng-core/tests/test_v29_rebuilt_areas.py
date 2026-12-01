@@ -231,6 +231,22 @@ class TestAccess:
         r = client.post("/v1/auth/session-check", headers=key_b, json={"account_id": acct, "device_id": "D1"})
         assert r.json()["history"]["first_access"], "bank B saw bank A's login history"
 
+    def test_decisions_are_listed_for_analysts_per_bank(self):
+        a, b = _id("BA"), _id("BB")
+        key_a, key_b = _key(a, scopes="score,read,write"), _key(b, scopes="score,read,write")
+        acct = _id("ACC")
+        client.post("/v1/auth/session-check", headers=key_a,
+                    json={"account_id": acct, "event": "login_success", "device_id": "D1", "ip_address": "102.89.10.20"})
+        out = client.post("/v1/authorize", headers=key_a,
+                          json={"account_id": acct, "action": "change_phone", "device_id": "D9"}).json()
+        assert out["decision"] == "STEP_UP"
+        listed = client.get("/v1/access-events", headers=key_a, params={"account_id": acct}).json()["events"]
+        assert [e["decision"] for e in listed] == ["STEP_UP", "ALLOW"]
+        assert listed[0]["action"] == "change_phone" and "NEW_DEVICE_LOGIN" in listed[0]["flags"]
+        assert client.get("/v1/access-events", headers=key_a, params={"decision": "step_up", "account_id": acct}
+                          ).json()["events"][0]["id"] == listed[0]["id"]
+        assert client.get("/v1/access-events", headers=key_b, params={"account_id": acct}).json()["events"] == []
+
 
 # ─────────────────────────────── Insider risk ───────────────────────────────
 
@@ -278,6 +294,21 @@ class TestInsider:
         other = _key(_id("BK2"), scopes="admin,read,write")
         assert client.get(f"/v1/cases/{first.json()['case_id']}", headers=other).status_code == 404
         assert client.post(f"/v1/insider-score/{_id('CLEAN')}/case", headers=key).status_code == 409
+
+    def test_leads_list_flagged_staff_highest_first(self):
+        tenant = _id("BK")
+        key = self.admin(tenant)
+        quiet, watched, exporter = _id("Q"), _id("W"), _id("X")
+        client.put(f"/v1/staff/{watched}/profile", json={"watchlisted": True}, headers=key)
+        client.post("/v1/staff-activity", headers=key, json={"events": [
+            {"staff_id": quiet, "event_type": "login", "occurred_at": _now(-60)},
+            {"staff_id": exporter, "event_type": "export", "record_count": 9000, "occurred_at": _now(-30)}]})
+        client.put(f"/v1/staff/{exporter}/profile", json={"watchlisted": True}, headers=key)
+        out = client.get("/v1/insider-leads", headers=key).json()
+        assert [lead["staff_id"] for lead in out["leads"]] == [exporter, watched]
+        assert out["staff_with_activity"] == 3
+        assert client.get("/v1/insider-leads", headers=self.admin(_id("OTHER"))).json()["leads"] == []
+        assert client.get("/v1/insider-leads", headers=_key(tenant, scopes="read,write")).status_code == 403
 
     def test_self_dealing_exports_and_watchlist(self):
         tenant = _id("BK")
@@ -597,6 +628,9 @@ def test_fatf_lists_update_without_a_release():
             "call_for_action": ["XX1"], "increased_monitoring": [], "as_of": "2027-02-20"}).status_code == 422
         bank = _key(_id("BK"), scopes="admin,read,write")
         assert client.put("/v1/admin/jurisdictions/fatf", headers=bank, json={
+            "call_for_action": [], "increased_monitoring": [], "as_of": "2027-02-20"}).status_code == 403
+        platform_writer = _key(None, scopes="read,write")
+        assert client.put("/v1/admin/jurisdictions/fatf", headers=platform_writer, json={
             "call_for_action": [], "increased_monitoring": [], "as_of": "2027-02-20"}).status_code == 403
     finally:
         from sqlmodel import delete

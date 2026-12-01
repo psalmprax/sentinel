@@ -13,6 +13,9 @@ const ROUTES = {
   claims: { label: 'Disputes', icon: 'inbox', load: () => import('./views/claims.js') },
   holds: { label: 'Held payments', icon: 'lock', load: () => import('./views/holds.js') },
   recovery: { label: 'Recovery holds', icon: 'lock', load: () => import('./views/recovery.js') },
+  access: { label: 'Sign-in risk', icon: 'login', load: () => import('./views/access.js') },
+  network: { label: 'Network analytics', icon: 'network', load: () => import('./views/network.js') },
+  insider: { label: 'Insider leads', icon: 'badge', load: () => import('./views/insider.js'), scope: 'admin' },
   entity: { label: 'Entity profile', icon: 'network', load: () => import('./views/entity.js'), hidden: true },
   rules: { label: 'Rules & lab', icon: 'sliders', load: () => import('./views/rules.js'), group: 'Administration' },
   lists: { label: 'Lists', icon: 'shieldList', load: () => import('./views/lists.js') },
@@ -204,6 +207,11 @@ async function route() {
       if (window.location.hash !== next) history.replaceState(null, '', next);
     },
   };
+  if (ROUTES[name].scope && !state.can(ROUTES[name].scope)) {
+    clear(shell.view, h('div', { class: 'empty' }, h('h3', {}, 'Not available with your access'),
+      h('p', {}, `${ROUTES[name].label} needs the ${ROUTES[name].scope} permission. Ask your SentinelNG administrator.`)));
+    return;
+  }
   try {
     const mod = await ROUTES[name].load();
     cleanup = await mod.render(shell.view, ctx);

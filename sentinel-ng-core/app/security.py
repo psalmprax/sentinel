@@ -318,14 +318,14 @@ ADMIN_PREFIXES = (
     "/v1/admin/api-keys", "/v1/admin/rules/reset", "/v1/admin/rules/shadow/promote", "/v1/admin/degraded",
     "/v1/admin/ml/", "/v1/admin/lists/import",
     "/v1/admin/consortium/", "/v1/admin/models/", "/v1/admin/compliance/", "/v1/admin/integrations/",
-    "/v1/admin/model-artifacts/", "/v1/admin/drift/", "/v1/admin/bulk/", "/v1/oauth/clients",
-    "/v1/admin/fx/", "/v1/admin/sanctions/",
+    "/v1/admin/drift/", "/v1/admin/bulk/", "/v1/oauth/clients",
+    "/v1/admin/fx/", "/v1/admin/sanctions/", "/v1/admin/jurisdictions/",
 )
 # Admin even for reads: credentials, and everything held about one person (data subject access).
 ADMIN_ALWAYS_PREFIXES = ("/v1/admin/api-keys", "/v1/admin/compliance/subject", "/v1/oauth/clients",
                          "/v1/admin/regulatory/export",
                          # Leads about named employees and their linked accounts: admins only, even to read.
-                         "/v1/insider-score", "/v1/staff/")
+                         "/v1/insider-score", "/v1/insider-leads", "/v1/staff/")
 
 
 def required_scope(method: str, path: str) -> Optional[str]:

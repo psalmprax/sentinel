@@ -39,7 +39,7 @@ PLATFORM_ONLY_PREFIXES = (
     "/v1/admin/fx", "/v1/admin/sanctions",
     # Shared by every bank: approved scam phrases feed every bank's scoring, a warning experiment changes the
     # wording every bank's customers see, and models, the score cache and drift monitoring are deployment-wide.
-    "/v1/admin/scam-intel/phrases", "/v1/admin/warnings/experiments", "/v1/admin/model-artifacts",
+    "/v1/admin/scam-intel/phrases", "/v1/admin/warnings/experiments",
     "/v1/admin/cache", "/v1/admin/drift",
 )
 

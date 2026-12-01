@@ -108,6 +108,67 @@ public class SentinelClient
         return await response.Content.ReadFromJsonAsync<RiskAssessment>();
     }
 
+    // ── Logins and sensitive actions ────────────────────────────────────────────
+
+    /// <summary>Risk-based authentication before a login or a sensitive action (login, add_beneficiary,
+    /// change_phone, change_email, reset_credentials, enrol_device, high_value_payment): "decision" is ALLOW,
+    /// STEP_UP or DENY, with the "step_up_methods" still safe and the "reasons".</summary>
+    /// <param name="fields">Optional device_id, ip_address, session_id, phone (E.164).</param>
+    public Task<Dictionary<string, JsonElement>> AuthorizeAsync(string accountId, string action = "login",
+        IDictionary<string, object>? fields = null)
+        => CallAsync(HttpMethod.Post, "/v1/authorize", With(fields, ("account_id", accountId), ("action", action)));
+
+    /// <summary>Account-takeover risk of a session; also where login outcomes are reported
+    /// (event: login_success, login_failure, step_up_passed...).</summary>
+    public Task<Dictionary<string, JsonElement>> SessionCheckAsync(string accountId, string @event = "session_check",
+        IDictionary<string, object>? fields = null)
+        => CallAsync(HttpMethod.Post, "/v1/auth/session-check", With(fields, ("account_id", accountId), ("event", @event)));
+
+    // ── Insider risk (admin keys) ───────────────────────────────────────────────
+
+    /// <summary>Staff audit events (staff_id, event_type, occurred_at, account_id, record_count), up to 5,000.</summary>
+    public Task<Dictionary<string, JsonElement>> ReportStaffActivityAsync(IEnumerable<IDictionary<string, object>> events)
+        => CallAsync(HttpMethod.Post, "/v1/staff-activity", new Dictionary<string, object> { ["events"] = events });
+
+    /// <summary>One staff member's findings over the last <paramref name="days"/> days, with evidence.</summary>
+    public Task<Dictionary<string, JsonElement>> InsiderScoreAsync(string staffId, int days = 30)
+        => CallAsync(HttpMethod.Get, $"/v1/insider-score/{Uri.EscapeDataString(staffId)}?days={days}", null);
+
+    /// <summary>Staff with findings, highest score first.</summary>
+    public Task<Dictionary<string, JsonElement>> InsiderLeadsAsync(int days = 30)
+        => CallAsync(HttpMethod.Get, $"/v1/insider-leads?days={days}", null);
+
+    /// <summary>Open an investigation case from a staff member's findings, or get the one already open.</summary>
+    public Task<Dictionary<string, JsonElement>> OpenInsiderCaseAsync(string staffId, int days = 30)
+        => CallAsync(HttpMethod.Post, $"/v1/insider-score/{Uri.EscapeDataString(staffId)}/case?days={days}",
+                     new Dictionary<string, object>());
+
+    // ── Cross-border ────────────────────────────────────────────────────────────
+
+    /// <summary>Score an international wire (receiver_country, amount, currency...).</summary>
+    public Task<Dictionary<string, JsonElement>> ScoreCrossBorderAsync(IDictionary<string, object> payment)
+        => CallAsync(HttpMethod.Post, "/v1/cross-border/score", payment);
+
+    private static Dictionary<string, object> With(IDictionary<string, object>? fields, params (string Key, object Value)[] required)
+    {
+        var body = fields is null ? new Dictionary<string, object>() : new Dictionary<string, object>(fields);
+        foreach (var (key, value) in required) body[key] = value;
+        return body;
+    }
+
+    private async Task<Dictionary<string, JsonElement>> CallAsync(HttpMethod method, string path, object? payload)
+    {
+        using var request = new HttpRequestMessage(method, _baseUrl + path);
+        if (payload is not null) request.Content = JsonContent.Create(payload, options: Json);
+        using var response = await _httpClient.SendAsync(request);
+        if (!response.IsSuccessStatusCode)
+        {
+            var detail = await response.Content.ReadAsStringAsync();
+            throw new HttpRequestException($"Sentinel API error {(int)response.StatusCode}: {detail}", null, response.StatusCode);
+        }
+        return (await response.Content.ReadFromJsonAsync<Dictionary<string, JsonElement>>())!;
+    }
+
     public async Task<Dictionary<string, object>?> OnboardIdentityAsync(object regData)
     {
         var response = await _httpClient.PostAsJsonAsync($"{_baseUrl}/v1/identity/onboard", regData, Json);

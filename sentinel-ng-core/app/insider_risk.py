@@ -164,13 +164,26 @@ def _local_hour(ts: str, zone: ZoneInfo) -> int:
     return datetime.fromisoformat(ts).astimezone(zone).hour
 
 
-def score_staff(session: Session, staff_id: str, days: int = 30) -> Dict[str, Any]:
+def leads(session: Session, days: int = 30, limit: int = 100) -> Dict[str, Any]:
+    """Staff with findings in the window, highest score first (one pass over the window's events)."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    window = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
+    staff = {e.staff_id for e in window} | set(session.exec(
+        select(StaffProfile.staff_id).where(StaffProfile.watchlisted == True)).all())  # noqa: E712
+    scored = [score_staff(session, s, days, window=window) for s in sorted(staff)]
+    flagged = sorted((r for r in scored if r["risk_score"] > 0), key=lambda r: (-r["risk_score"], r["staff_id"]))
+    return {"window_days": days, "staff_with_activity": len(staff), "leads": flagged[:limit]}
+
+
+def score_staff(session: Session, staff_id: str, days: int = 30, window: Optional[List[StaffEvent]] = None
+                ) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     since = (now - timedelta(days=days)).isoformat()
     victim_days = int(os.getenv("INSIDER_VICTIM_DAYS", "14"))
     bulk = int(os.getenv("INSIDER_BULK_EXPORT_RECORDS", "500"))
 
-    window = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
+    if window is None:
+        window = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
     mine = [e for e in window if e.staff_id == staff_id]
     findings: List[Dict[str, Any]] = []
 

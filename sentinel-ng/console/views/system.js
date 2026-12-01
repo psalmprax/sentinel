@@ -119,17 +119,101 @@ function retentionPane(r, rerender) {
         'Data-subject requests: open the account under Entity profile and choose Export data.')));
 }
 
+const DEPENDENCY_LABEL = { redis: 'Redis (shared counters)', nats: 'NATS (events)', database: 'Database' };
+
+/* Degraded mode: what is down, the policy applied meanwhile, and drills that rehearse an outage safely. */
+function resiliencePane(d, rerender) {
+  const admin = state.can('admin');
+  const drill = admin ? h('button', { class: 'btn', type: 'button' }, 'Start a drill') : null;
+  drill?.addEventListener('click', async () => {
+    const started = await formDialog({
+      title: 'Rehearse an outage',
+      description: 'Scoring behaves as if the dependency were down for every bank, so the team can check holds, alerts and runbooks. The drill ends on its own.',
+      submitLabel: 'Start drill',
+      fields: [
+        field('Dependency', h('select', { class: 'input', name: 'dependency' },
+          Object.entries(DEPENDENCY_LABEL).filter(([k]) => k !== 'database').map(([k, v]) => h('option', { value: k }, v)))),
+        field('Minutes', h('input', { class: 'input', name: 'minutes', type: 'number', min: 1, max: 60, value: 10, required: true })),
+      ],
+      onSubmit: (v) => api('/v1/admin/degraded/drills', { method: 'POST', body: { dependency: v.dependency, minutes: Number(v.minutes) } }),
+    });
+    if (started) { toast('Drill started'); rerender(); }
+  });
+  const drilling = (d.degraded || []).some((dep) => d[dep]?.drill_until);
+  const stop = admin && drilling ? h('button', { class: 'btn', type: 'button' }, 'Stop drills') : null;
+  stop?.addEventListener('click', () => busy(stop, async () => {
+    try { await api('/v1/admin/degraded/drills', { method: 'DELETE' }); toast('Drills stopped'); rerender(); } catch (err) { toast(err.message, { error: true }); }
+  }));
+  const rows = Object.keys(DEPENDENCY_LABEL).map((dep) => {
+    const x = d[dep] || {};
+    const status = x.drill_until ? h('span', { class: 'mode open' }, `Drill until ${new Date(x.drill_until).toLocaleTimeString()}`)
+      : x.up ? h('span', { class: 'mode live' }, 'Up') : h('span', { class: 'mode open' }, 'Down');
+    return h('li', {}, h('span', {}, DEPENDENCY_LABEL[dep]), status);
+  });
+  const policy = d.policy === 'enforce'
+    ? `While a dependency is down, payments above ${fmt.int(d.review_amount)} are held for review (reason Degraded shared state).`
+    : 'While a dependency is down, decisions are only reported as degraded (policy "report").';
+  return h('section', { class: 'pane' },
+    h('div', { class: 'pane-head' }, h('div', {}, h('h2', {}, 'Resilience'), h('p', { class: 'pane-sub' }, policy)),
+      h('div', { class: 'row-actions' }, stop, drill)),
+    h('div', { class: 'pane-body' }, h('ul', { class: 'flag-list' }, rows)));
+}
+
+const CODE = /^[A-Z]{2}$/;
+const codes = (text) => text.split(/[\s,]+/).map((c) => c.trim().toUpperCase()).filter(Boolean);
+
+/* FATF lists used by wire scoring: their date, and an update after each plenary (February, June, October). */
+function fatfPane(f, rerender) {
+  const admin = state.can('admin');
+  const update = admin ? h('button', { class: 'btn', type: 'button' }, 'Update lists') : null;
+  update?.addEventListener('click', async () => {
+    const saved = await formDialog({
+      title: 'Update the FATF lists',
+      description: 'Paste the country codes (ISO 3166-1, e.g. KP, IR) from the latest plenary statements. Every worker uses them within a minute.',
+      submitLabel: 'Save lists',
+      fields: [
+        field('High-risk jurisdictions subject to a call for action', h('textarea', { class: 'textarea', name: 'cfa', required: true }, f.call_for_action.join(', '))),
+        field('Jurisdictions under increased monitoring', h('textarea', { class: 'textarea', name: 'im' }, f.increased_monitoring.join(', '))),
+        field('Date of the plenary statement', h('input', { class: 'input', name: 'as_of', type: 'date', required: true })),
+      ],
+      onSubmit: (v) => {
+        const bad = [...codes(v.cfa), ...codes(v.im || '')].filter((c) => !CODE.test(c));
+        if (bad.length) throw new Error(`Not two-letter country codes: ${bad.join(', ')}`);
+        return api('/v1/admin/jurisdictions/fatf', { method: 'PUT', body: { call_for_action: codes(v.cfa), increased_monitoring: codes(v.im || ''), as_of: v.as_of } });
+      },
+    });
+    if (saved) { toast('FATF lists updated'); rerender(); }
+  });
+  const source = { database: 'updated here', environment: 'from the deployment settings', 'built-in': 'shipped with this release' }[f.source] || f.source;
+  return h('section', { class: 'pane' },
+    h('div', { class: 'pane-head' }, h('div', {}, h('h2', {}, 'FATF lists'),
+      h('p', { class: 'pane-sub' }, `As of ${f.as_of} (${source}). Wires to these countries add risk; a call for action blocks by default.`)), update),
+    h('div', { class: 'pane-body stack' },
+      f.stale ? h('div', { class: 'notice' }, h('strong', {}, 'These lists have missed a plenary'),
+        `They are ${fmt.int(f.age_days)} days old. Update them from the latest FATF statements.`) : null,
+      h('dl', { class: 'facts' },
+        h('dt', {}, 'Call for action'), h('dd', {}, f.call_for_action.join(', ') || 'None'),
+        h('dt', {}, 'Increased monitoring'), h('dd', {}, f.increased_monitoring.join(', ') || 'None'))));
+}
+
+/* Degraded mode and the FATF lists are deployment-wide: only platform operators (no bank) can see them, and
+   asking without permission would end the session (a 403 signs out), so bank users never request them. */
+const platformOperator = () => Boolean(state.me) && !state.me.tenant_id;
+
 export async function render(view, ctx) {
-  ctx.setHeader('System', 'What is connected, what is shared with other banks, and how long data is kept', [
+  ctx.setHeader('System', 'What is up, what is connected, what is shared with other banks, and how long data is kept', [
     h('button', { class: 'btn', onclick: () => render(view, ctx) }, icon('refresh'), 'Refresh'),
   ]);
   clear(view, skeletonRows(8));
   const rerender = () => render(view, ctx);
   try {
-    const [integrations, consortium, retention] = await Promise.all([
+    const [integrations, consortium, retention, degraded, fatf] = await Promise.all([
       api('/v1/admin/integrations'), api('/v1/admin/consortium'), api('/v1/admin/compliance/retention'),
+      platformOperator() ? api('/v1/admin/degraded') : null,
+      platformOperator() ? api('/v1/admin/jurisdictions/fatf') : null,
     ]);
     clear(view, h('div', { class: 'stack', style: { gap: '16px' } },
+      degraded || fatf ? h('div', { class: 'overview-grid' }, degraded ? resiliencePane(degraded, rerender) : null, fatf ? fatfPane(fatf, rerender) : null) : null,
       integrationsPane(integrations, rerender),
       h('div', { class: 'overview-grid' }, consortiumPane(consortium, rerender), retentionPane(retention, rerender))));
   } catch (err) {
