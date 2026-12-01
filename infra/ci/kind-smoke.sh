@@ -16,7 +16,7 @@
 # verify-full, NATS and Redis use TLS, all with a CA made here; a populated KYC watchlist.
 # What differs from production, and why:
 #   - The attachments volume is ReadWriteOnce: kind's local storage can't provide ReadWriteMany.
-#   - One replica of each workload, to fit a CI runner.
+#   - One replica of each workload, and CPU requests lowered to 50m (limits unchanged), to fit a 4-CPU runner.
 # Requires: docker, kind, kubectl, openssl, python3. Images must already be built (see ci.yml).
 set -euo pipefail
 
@@ -87,8 +87,14 @@ kubectl apply -f "$K8S/configmap.yaml"
 [ "$(kubectl get configmap sentinel-config -o jsonpath='{.data.ENV}')" = "production" ] || fail "configmap ENV is not production"
 kubectl apply -f "$K8S/networkpolicy.yaml"
 
+# The manifests request CPU for production nodes; a 4-CPU runner can't schedule them all (limits stay as shipped).
+fit() { kubectl set resources "$@" --requests=cpu=50m > /dev/null; }
+
 log "data services"
 kubectl apply -f "$K8S/postgres.yaml" -f "$K8S/redis.yaml" -f "$K8S/nats.yaml"
+fit statefulset/postgres -c postgres
+fit statefulset/redis
+fit statefulset/nats -c nats
 kubectl rollout status statefulset/postgres --timeout=240s
 kubectl rollout status statefulset/redis --timeout=240s
 kubectl rollout status statefulset/nats --timeout=240s
@@ -101,6 +107,7 @@ printf '"sentinel" "%s"\n' "$SCRAM" > "$WORK/userlist.txt"
 kubectl create secret generic pgbouncer-auth --from-file=userlist.txt="$WORK/userlist.txt"
 kubectl apply -f "$K8S/pgbouncer.yaml"
 kubectl scale deployment pgbouncer --replicas=1
+fit deployment/pgbouncer
 kubectl rollout status deployment pgbouncer --timeout=180s
 
 log "migrations (the migrate Job)"
@@ -110,7 +117,7 @@ kubectl wait --for=condition=complete job/sentinel-migrate --timeout=300s
 log "workloads"
 sed 's/ReadWriteMany/ReadWriteOnce/' "$K8S/backend.yaml" | kubectl apply -f -
 kubectl apply -f "$K8S/worker.yaml" -f "$K8S/go-service.yaml"
-for d in sentinel-backend sentinel-worker sentinel-go; do kubectl scale deployment "$d" --replicas=1; done
+for d in sentinel-backend sentinel-worker sentinel-go; do kubectl scale deployment "$d" --replicas=1; fit "deployment/$d"; done
 for d in sentinel-backend sentinel-worker sentinel-go; do kubectl rollout status deployment "$d" --timeout=300s; done
 
 log "toolbox pods"
