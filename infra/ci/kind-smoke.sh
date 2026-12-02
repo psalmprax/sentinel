@@ -10,6 +10,8 @@
 #      drains once the core is back
 #   6. metrics the alert rules watch are exported (core, edge, NATS exporter); the network policy lets
 #      the edge reach the core and (where the CNI enforces policies) keeps other pods out
+#   7. NATS refuses pods outside its network policy, clients without credentials and wrong passwords,
+#      and admits the worker's user (the core and the edge prove theirs by becoming ready)
 #
 # It runs in production mode (ENV=production, every start-up check on): PostgreSQL serves TLS, the API,
 # worker and edge reach it through PgBouncer with sslmode=verify-full, migrations connect directly with
@@ -71,6 +73,7 @@ kubectl create secret generic sentinel-database-ca --from-file=ca.crt="$WORK/ca.
 log "secrets and configuration"
 PGPASS="$(openssl rand -hex 16)"
 REDISPASS="$(openssl rand -hex 16)"
+NATS_WORKER_PASS="$(openssl rand -hex 24)"
 TLSQ="sslmode=verify-full&sslrootcert=/etc/sentinel/tls/database-ca.crt"
 DB_URL="postgresql://sentinel:$PGPASS@pgbouncer:6432/sentinel?$TLSQ"
 DIRECT_URL="postgresql://sentinel:$PGPASS@postgres-service:5432/sentinel?$TLSQ"
@@ -80,7 +83,9 @@ kubectl create secret generic sentinel-secrets \
   --from-literal=redis-password="$REDISPASS" --from-literal=redis-url="rediss://:$REDISPASS@redis-service:6379/0" \
   --from-literal=sentinel-api-key="$KEY" --from-literal=core-api-key="$KEY" --from-literal=edge-api-keys="$EDGE_KEY" \
   --from-literal=onboarding-hash-key="$(openssl rand -hex 32)" --from-literal=entity-link-pepper="$(openssl rand -hex 32)" \
-  --from-literal=model-signing-key="$(openssl rand -hex 32)" --from-literal=gemini-api-key=unused
+  --from-literal=model-signing-key="$(openssl rand -hex 32)" --from-literal=gemini-api-key=unused \
+  --from-literal=nats-core-password="$(openssl rand -hex 24)" --from-literal=nats-worker-password="$NATS_WORKER_PASS" \
+  --from-literal=nats-edge-password="$(openssl rand -hex 24)"
 echo '{"pep": [], "sanctions": ["CI-SANCTIONED-1"], "known_fraud": []}' > "$WORK/watchlist.json"
 kubectl create configmap sentinel-kyc-watchlist --from-file=watchlist.json="$WORK/watchlist.json"
 
@@ -138,7 +143,11 @@ spec:
     volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
   volumes: [{name: tls, secret: {secretName: nats-tls}}]
 EOF
+# Prometheus's namespace: the network policy lets it scrape the NATS exporter.
+kubectl create namespace monitoring
+kubectl run scraper -n monitoring --image=curlimages/curl:8.11.1 --restart=Never --command -- sleep 7200
 kubectl wait --for=condition=Ready pod/toolbox pod/natsbox pod/intruder --timeout=180s
+kubectl wait -n monitoring --for=condition=Ready pod/scraper --timeout=180s
 
 core() {   # method path [json]
   kubectl exec toolbox -- curl -sS -X "$1" "http://backend-service:8000$2" -H "X-Sentinel-Key: $KEY" \
@@ -153,10 +162,13 @@ payment() {   # id sender amount
     "$1" "$2" "$1" "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 field() { python3 -c "import json,sys; d=json.load(sys.stdin); print(d$1)"; }
-pending() {
-  kubectl exec natsbox -- nats -s tls://nats-service:4222 --tlsca /tls/ca.crt \
-    consumer info SENTINEL sentinel-worker-alerts --json | python3 -c \
-    "import json,sys; d=json.load(sys.stdin); print(d['num_pending'] + d['num_ack_pending'])"
+pending() {   # from NATS's monitoring port inside its pod (clients need a NATS user and the policy's labels)
+  kubectl exec nats-0 -c nats -- wget -qO- 'http://127.0.0.1:8222/jsz?accounts=true&streams=true&consumers=true' \
+    | python3 -c "
+import json, sys
+found = [c for a in json.load(sys.stdin).get('account_details', []) for st in a.get('stream_detail', [])
+         if st.get('name') == 'SENTINEL' for c in st.get('consumer_detail', []) if c.get('name') == 'sentinel-worker-alerts']
+print(found[0]['num_pending'] + found[0]['num_ack_pending'] if found else 0)"
 }
 
 log "1. scoring through the core and through the edge"
@@ -225,7 +237,7 @@ for m in sentinel_edge_rescore_backlog sentinel_edge_outbox_backlog sentinel_edg
 done
 # Captured, then searched without a pipe: with pipefail, grep -q closing a pipe early fails the writer
 # (curl exit 23, or echo on output larger than the pipe buffer) even on a match.
-metrics="$(kubectl exec toolbox -- curl -sS http://nats-service:7777/metrics)"
+metrics="$(kubectl exec -n monitoring scraper -- curl -sS http://nats-service.default.svc:7777/metrics)"
 grep -q '^jetstream_consumer_num_pending' <<< "$metrics" || {
   echo "$metrics" | grep -v '^#' | head -20; fail "the NATS exporter does not report consumer lag"; }
 # kind's CNI (kindnetd, kind 0.24+) enforces NetworkPolicy: a pod the policy does not name must be refused.
@@ -233,6 +245,35 @@ if kubectl exec intruder -- curl -sS -m 5 -o /dev/null http://backend-service:80
   fail "an unlabelled pod reached the core: the network policy is not enforced"
 fi
 echo "network policy enforced: an unlabelled pod cannot reach the core; the edge and gateway can"
+
+log "7. NATS admits only our workloads, and only signed-in clients"
+natsping() {   # pod [user password]
+  kubectl exec "$1" -- nats -s tls://nats-service:4222 --tlsca /tls/ca.crt --timeout 5s \
+    ${2:+--user "$2" --password "$3"} rtt > /dev/null 2>&1
+}
+# The unlabelled natsbox holds valid worker credentials but is not one of our workloads.
+if natsping natsbox worker "$NATS_WORKER_PASS"; then fail "a pod outside the network policy reached NATS"; fi
+# A client pod labelled as the worker (created now: earlier steps select the worker's pods by label).
+cat <<'EOF' | kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata: {name: natsclient, labels: {app: sentinel-worker}}
+spec:
+  containers:
+  - name: natsbox
+    image: natsio/nats-box:0.14.5
+    command: ["sleep", "7200"]
+    volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+  volumes: [{name: tls, secret: {secretName: nats-tls}}]
+EOF
+kubectl wait --for=condition=Ready pod/natsclient --timeout=180s
+if natsping natsclient; then fail "NATS accepted a client without credentials"; fi
+if natsping natsclient worker wrong-password; then fail "NATS accepted a wrong password"; fi
+natsping natsclient worker "$NATS_WORKER_PASS" || fail "NATS refused the worker's credentials"
+kubectl delete pod natsclient --wait=false
+ready="$(kubectl exec toolbox -- curl -sS http://sentinel-go:8081/ready)"; echo "$ready"
+[ "$(echo "$ready" | field "['checks']['nats']")" = "True" ] || fail "the edge did not sign in to NATS"
+echo "NATS: outsiders and anonymous clients refused; the worker's user signs in"
 
 log "all checks passed"
 trap - ERR

@@ -78,3 +78,36 @@ spec:
       port: 443
     - protocol: TCP
       port: 587
+---
+# NATS: only the core, the worker and the edge may connect (each also signs in with its own user, nats.yaml);
+# Prometheus scrapes the exporter. The monitoring port (8222) is used only inside the pod and by probes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sentinel-nats-isolation
+spec:
+  podSelector:
+    matchLabels:
+      app: nats
+  policyTypes: ["Ingress"]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: sentinel-backend
+    - podSelector:
+        matchLabels:
+          app: sentinel-worker
+    - podSelector:
+        matchLabels:
+          app: sentinel-go
+    ports:
+    - protocol: TCP
+      port: 4222
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+    ports:
+    - protocol: TCP
+      port: 7777

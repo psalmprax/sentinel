@@ -97,6 +97,37 @@ spec:
 # ──────────────────────────────────────────────────────────
 # 3. NATS STANDBY — Clustered with Gateway to Primary
 # ──────────────────────────────────────────────────────────
+# The standby's NATS signs clients in like the primary's (nats.yaml): passwords in sentinel-dr-secrets
+# (nats-core-password, nats-worker-password, nats-edge-password).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nats-config
+  namespace: sentinel-dr
+data:
+  nats.conf: |
+    # BEGIN sentinel authorization
+    authorization {
+      CORE = {
+        publish = ["sentinel.>", "federation.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
+        subscribe = ["sentinel.>", "federation.>", "_INBOX.>"]
+      }
+      WORKER = {
+        publish = ["sentinel.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
+        subscribe = ["sentinel.>", "_INBOX.>"]
+      }
+      EDGE = {
+        publish = ["sentinel.risk.alert"]
+        subscribe = {deny = [">"]}
+      }
+      users = [
+        {user = "core", password = $NATS_CORE_PASSWORD, permissions = $CORE}
+        {user = "worker", password = $NATS_WORKER_PASSWORD, permissions = $WORKER}
+        {user = "edge", password = $NATS_EDGE_PASSWORD, permissions = $EDGE}
+      ]
+    }
+    # END sentinel authorization
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -122,7 +153,29 @@ spec:
               name: cluster
             - containerPort: 7222
               name: gateway
+          env:
+            - name: NATS_CORE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: nats-core-password
+            - name: NATS_WORKER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: nats-worker-password
+            - name: NATS_EDGE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: nats-edge-password
+          volumeMounts:
+            - name: nats-config
+              mountPath: /etc/nats
+              readOnly: true
           args:
+            - "-c"
+            - "/etc/nats/nats.conf"
             - "--cluster"
             - "nats://0.0.0.0:6222"
             - "--gateway"
@@ -136,6 +189,10 @@ spec:
             limits:
               memory: "1Gi"
               cpu: "1000m"
+      volumes:
+        - name: nats-config
+          configMap:
+            name: nats-config
 
 ---
 
@@ -159,7 +216,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: sentinel-registry.local/backend:2.10.1
+          image: sentinel-registry.local/backend:2.10.2
           ports:
             - containerPort: 8000
           env:
@@ -170,6 +227,13 @@ spec:
                   key: database-url
             - name: NATS_URL
               value: "nats://nats-standby:4222"
+            - name: NATS_USER
+              value: core
+            - name: NATS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-dr-secrets
+                  key: nats-core-password
             - name: SENTINEL_API_KEY
               valueFrom:
                 secretKeyRef:

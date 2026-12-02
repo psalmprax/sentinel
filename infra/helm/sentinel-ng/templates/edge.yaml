@@ -41,6 +41,7 @@ spec:
         {{- $items = append $items (list "CORE_API_KEY" "core-api-key") }}
         {{- end }}
         {{- include "sentinel.secretEnv" (dict "root" . "items" $items) | nindent 8 }}
+        {{- include "sentinel.natsEnv" (dict "root" . "who" "edge") | nindent 8 }}
         {{- if .Values.edge.rulesOnly }}
         - name: EDGE_RULES_ONLY
           value: "true"

@@ -2,8 +2,8 @@ apiVersion: v2
 name: sentinel-ng
 description: SentinelNG fraud and scam prevention for banks - core API, worker, Go edge, gateway and console
 type: application
-version: 2.10.1
-appVersion: "2.10.1"
+version: 2.10.2
+appVersion: "2.10.2"
 keywords:
   - fraud-detection
   - banking

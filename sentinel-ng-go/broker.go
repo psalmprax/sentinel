@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -40,6 +41,10 @@ func InitBroker() {
 			log.Printf("NATS reconnected to %s", c.ConnectedUrl())
 		}),
 	}
+	// The server refuses anonymous clients: the edge signs in as its own user, allowed only to publish risk alerts.
+	if user := strings.TrimSpace(os.Getenv("NATS_USER")); user != "" {
+		options = append(options, nats.UserInfo(user, os.Getenv("NATS_PASSWORD")))
+	}
 	if strings.HasPrefix(natsURL, "tls://") {
 		natsURL = "nats://" + strings.TrimPrefix(natsURL, "tls://")
 		cfg, err := withCA(nil, "NATS_CA_FILE") // the cluster's private CA, when the certificate comes from one
@@ -56,13 +61,22 @@ func InitBroker() {
 	conn, err := nats.Connect(natsURL, options...)
 	if err != nil {
 		if isProduction() {
-			log.Fatalf("NATS client could not be created in production for %s: %v", natsURL, err)
+			log.Fatalf("NATS client could not be created in production for %s: %v", redactURL(natsURL), err)
 		}
-		log.Printf("Warning: NATS client could not be created for %s: %v", natsURL, err)
+		log.Printf("Warning: NATS client could not be created for %s: %v", redactURL(natsURL), err)
 		return
 	}
 	nc = conn
-	log.Printf("NATS client started for %s (connected=%v)", natsURL, nc.IsConnected())
+	log.Printf("NATS client started for %s (connected=%v)", redactURL(natsURL), nc.IsConnected())
+}
+
+// redactURL hides a password in a URL for logs.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid URL>"
+	}
+	return u.Redacted()
 }
 
 // BrokerConnected reports whether events can currently be published.

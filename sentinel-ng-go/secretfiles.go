@@ -8,7 +8,7 @@ import (
 
 // secretSettings may be supplied as NAME_FILE=/path (Vault Agent, Secrets Store CSI, Kubernetes secrets);
 // the file's content, trailing newline stripped, becomes NAME. Setting both is refused.
-var secretSettings = []string{"DATABASE_URL", "REDIS_URL", "NATS_URL", "EDGE_API_KEYS", "SENTINEL_API_KEY", "CORE_API_KEY"}
+var secretSettings = []string{"DATABASE_URL", "REDIS_URL", "NATS_URL", "NATS_PASSWORD", "EDGE_API_KEYS", "SENTINEL_API_KEY", "CORE_API_KEY"}
 
 func loadSecretFiles() error {
 	for _, name := range secretSettings {

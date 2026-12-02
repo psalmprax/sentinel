@@ -10,6 +10,8 @@ x-core-env: &core-env
   DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
   NATS_URL: ${NATS_URL:?NATS_URL must be set}
   NATS_JETSTREAM: ${NATS_JETSTREAM:-true}
+  NATS_USER: core
+  NATS_PASSWORD: ${NATS_CORE_PASSWORD:?NATS_CORE_PASSWORD must be set}
   REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
   SENTINEL_API_KEY: ${SENTINEL_API_KEY:?SENTINEL_API_KEY must be set}
   SENTINEL_MASTER_KEY_ENABLED: ${SENTINEL_MASTER_KEY_ENABLED:-true}
@@ -63,6 +65,10 @@ services:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
       NATS_URL: ${NATS_URL:?NATS_URL must be set}
       NATS_JETSTREAM: ${NATS_JETSTREAM:-true}
+      NATS_USER: edge
+      NATS_PASSWORD: ${NATS_EDGE_PASSWORD:?NATS_EDGE_PASSWORD must be set}
+      # The bank this edge serves: required once any API key belongs to a bank
+      EDGE_TENANT_ID: ${EDGE_TENANT_ID:-}
       REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
       ENV: ${ENV:?ENV must be set}
       EDGE_API_KEYS: ${EDGE_API_KEYS:?EDGE_API_KEYS must be set}
@@ -189,6 +195,8 @@ services:
       NATS_CA_FILE: ${NATS_CA_FILE:-}
       REDIS_CA_FILE: ${REDIS_CA_FILE:-}
       <<: *core-env
+      NATS_USER: worker
+      NATS_PASSWORD: ${NATS_WORKER_PASSWORD:?NATS_WORKER_PASSWORD must be set}
     healthcheck:
       disable: true
     depends_on:
@@ -221,6 +229,10 @@ services:
     restart: unless-stopped
     environment:
       ENV: ${ENV:?ENV must be set}
+      # Each service signs in as its own user, limited to its subjects (infra/nats/nats.conf)
+      NATS_CORE_PASSWORD: ${NATS_CORE_PASSWORD:?NATS_CORE_PASSWORD must be set}
+      NATS_WORKER_PASSWORD: ${NATS_WORKER_PASSWORD:?NATS_WORKER_PASSWORD must be set}
+      NATS_EDGE_PASSWORD: ${NATS_EDGE_PASSWORD:?NATS_EDGE_PASSWORD must be set}
     # JetStream with durable storage in every environment; TLS in production. Clients verify the server with
     # NATS_CA_FILE (client certificates are not used: no service presents one).
     command:
@@ -228,12 +240,13 @@ services:
       - -c
       - >-
         if [ "$$ENV" = "production" ]; then
-          exec nats-server -js -sd /data -m 8222 --tls --tlscert /tls/tls.crt --tlskey /tls/tls.key;
+          exec nats-server -c /etc/nats/nats.conf -js -sd /data -m 8222 --tls --tlscert /tls/tls.crt --tlskey /tls/tls.key;
         else
-          exec nats-server -js -sd /data -m 8222;
+          exec nats-server -c /etc/nats/nats.conf -js -sd /data -m 8222;
         fi
     volumes:
       - nats-data:/data
+      - ./infra/nats/nats.conf:/etc/nats/nats.conf:ro
       - ${NATS_TLS_DIR:-./infra/tls/nats}:/tls:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8222/healthz >/dev/null"]

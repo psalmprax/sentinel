@@ -71,6 +71,12 @@ func validateRuntimeConfig() error {
 	if !strings.HasPrefix(os.Getenv("NATS_URL"), "tls://") {
 		return fmt.Errorf("NATS_URL must use tls:// in production")
 	}
+	if natsURL, err := url.Parse(os.Getenv("NATS_URL")); err == nil {
+		if _, hasPassword := natsURL.User.Password(); !hasPassword &&
+			(strings.TrimSpace(os.Getenv("NATS_USER")) == "" || os.Getenv("NATS_PASSWORD") == "") {
+			return fmt.Errorf("NATS_USER and NATS_PASSWORD (or NATS_PASSWORD_FILE) must be set in production: the NATS server accepts only named clients")
+		}
+	}
 	if !strings.HasPrefix(os.Getenv("REDIS_URL"), "rediss://") {
 		return fmt.Errorf("REDIS_URL must use rediss:// in production")
 	}
