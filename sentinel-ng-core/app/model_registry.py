@@ -1,7 +1,7 @@
 """Models trained on this bank's own outcomes, with a versioned registry and promotion gate.
 
-The bundled model (``ml_pipeline``) is trained on synthetic data and only shows
-the plumbing works. This module trains on what the bank actually knows:
+The only model in the platform: trained on what the bank actually knows, promoted under
+/v1/admin/models, and the only one that adds to scores (the synthetic-data pipeline was removed in 2.10).
 
 Labels
   fraud (1)  investigations an analyst reversed; disputes approved or refunded

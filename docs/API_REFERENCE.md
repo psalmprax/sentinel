@@ -349,6 +349,9 @@ POST /v1/staff-activity
 PUT /v1/staff/{staff_id}/profile    {"linked_accounts": ["ACC777"], "watchlisted": false}
 GET /v1/insider-score/{staff_id}?days=30
 ```
+Staff ids are unique only within a bank. A platform key (no bank) is answered for the one bank that has the id;
+when several do, the call returns 409 with their ids and needs `tenant_id=` (also on `/case`).
+
 Findings, each with evidence: `CHANGED_THEN_DEFRAUDED`, `TOUCHED_THEN_DEFRAUDED`, `LOOKUP_VOLUME_ANOMALY`,
 `OVERRIDE_ANOMALY`, `BULK_EXPORT`, `OFF_HOURS_ACCESS`, `SELF_DEALING`, `STAFF_WATCHLIST`. Leads for an
 investigator, never automatic action.

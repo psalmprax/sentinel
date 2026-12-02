@@ -260,3 +260,45 @@ def test_retention_clears_links_not_seen_for_two_years():
         s.add(EntityLink(account_id=acct, identifier_type="PHONE", identifier_value=_id("h"), last_seen=stale))
         s.commit()
         assert run_retention(s, dry_run=True)["entity_links"] >= 1
+
+
+def test_a_platform_key_scores_one_banks_staff_member_not_two():
+    a, b = _id("BA"), _id("BB")
+    admin_a, admin_b = _key(a, scopes="admin,read,write"), _key(b, scopes="admin,read,write")
+    staff = _id("SAME")
+    client.post("/v1/staff-activity", headers=admin_a, json={"events": [
+        {"staff_id": staff, "event_type": "export", "record_count": 9000, "occurred_at": _now(-30)}]})
+    client.post("/v1/staff-activity", headers=admin_b, json={"events": [
+        {"staff_id": staff, "event_type": "login", "occurred_at": _now(-30)}]})
+    ambiguous = client.get(f"/v1/insider-score/{staff}", headers=MASTER)
+    assert ambiguous.status_code == 409 and sorted(ambiguous.json()["detail"]["banks"]) == sorted([a, b])
+    at_a = client.get(f"/v1/insider-score/{staff}", headers=MASTER, params={"tenant_id": a}).json()
+    at_b = client.get(f"/v1/insider-score/{staff}", headers=MASTER, params={"tenant_id": b}).json()
+    assert at_a["events"] == 1 and "BULK_EXPORT" in at_a["alerts"]
+    assert at_b["events"] == 1 and at_b["alerts"] == []
+    assert client.post(f"/v1/insider-score/{staff}/case", headers=MASTER).status_code == 409
+    case = client.post(f"/v1/insider-score/{staff}/case", headers=MASTER, params={"tenant_id": a}).json()
+    assert client.get(f"/v1/cases/{case['case_id']}", headers=admin_a).status_code == 200
+    assert client.get(f"/v1/cases/{case['case_id']}", headers=admin_b).status_code == 404
+    # a bank key cannot ask about another bank
+    assert client.get(f"/v1/insider-score/{staff}", headers=admin_a, params={"tenant_id": b}).status_code == 403
+    # one bank with the id: no tenant_id needed
+    only = _id("ONLY")
+    client.post("/v1/staff-activity", headers=admin_a, json={"events": [
+        {"staff_id": only, "event_type": "login", "occurred_at": _now(-5)}]})
+    assert client.get(f"/v1/insider-score/{only}", headers=MASTER).json()["events"] == 1
+
+
+def test_leads_look_up_fraud_victims_once(monkeypatch):
+    from app import insider_risk
+
+    tenant = _id("BK")
+    admin = _key(tenant, scopes="admin,read,write")
+    client.post("/v1/staff-activity", headers=admin, json={"events": [
+        {"staff_id": _id("S"), "event_type": "customer_lookup", "account_id": _id("A"), "occurred_at": _now(-9)}
+        for _ in range(12)]})
+    calls = []
+    real = insider_risk._victims
+    monkeypatch.setattr(insider_risk, "_victims", lambda *a, **k: calls.append(1) or real(*a, **k))
+    client.get("/v1/insider-leads", headers=admin)
+    assert len(calls) == 1

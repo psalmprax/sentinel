@@ -4,6 +4,27 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.10.1] - 2026-12-02
+
+The loose ends left after 2.10.0.
+
+### Upgrade notes
+- No migration. The `model_record` table stays (approval history of the retired model files) but no code uses
+  it; Alembic leaves it alone.
+- `GET /v1/insider-score/{staff_id}` and `POST .../case` take `tenant_id` for platform keys; they return 409
+  when several banks have the staff id and none is named. Bank keys are unchanged.
+
+### Fixed
+- A platform key asking about one staff member merged every bank's staff with that id (events, peers, victims);
+  it is now answered in the staff member's bank. The console passes the bank from the leads list.
+
+### Changed
+- Insider leads look up fraud victims once per bank instead of once per staff member.
+- The legacy model pipeline is gone: `ml_pipeline.py`, `ensemble_scorer.py`, `feature_engineering.py`,
+  `model_governance.py`, and the unused `explain_ml`. Drift references stay in `MODEL_DIR`.
+
+---
+
 ## [2.10.0] - 2026-12-01
 
 Bugs and gaps from the 2.9 review: one account number at two banks is two customers, investigations read

@@ -176,7 +176,18 @@ class _Window:
         self.lookups = Counter(e.staff_id for e in events if e.event_type == "customer_lookup")
         self.overrides = Counter(e.staff_id for e in events if e.event_type == "override")
         self.active = set(self.by_staff)
+        self.victims: Optional[Dict[str, str]] = None   # set by leads(): one lookup for every staff member
         self._sorted: Dict[str, List[int]] = {}
+
+    def load_victims(self, session: Session, since: str) -> None:
+        touched = {e.account_id for e in self.events_touching_accounts()}
+        self.victims = _victims(session, sorted(touched), since)
+
+    def events_touching_accounts(self):
+        for events in self.by_staff.values():
+            for e in events:
+                if e.account_id and e.event_type in ("customer_lookup", "contact_change", "account_change"):
+                    yield e
 
     def peer_median(self, counter: Counter, kind: str, staff_id: str) -> float:
         """Median over active staff other than this one: sorted once per kind, then this person's value is
@@ -216,6 +227,7 @@ def leads(session: Session, days: int = 30, limit: int = 100) -> Dict[str, Any]:
         token = set_current_tenant(bank) if bank is not None and current_tenant() is None else None
         try:
             window = _Window(bank_events)
+            window.load_victims(session, since)
             by_staff = {p.staff_id: p for p in bank_profiles}
             staff = window.active | {s for s, p in by_staff.items() if p.watchlisted}
             active += len(staff)
@@ -254,7 +266,10 @@ def score_staff(session: Session, staff_id: str, days: int = 30, window: Optiona
     for e in mine:
         if e.account_id and e.event_type in ("customer_lookup", "contact_change", "account_change"):
             touched[e.account_id].append(e)
-    victims = _victims(session, list(touched), since)
+    if window.victims is not None:      # looked up once for everyone (leads)
+        victims = {a: when for a, when in window.victims.items() if a in touched}
+    else:
+        victims = _victims(session, list(touched), since)
     hits, changed_hits = [], []
     for acct, fraud_at in victims.items():
         for e in touched[acct]:
@@ -309,6 +324,13 @@ def score_staff(session: Session, staff_id: str, days: int = 30, window: Optiona
         "findings": findings,
         "alerts": [f["code"] for f in findings],
     }
+
+
+def banks_of_staff(session: Session, staff_id: str) -> List[Optional[str]]:
+    """The banks that have a staff member with this id (ids are unique only within a bank)."""
+    banks = set(session.exec(select(StaffEvent.tenant_id).where(StaffEvent.staff_id == staff_id).distinct()).all())
+    banks |= set(session.exec(select(StaffProfile.tenant_id).where(StaffProfile.staff_id == staff_id)).all())
+    return sorted(banks, key=lambda b: b or "")
 
 
 def open_case(session: Session, staff_id: str, days: int = 30, actor: Optional[str] = None) -> Dict[str, Any]:

@@ -252,17 +252,6 @@ class TestExplainer:
         notices = explainer.adverse_action_notice(["SANCTIONS_HIT", "SIM_SWAP_DETECTED"])
         assert len(notices) == 2 and all(isinstance(n, str) for n in notices)
 
-    def test_ml_contributions_ranked(self):
-        from app.ensemble_scorer import EnsembleScorer
-        from app.explainer import explainer
-        ens = EnsembleScorer()
-        X = [[i * 1.0, i % 3] for i in range(50)]
-        y = [1 if i > 25 else 0 for i in range(50)]
-        ens.train(X, y)
-        result = explainer.explain_ml({"f0": 49.0, "f1": 1.0}, ens)
-        assert result is not None
-        assert result["contributions"][0]["feature"] == "f0"  # dominant driver
-
 
 # ──────────────────────────── Drift monitor ────────────────────────────
 
@@ -298,44 +287,6 @@ class TestDriftMonitor:
         same = [1.0, 2.0, 3.0]
         assert DriftMonitor.ks_statistic(same, same[:]) == 0.0
         assert DriftMonitor.ks_statistic([1, 2], [10, 20]) == 1.0
-
-
-# ──────────────────────────── Model governance ────────────────────────────
-
-class TestModelRegistry:
-    def test_register_approve_retire_flow(self, tmp_path):
-        from app.model_governance import model_governance as model_registry, ModelStatus
-        artifact = tmp_path / "governance_artifact.pkl"
-        with open(artifact, "wb") as fh:
-            fh.write(b"fake-artifact-bytes")
-        record = model_registry.register(
-            name="governance_test_model", artifact_path=artifact,
-            algorithm="test", dataset_source="synthetic", dataset_samples=100,
-        )
-        # Test env is non-production → auto-approved for dev bootstrap.
-        assert record["status"] in ("APPROVED", "DRAFT")
-
-        if record["status"] == "DRAFT":
-            promoted = model_registry.transition(record["id"], ModelStatus.APPROVED, actor="risk_lead")
-            assert promoted["approved_by"] == "risk_lead"
-
-        retired = model_registry.transition(record["id"], ModelStatus.RETIRED, actor="risk_lead")
-        assert retired["status"] == "RETIRED"
-
-        from app.model_governance import ModelStatus
-        with pytest.raises(ValueError):
-            model_registry.transition(record["id"], ModelStatus.APPROVED, actor="risk_lead")  # immutable
-
-    def test_integrity_verification_detects_tampering(self, tmp_path):
-        from app.model_governance import model_governance as model_registry
-        artifact = tmp_path / "integrity_artifact.pkl"
-        with open(artifact, "wb") as fh:
-            fh.write(b"original")
-        record = model_registry.register(name="integrity_model", artifact_path=artifact)
-        assert model_registry.verify_artifact_integrity(record["id"]) is True
-        with open(artifact, "wb") as fh:
-            fh.write(b"TAMPERED!")
-        assert model_registry.verify_artifact_integrity(record["id"]) is False
 
 
 # ──────────────────────────── Shadow replay ────────────────────────────
