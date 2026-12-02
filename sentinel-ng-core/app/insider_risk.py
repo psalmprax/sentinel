@@ -211,7 +211,7 @@ def leads(session: Session, days: int = 30, limit: int = 100) -> Dict[str, Any]:
 
     Staff ids are unique only within a bank: a request without a bank (a platform operator) scores each bank
     separately, in that bank's context, so profiles, peers and victims never mix banks."""
-    from .tenancy import NO_BANK, current_tenant, reset_current_tenant, set_current_tenant
+    from .tenancy import NO_BANK, NO_BANK_SCOPE, current_tenant, reset_current_tenant, set_current_tenant
 
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     events = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
@@ -227,7 +227,7 @@ def leads(session: Session, days: int = 30, limit: int = 100) -> Dict[str, Any]:
                   for b in banks}
     scored, active = [], 0
     for bank, (bank_events, bank_profiles) in groups.items():
-        token = set_current_tenant(bank or NO_BANK) if platform else None
+        token = set_current_tenant(bank if bank is not None else NO_BANK_SCOPE) if platform else None
         try:
             window = _Window(bank_events)
             window.load_victims(session, since)

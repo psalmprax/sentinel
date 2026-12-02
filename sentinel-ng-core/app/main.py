@@ -1082,7 +1082,7 @@ def _staff_bank(session: Session, staff_id: str, tenant_id: Optional[str]):
     """Run in the staff member's bank. A bank key is already scoped. A platform key (no bank) is scoped to
     the one bank with this staff id, or to ``tenant_id`` when several banks have one: staff ids are unique
     only within a bank, and scoring them together would merge different people."""
-    from .tenancy import NO_BANK, current_tenant, reset_current_tenant, set_current_tenant
+    from .tenancy import NO_BANK, NO_BANK_SCOPE, current_tenant, reset_current_tenant, set_current_tenant
 
     if current_tenant() is not None:
         if tenant_id and tenant_id != current_tenant():
@@ -1099,7 +1099,7 @@ def _staff_bank(session: Session, staff_id: str, tenant_id: Optional[str]):
     else:
         # Scoped even for a bankless staff member: peers and victims come only from rows with no bank
         bank = banks[0] if banks else NO_BANK
-    token = set_current_tenant(bank)
+    token = set_current_tenant(NO_BANK_SCOPE if bank == NO_BANK else bank)
     try:
         yield
     finally:

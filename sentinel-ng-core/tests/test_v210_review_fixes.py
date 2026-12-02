@@ -335,3 +335,24 @@ def test_platform_leads_name_the_bank_even_when_only_one_bank_is_in_the_window()
     assert lead["tenant_id"] == a
     case = client.post(f"/v1/insider-score/{staff}/case", headers=MASTER, params={"tenant_id": lead["tenant_id"]})
     assert case.status_code == 200
+
+
+def test_no_key_can_be_issued_for_or_reach_the_bankless_scope():
+    from sqlmodel import select
+
+    from app.insider_risk import StaffEvent
+    from app.tenancy import NO_BANK, reset_current_tenant, set_current_tenant
+
+    r = client.post("/v1/admin/api-keys/", params={"name": _id("k"), "scopes": "read", "tenant_id": NO_BANK},
+                    headers=MASTER)
+    assert r.status_code == 422
+    # a bank whose id is spelled the same (e.g. issued before 2.10.1) is an ordinary bank, not "no bank"
+    staff = _id("PLAIN")
+    client.post("/v1/staff-activity", headers=MASTER, json={"events": [
+        {"staff_id": staff, "event_type": "login", "occurred_at": _now(-5)}]})
+    token = set_current_tenant("__none__")      # a plain string, as a key's bank would be
+    try:
+        with Session(engine) as s:
+            assert s.exec(select(StaffEvent).where(StaffEvent.staff_id == staff)).all() == []
+    finally:
+        reset_current_tenant(token)

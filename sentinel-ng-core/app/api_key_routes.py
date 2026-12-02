@@ -41,6 +41,10 @@ def create_api_key(
     invalid = sorted(set(flat) - ALLOWED_SCOPES)
     if invalid:
         raise HTTPException(422, f"Unknown scopes {invalid}. Allowed: {sorted(ALLOWED_SCOPES)}")
+    from app.tenancy import NO_BANK
+
+    if tenant_id == NO_BANK:
+        raise HTTPException(422, f"'{NO_BANK}' is reserved (it selects data that belongs to no bank)")
     caller_tenant = _caller_tenant(request)
     if caller_tenant:
         if tenant_id and tenant_id != caller_tenant:
