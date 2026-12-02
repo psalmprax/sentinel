@@ -241,7 +241,7 @@ def nats_auth():
     conf.write_text(_manifest_conf())
     env = dict(os.environ, **{f"NATS_{who.upper()}_PASSWORD": pw for who, pw in PASSWORDS.items()})
     # The edge's password from a file, as with secrets mounted as files; started the way every deployment is
-    (Path(work) / "edge-password").write_text(env.pop("NATS_EDGE_PASSWORD"))
+    (Path(work) / "edge-password").write_bytes(env.pop("NATS_EDGE_PASSWORD").encode() + b"\r\n")   # CRLF, as on Windows
     env["NATS_EDGE_PASSWORD_FILE"] = str(Path(work) / "edge-password")
     env["PATH"] = f"{os.path.dirname(os.path.abspath(BIN))}{os.pathsep}{env.get('PATH', '')}"
     proc = subprocess.Popen(["sh", str(START), "-c", str(conf), "-js", "-a", "127.0.0.1", "-p", str(port), "-sd", work],
