@@ -14,7 +14,7 @@ class ConfigurationError(RuntimeError):
 
 # Single source of truth for the service version, surfaced by the API root,
 # OpenAPI document and boot logs.
-APP_VERSION = "2.10.1"
+APP_VERSION = "2.10.2"
 
 MOCK_PROVIDER_NAMES = {"mock", "demo", "test", "fake", "stub", "simulated"}
 
@@ -114,6 +114,19 @@ def load_runtime_config(*, validate: bool = True) -> RuntimeConfig:
     return config
 
 
+def validate_messaging_config() -> None:
+    """NATS in production: TLS and a named client. Also run by the worker, which has no API start-up."""
+    nats_url = _require_url("NATS_URL", ("tls",))
+    # NATS refuses anonymous clients: without credentials every event would wait in the outbox
+    has_userinfo = urlparse(nats_url).password is not None
+    if not has_userinfo and not (os.getenv("NATS_USER", "").strip() and os.getenv("NATS_PASSWORD", "")):
+        raise ConfigurationError("NATS_USER and NATS_PASSWORD (or NATS_PASSWORD_FILE) must be set in production: "
+                                 "the NATS server accepts only named clients")
+    path = os.getenv("NATS_CA_FILE", "").strip()
+    if path and not os.path.isfile(path):
+        raise ConfigurationError(f"NATS_CA_FILE points to {path}, which does not exist")
+
+
 def validate_production_config(config: RuntimeConfig | None = None) -> None:
     config = config or load_runtime_config(validate=False)
     # The static master key can be switched off in favour of managed keys and SSO
@@ -129,7 +142,7 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
     if "sslmode=verify-full" not in config.database_url and os.getenv("PGSSLMODE", "").strip() != "verify-full":
         raise ConfigurationError("DATABASE_URL must enable sslmode=verify-full in production")
     _require_url("DATABASE_URL", ("postgresql", "postgres"))
-    _require_url("NATS_URL", ("tls",))
+    validate_messaging_config()
     _require_url("REDIS_URL", ("rediss",))
     for name in ("NATS_CA_FILE", "REDIS_CA_FILE"):
         # A private CA that can't be read would only show up later as failed TLS handshakes

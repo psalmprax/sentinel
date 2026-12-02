@@ -55,4 +55,39 @@ spec:
     - protocol: TCP
       port: 8081
 {{- end }}
+{{- if .Values.nats.enabled }}
+---
+# NATS accepts the core, the worker and the edge (each also signs in as its own user), and Prometheus on the
+# exporter. The monitoring port is used inside the pod and by probes only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sentinel.fullname" . }}-nats
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "sentinel.selector" (dict "root" . "component" "nats") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+  - from:
+    {{- range list "backend" "worker" "edge" }}
+    - podSelector:
+        matchLabels:
+          {{- include "sentinel.selector" (dict "root" $root "component" .) | nindent 10 }}
+    {{- end }}
+    ports:
+    - protocol: TCP
+      port: 4222
+  {{- with .Values.networkPolicy.monitoringNamespace }}
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ . }}
+    ports:
+    - protocol: TCP
+      port: 7777
+  {{- end }}
+{{- end }}
 {{- end }}

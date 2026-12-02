@@ -10,6 +10,9 @@ secrets:
     modelSigningKey: "ci-model-signing-key-000000000000000000"
     edgeApiKeys: "ci-edge-key-00000000000000000000000000"
     coreApiKey: "ci-ci-ci-ci-ci-ci-ci-ci-ci-ci-ci-ci-ci"
+    natsCorePassword: "ci-nats-core-password-000000000000000"
+    natsWorkerPassword: "ci-nats-worker-password-0000000000000"
+    natsEdgePassword: "ci-nats-edge-password-000000000000000"
 ingress:
   enabled: true
 metrics:

@@ -4,6 +4,50 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.10.2] - 2026-12-02
+
+Two security fixes: NATS signs in every client, and an edge never applies another bank's data.
+
+### Upgrade notes (read before deploying)
+1. **NATS passwords.** Add `nats-core-password`, `nats-worker-password` and `nats-edge-password` (32+ random
+   characters each) to `sentinel-secrets` (Helm: `secrets.values.natsCorePassword`, `natsWorkerPassword`,
+   `natsEdgePassword`; Docker Compose: `NATS_CORE_PASSWORD`, `NATS_WORKER_PASSWORD`, `NATS_EDGE_PASSWORD`).
+   Apply `nats.yaml` and the workloads together: NATS refuses clients without them, and in production the core,
+   the worker and the edge refuse to start without `NATS_USER` and `NATS_PASSWORD` (or `NATS_PASSWORD_FILE`).
+   With your own NATS (Helm `natsUrl`), create users `core`, `worker` and `edge` there (names in `nats.users`).
+   NATS reads passwords at start-up: after rotating one, restart NATS, then the service that uses it (the chart
+   restarts NATS itself when users, or passwords it manages, change).
+2. **`EDGE_TENANT_ID` on multi-bank deployments.** Once any API key belongs to a bank, a production edge
+   without `EDGE_TENANT_ID` refuses to start. Set it to the bank the edge serves (one edge deployment per bank).
+3. **Network policy.** `networkpolicy.yaml` (and the chart) now admit only the core, the worker and the edge to
+   NATS, and Prometheus (namespace `monitoring`) to the exporter on 7777. Tools such as `nats-box` need one of
+   those labels and a user; the smoke test reads consumer lag from NATS's monitoring port inside its pod.
+
+### Fixed
+- NATS accepted any client: it encrypted traffic but asked for no credentials, and any pod could reach it, so
+  anything in the cluster could publish forged alerts or read every bank's events. The core, the worker and
+  the edge now sign in as separate users, each allowed only the subjects it uses (the edge may only publish risk
+  alerts and subscribe to nothing), and a network policy admits only those workloads. The same configuration
+  is used by Docker Compose and the disaster-recovery standby; tests compare all four copies.
+- The worker took a risk alert's bank from the alert: it now uses the stored payment's bank, and an alert that
+  names a different bank (or any bank, for a payment stored with none) is refused, not investigated. A payment
+  of no bank on a multi-bank platform is investigated against data of no bank only. A failed lookup is retried
+  (redelivered) instead of investigated without a bank, and the worker refuses to start in production without
+  NATS credentials.
+- An edge without `EDGE_TENANT_ID` in a multi-bank deployment read the core's account status, baselines,
+  limits and device bindings by account number alone, so it could apply another bank's freeze. It now reads
+  only data that belongs to no bank, refuses to start in production, and reports `bank: false` in `/ready` if
+  a bank is added while it runs; a failed check keeps the last known scoping. Docker Compose passes
+  `EDGE_TENANT_ID` to the edge.
+- The edge applied every bank's block, watch and allow list entries; it now applies its own bank's and the
+  deployment-wide ones.
+- Logs no longer show a password given in `NATS_URL`.
+- NATS starts through `start.sh` (in its ConfigMap, the chart and `infra/nats/`), which quotes the users'
+  passwords: NATS parses a password from its environment as configuration, so one starting with a digit
+  stopped it from starting. With secrets mounted as files, NATS reads `NATS_<USER>_PASSWORD_FILE`.
+
+---
+
 ## [2.10.1] - 2026-12-02
 
 The loose ends left after 2.10.0.

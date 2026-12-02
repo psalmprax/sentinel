@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import time
 from .broker import SentinelBroker
 from .database import engine, init_db
@@ -30,24 +31,33 @@ def _parse_action(value) -> Action:
 
 
 _UNRESOLVED = object()
+_CONFLICT = object()
 
 
 def _tenant_of(txn_id, hinted=None):
-    """The bank a payment belongs to: from the alert, else from the stored payment (read across banks).
-    _UNRESOLVED when neither says (an edge alert for a payment the core has not stored)."""
-    if hinted:
-        return hinted
+    """The bank a payment belongs to: the stored payment's bank (read across banks), else the bank the alert
+    names. _UNRESOLVED when neither says (an edge alert for a payment the core has not stored); _CONFLICT when
+    the alert names a bank the stored payment doesn't belong to (a forged or misrouted alert). A stored payment
+    of no bank is NO_BANK_SCOPE where several banks share the platform, so its investigation reads only data of
+    no bank. Database errors propagate, so the broker redelivers the alert rather than investigating unscoped."""
     if not txn_id:
-        return _UNRESOLVED
+        return hinted or _UNRESOLVED
     from sqlmodel import select
 
+    from .tenancy import NO_BANK_SCOPE
+
     with Session(engine) as session:
-        row = session.exec(select(Transaction.tenant_id).where(Transaction.transaction_id == txn_id)
-                           .execution_options(skip_tenant_scope=True)).first()
-        found = row is not None or session.exec(
-            select(Transaction.transaction_id).where(Transaction.transaction_id == txn_id)
-            .execution_options(skip_tenant_scope=True)).first() is not None
-    return row if found else _UNRESOLVED
+        stored = session.exec(select(Transaction.transaction_id, Transaction.tenant_id)
+                              .where(Transaction.transaction_id == txn_id)
+                              .execution_options(skip_tenant_scope=True)).first()
+    if stored is None:
+        return hinted or _UNRESOLVED
+    bank = stored[1]
+    if hinted and hinted != bank:
+        return _CONFLICT
+    if bank is None and _serves_several_banks():
+        return NO_BANK_SCOPE
+    return bank
 
 
 _banks_cache = {"at": 0.0, "value": False}
@@ -73,12 +83,18 @@ async def process_risk_alert(msg):
     is visible to that bank (the worker has no request to take the bank from)."""
     from .tenancy import reset_current_tenant, set_current_tenant
 
-    tenant = None
     try:
         payload = json.loads(msg.data.decode()).get("payload", {})
-        tenant = _tenant_of(payload.get("transaction_id"), payload.get("tenant_id"))
+        if not isinstance(payload, dict):
+            payload = {}
     except Exception:   # malformed alerts are reported by the handler
         payload = {}
+    tenant = _tenant_of(payload.get("transaction_id"), payload.get("tenant_id"))
+    if tenant is _CONFLICT:
+        logger.error("Risk alert for %s names bank %s, but the stored payment belongs to another bank or to "
+                     "none; not investigated (an edge's CORE_API_KEY must belong to its EDGE_TENANT_ID)",
+                     payload.get("transaction_id"), payload.get("tenant_id"))
+        return
     if tenant is _UNRESOLVED:
         if payload.get("transaction_id") and _serves_several_banks():
             # Investigating with no bank would let the agents read every bank's data
@@ -183,6 +199,10 @@ async def _handle_risk_alert(msg):
             logger.error("Notification dispatch failed for %s: %s", txn_id, exc)
 
 async def main():
+    if os.getenv("ENV", "development").strip().lower() == "production":
+        from .config import validate_messaging_config
+
+        validate_messaging_config()   # fail at start, not by retrying NATS forever
     init_db()
 
     logger.info("Sentinel Worker started, attempting to connect and subscribe...")

@@ -2,6 +2,75 @@
 # worker rely on (NATS_JETSTREAM=true in configmap.yaml). Until 2.8 this ran without -js or storage, so the
 # core fell back to at-most-once delivery: alerts and webhook events were lost while the worker was down.
 # Upgrading from that Deployment: kubectl delete deployment nats, then apply this file.
+#
+# Clients sign in (since 2.10.2): the core, the worker and the edge each have a user whose password is in
+# sentinel-secrets (nats-core-password, nats-worker-password, nats-edge-password), and may use only the subjects
+# they need. The edge may only publish risk alerts; nothing else may publish as the core. The network policy
+# (networkpolicy.yaml) admits only those three workloads, and Prometheus for the exporter.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nats-config
+  labels:
+    app: nats
+data:
+  # Keep the authorization block identical to the chart's (templates/nats.yaml); tests compare them.
+  nats.conf: |
+    # BEGIN sentinel authorization
+    authorization {
+      CORE = {
+        publish = ["sentinel.>", "federation.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
+        subscribe = ["sentinel.>", "federation.>", "_INBOX.>"]
+      }
+      WORKER = {
+        publish = ["sentinel.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
+        subscribe = ["sentinel.>", "_INBOX.>"]
+      }
+      EDGE = {
+        publish = ["sentinel.risk.alert"]
+        subscribe = {deny = [">"]}
+      }
+      users = [
+        {user = "core", password = $NATS_CORE_PASSWORD, permissions = $CORE}
+        {user = "worker", password = $NATS_WORKER_PASSWORD, permissions = $WORKER}
+        {user = "edge", password = $NATS_EDGE_PASSWORD, permissions = $EDGE}
+      ]
+    }
+    # END sentinel authorization
+  start.sh: |
+    #!/bin/sh
+    # Starts nats-server with the users' passwords made safe for its configuration.
+    #
+    # nats.conf refers to $NATS_CORE_PASSWORD, $NATS_WORKER_PASSWORD and $NATS_EDGE_PASSWORD. NATS parses each
+    # value as configuration, so a password such as 6f3a... (a number followed by letters) stops it from starting.
+    # Each one is quoted and escaped here. NATS_<USER>_PASSWORD_FILE reads it from a mounted secret file instead.
+    # Keep this file identical to the copies in infra/k8s/nats.yaml, the Helm chart and the DR standby; tests
+    # compare them.
+    set -e
+    cr="$(printf '\r')"
+    nl='
+    '
+    for who in CORE WORKER EDGE; do
+      file="$(eval "printf '%s' \"\${NATS_${who}_PASSWORD_FILE:-}\"")"
+      if [ -n "$file" ]; then
+        value="$(cat "$file")"
+        # Trailing CR and LF are not part of the password (the clients drop them from their files too)
+        while :; do
+          case "$value" in
+            *"$cr") value="${value%"$cr"}" ;;
+            *"$nl") value="${value%"$nl"}" ;;
+            *) break ;;
+          esac
+        done
+      else
+        value="$(eval "printf '%s' \"\${NATS_${who}_PASSWORD:-}\"")"
+      fi
+      [ -n "$value" ] || continue
+      escaped="$(printf '%s' "$value" | sed 's/[\\"]/\\&/g')"
+      export "NATS_${who}_PASSWORD=\"$escaped\""
+    done
+    exec nats-server "$@"
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -31,6 +100,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       volumes:
+        - name: nats-config
+          configMap:
+            name: nats-config
         - name: nats-tls
           secret:
             secretName: nats-tls
@@ -44,7 +116,11 @@ spec:
       containers:
         - name: nats
           image: nats:2.10.26-alpine
+          # start.sh quotes the passwords for nats.conf, then runs nats-server with these arguments
+          command: ["/bin/sh", "/etc/nats/start.sh"]
           args:
+            - "-c"
+            - "/etc/nats/nats.conf"
             - "-js"
             - "-sd"
             - "/data"
@@ -57,10 +133,29 @@ spec:
             - "/tls/tls.key"
             - "--tlscacert"
             - "/tls/ca.crt"
+          env:
+            - name: NATS_CORE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-secrets
+                  key: nats-core-password
+            - name: NATS_WORKER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-secrets
+                  key: nats-worker-password
+            - name: NATS_EDGE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sentinel-secrets
+                  key: nats-edge-password
           ports:
             - containerPort: 4222
             - containerPort: 8222
           volumeMounts:
+            - name: nats-config
+              mountPath: /etc/nats
+              readOnly: true
             - name: nats-tls
               mountPath: /tls
               readOnly: true

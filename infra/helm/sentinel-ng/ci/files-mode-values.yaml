@@ -1,0 +1,16 @@
+# Secrets as mounted files (the chart's own Secret), with the chart's NATS and the edge: NATS reads its users'
+# passwords from the files too.
+secrets:
+  mode: files
+  values:
+    databaseUrl: "postgresql://sentinel:pw@pgbouncer:6432/sentinel?sslmode=verify-full&sslrootcert=/etc/sentinel/tls/database-ca.crt"
+    redisUrl: "rediss://:pw@redis-service:6379/0"
+    sentinelApiKey: "ci-ci-ci-ci-ci-ci-ci-ci-ci-ci-ci-ci-ci"
+    onboardingHashKey: "ci-onboarding-hash-key-0000000000000000"
+    entityLinkPepper: "ci-entity-link-pepper-00000000000000000"
+    modelSigningKey: "ci-model-signing-key-000000000000000000"
+    edgeApiKeys: "ci-edge-key-00000000000000000000000000"
+    coreApiKey: "ci-ci-ci-ci-ci-ci-ci-ci-ci-ci-ci-ci-ci"
+    natsCorePassword: "ci-nats-core-password-000000000000000"
+    natsWorkerPassword: "ci-nats-worker-password-0000000000000"
+    natsEdgePassword: "ci-nats-edge-password-000000000000000"

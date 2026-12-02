@@ -3,7 +3,7 @@
 
 image:
   registry: sentinel-registry.local     # images: backend, worker, go-ingestion, gateway, frontend
-  tag: "2.10.1"
+  tag: "2.10.2"
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
@@ -30,7 +30,8 @@ tolerations: []
 
 # Secrets. Keys: database-url (PgBouncer, sslmode=verify-full), database-direct-url (PostgreSQL, for
 # migrations), redis-url (rediss://), sentinel-api-key, onboarding-hash-key, entity-link-pepper,
-# model-signing-key (32+ characters each), edge-api-keys, core-api-key (a core key with the score scope).
+# model-signing-key (32+ characters each), edge-api-keys, core-api-key (a core key with the score scope),
+# nats-core-password, nats-worker-password, nats-edge-password (NATS signs in each service as its own user).
 secrets:
   # Use a Secret you manage (External Secrets, Sealed Secrets, kubectl): set its name and leave values empty.
   existingSecret: ""
@@ -57,6 +58,9 @@ secrets:
     modelSigningKey: ""
     edgeApiKeys: ""
     coreApiKey: ""
+    natsCorePassword: ""
+    natsWorkerPassword: ""
+    natsEdgePassword: ""
 
 # Private CAs (Secrets with ca.crt), mounted at /etc/sentinel/tls. Empty: not mounted (public CAs).
 tls:
@@ -189,6 +193,12 @@ metrics:
 # tls.key for <release>-sentinel-ng-nats too.
 nats:
   enabled: true
+  # NATS users of the core, the worker and the edge. The chart's NATS lets each one use only the subjects it
+  # needs and refuses anonymous clients; with your own NATS (natsUrl), create these users there.
+  users:
+    core: core
+    worker: worker
+    edge: edge
   image: nats:2.10.26-alpine
   exporterImage: natsio/prometheus-nats-exporter:0.20.3
   storage: 10Gi

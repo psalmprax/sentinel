@@ -71,6 +71,8 @@ class TestMTLSStartupGate:
         monkeypatch.setenv("JWT_SECRET", "x" * 32)
         monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db:5432/s?sslmode=verify-full")
         monkeypatch.setenv("NATS_URL", "tls://nats:4222")
+        monkeypatch.setenv("NATS_USER", "core")
+        monkeypatch.setenv("NATS_PASSWORD", "n" * 32)
         monkeypatch.setenv("REDIS_URL", "rediss://:p@redis:6379/0")
         monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://bank.example")
         monkeypatch.setenv("SENTINEL_LLM_PROVIDER", "none")

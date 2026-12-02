@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"log"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -109,10 +112,67 @@ func InitRedis() {
 // Unset: a single-bank deployment, no filter.
 func edgeTenant() string { return strings.TrimSpace(os.Getenv("EDGE_TENANT_ID")) }
 
-// tenantCond returns " AND <col> = ?" and its argument when the edge serves a bank, else nothing.
-func tenantCond(col string) (string, []interface{}) {
+// The core treats a deployment as serving banks once any API key belongs to a bank (worker.py does the same).
+// Rechecked once a minute, so an edge started before the first bank's key notices it. A failed check keeps
+// what was last known (scoping never switches off because the database blipped) and is retried on the next call.
+var banksCache struct {
+	sync.Mutex
+	at    time.Time
+	known bool
+	value bool
+}
+
+func deploymentServesBanks(db *gorm.DB) bool {
+	banksCache.Lock()
+	defer banksCache.Unlock()
+	if banksCache.known && time.Since(banksCache.at) < time.Minute {
+		return banksCache.value
+	}
+	var found int
+	err := db.Session(&gorm.Session{Logger: logger.Discard}).
+		Raw(`SELECT 1 FROM api_key WHERE tenant_id IS NOT NULL LIMIT 1`).Row().Scan(&found)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return banksCache.known && banksCache.value // no core table (standalone edge) or a failed query
+	}
+	value := err == nil && found == 1
+	if value && edgeTenant() == "" && !(banksCache.known && banksCache.value) {
+		log.Printf("ERROR: this deployment serves banks but EDGE_TENANT_ID is not set: the edge reads only " +
+			"data that belongs to no bank, so bank freezes, lists and limits are not applied. Set EDGE_TENANT_ID.")
+	}
+	banksCache.at, banksCache.known, banksCache.value = time.Now(), true, value
+	return value
+}
+
+// checkEdgeBank refuses an edge without EDGE_TENANT_ID in a deployment that serves banks: it can't tell
+// which bank an account number belongs to.
+func checkEdgeBank(db *gorm.DB) error {
+	if edgeTenant() == "" && deploymentServesBanks(db) {
+		return fmt.Errorf("EDGE_TENANT_ID must be set: this deployment serves several banks (API keys belong to banks), " +
+			"and account numbers are unique only within a bank")
+	}
+	return nil
+}
+
+// tenantCond limits a per-bank core table (accountprofile, paymentpreference, devicebinding, transaction):
+// to the edge's bank; without one, in a deployment that serves banks, to rows of no bank (never another
+// bank's); otherwise (single bank) no filter.
+func tenantCond(db *gorm.DB, col string) (string, []interface{}) {
 	if t := edgeTenant(); t != "" {
 		return " AND " + col + " = ?", []interface{}{t}
+	}
+	if deploymentServesBanks(db) {
+		return " AND " + col + " IS NULL", nil
+	}
+	return "", nil
+}
+
+// sharedCond limits a shared core table (listentry: rows of no bank apply to every bank) the same way.
+func sharedCond(db *gorm.DB, col string) (string, []interface{}) {
+	if t := edgeTenant(); t != "" {
+		return " AND (" + col + " IS NULL OR " + col + " = ?)", []interface{}{t}
+	}
+	if deploymentServesBanks(db) {
+		return " AND " + col + " IS NULL", nil
 	}
 	return "", nil
 }
@@ -125,7 +185,7 @@ type lastKnown struct{ IMEI, IP, Device string }
 func coreLastKnown(db *gorm.DB, accountID string) lastKnown {
 	var imei, ip, device *string
 	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
-	cond, targs := tenantCond("tenant_id")
+	cond, targs := tenantCond(db, "tenant_id")
 	err := quiet.Raw(`SELECT last_known_imei, last_known_ip, last_known_device_id FROM accountprofile WHERE account_id = ?`+cond,
 		append([]interface{}{accountID}, targs...)...).Row().Scan(&imei, &ip, &device)
 	if err != nil {
@@ -143,7 +203,7 @@ func coreLastKnown(db *gorm.DB, accountID string) lastKnown {
 func coreAccountFrozen(db *gorm.DB, accountID string) bool {
 	var status string
 	quiet := db.Session(&gorm.Session{Logger: logger.Discard})
-	cond, targs := tenantCond("tenant_id")
+	cond, targs := tenantCond(db, "tenant_id")
 	err := quiet.Raw(`SELECT CAST(status AS TEXT) FROM accountprofile WHERE account_id = ?`+cond,
 		append([]interface{}{accountID}, targs...)...).Row().Scan(&status)
 	return err == nil && strings.EqualFold(status, StatusFrozen)
@@ -160,10 +220,11 @@ func coreListMatch(db *gorm.DB, accounts, devices, ips []string) (string, string
 	}
 	var hits []hit
 	now := time.Now().UTC().Format(time.RFC3339)
+	cond, targs := sharedCond(db, "tenant_id") // another bank's block or allow entry is not this bank's
 	err := quiet.Raw(`SELECT list_type, value FROM listentry
 		WHERE is_active = ? AND (expires_at IS NULL OR expires_at > ?)
-		AND ((entity_type = 'account' AND value IN ?) OR (entity_type = 'device' AND value IN ?) OR (entity_type = 'ip' AND value IN ?))`,
-		true, now, nonEmpty(accounts, strings.ToUpper), nonEmpty(devices, strings.ToUpper), nonEmpty(ips, strings.ToLower)).
+		AND ((entity_type = 'account' AND value IN ?) OR (entity_type = 'device' AND value IN ?) OR (entity_type = 'ip' AND value IN ?))`+cond,
+		append([]interface{}{true, now, nonEmpty(accounts, strings.ToUpper), nonEmpty(devices, strings.ToUpper), nonEmpty(ips, strings.ToLower)}, targs...)...).
 		Scan(&hits).Error
 	if err != nil {
 		return "", ""
@@ -232,7 +293,7 @@ func corePolicyFacts(db *gorm.DB, accountID, device string, now time.Time) Polic
 	var instantEnabled sql.NullBool
 	var dailyLimit sql.NullFloat64
 	var accountType sql.NullString
-	cond, targs := tenantCond("tenant_id")
+	cond, targs := tenantCond(db, "tenant_id")
 	if err := quiet.Raw(`SELECT instant_transfers_enabled, daily_limit, account_type FROM paymentpreference WHERE account_id = ?`+cond,
 		append([]interface{}{accountID}, targs...)...).Row().Scan(&instantEnabled, &dailyLimit, &accountType); err == nil {
 		facts.InstantDisabled = instantEnabled.Valid && !instantEnabled.Bool
@@ -275,7 +336,7 @@ func corePolicyFacts(db *gorm.DB, accountID, device string, now time.Time) Polic
 // outflowSince sums the customer's outflows recorded by the core and by this edge since t.
 func outflowSince(db *gorm.DB, accountID string, since time.Time) float64 {
 	var core, edge sql.NullFloat64
-	cond, targs := tenantCond("t.tenant_id")
+	cond, targs := tenantCond(db, "t.tenant_id")
 	_ = db.Raw(`SELECT COALESCE(SUM(t.amount), 0) FROM "transaction" t JOIN riskassessment a ON a.transaction_id = t.transaction_id
 		WHERE t.sender_id = ? AND a.created_at >= ? AND (t.direction IS NULL OR t.direction <> 'inflow')`+cond,
 		append([]interface{}{accountID, since.UTC().Format(time.RFC3339Nano)}, targs...)...).Row().Scan(&core)

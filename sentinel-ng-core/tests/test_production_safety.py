@@ -23,6 +23,8 @@ def production_env(monkeypatch, tmp_path):
         "JWT_SECRET": "x" * 32,
         "DATABASE_URL": "postgresql://user:pass@db:5432/sentinel?sslmode=verify-full",
         "NATS_URL": "tls://nats:4222",
+        "NATS_USER": "core",
+        "NATS_PASSWORD": "n" * 32,
         "REDIS_URL": "rediss://:pass@redis:6379/0",
         "CORS_ALLOWED_ORIGINS": "https://bank.example",
         "SENTINEL_LLM_PROVIDER": "none",
