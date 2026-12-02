@@ -122,6 +122,19 @@ def _shared_models():
     return [ListEntry, SanctionsClearance]
 
 
+# "Only rows that belong to no bank" (single-bank or platform data), distinct from None (no scope at all).
+# NO_BANK is the value a platform operator passes as tenant_id; NO_BANK_SCOPE is the internal marker the
+# filters recognise by identity, so no API key's bank, whatever its id, can ever select bankless rows.
+# Key issuance also refuses NO_BANK as a bank id.
+NO_BANK = "__none__"
+
+
+class _NoBankScope(str):
+    pass
+
+
+NO_BANK_SCOPE = _NoBankScope(NO_BANK)
+
 _installed = False
 
 
@@ -139,9 +152,14 @@ def install() -> None:
             return
         if not (state.is_select or state.is_update or state.is_delete):
             return
-        options = [with_loader_criteria(cls, lambda c: c.tenant_id == tenant, include_aliases=True) for cls in strict]
-        options += [with_loader_criteria(cls, lambda c: or_(c.tenant_id == tenant, c.tenant_id.is_(None)),
-                                         include_aliases=True) for cls in shared]
+        if tenant is NO_BANK_SCOPE:
+            options = [with_loader_criteria(cls, lambda c: c.tenant_id.is_(None), include_aliases=True)
+                       for cls in strict + shared]
+        else:
+            options = [with_loader_criteria(cls, lambda c: c.tenant_id == tenant, include_aliases=True)
+                       for cls in strict]
+            options += [with_loader_criteria(cls, lambda c: or_(c.tenant_id == tenant, c.tenant_id.is_(None)),
+                                             include_aliases=True) for cls in shared]
         state.statement = state.statement.options(*options)
 
     tenant_classes = tuple(strict + shared)
@@ -149,7 +167,7 @@ def install() -> None:
     @event.listens_for(OrmSession, "before_flush")
     def _stamp_new_rows(session, flush_context, instances):
         tenant = _current_tenant.get()
-        if tenant is None:
+        if tenant is None or tenant is NO_BANK_SCOPE:
             return
         for obj in session.new:
             if isinstance(obj, tenant_classes) and getattr(obj, "tenant_id", None) is None:

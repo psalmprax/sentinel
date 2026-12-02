@@ -302,3 +302,57 @@ def test_leads_look_up_fraud_victims_once(monkeypatch):
     monkeypatch.setattr(insider_risk, "_victims", lambda *a, **k: calls.append(1) or real(*a, **k))
     client.get("/v1/insider-leads", headers=admin)
     assert len(calls) == 1
+
+
+def test_a_bankless_staff_member_is_scored_only_against_bankless_data():
+    from app.tenancy import NO_BANK
+
+    bank = _id("BK")
+    admin = _key(bank, scopes="admin,read,write")
+    staff = _id("NB")
+    client.post("/v1/staff-activity", headers=MASTER, json={"events": [      # platform data: no bank
+        {"staff_id": staff, "event_type": "login", "occurred_at": _now(-20)}]})
+    alone = client.get(f"/v1/insider-score/{staff}", headers=MASTER).json()
+    assert alone["events"] == 1
+    client.post("/v1/staff-activity", headers=admin, json={"events": [
+        {"staff_id": staff, "event_type": "export", "record_count": 9000, "occurred_at": _now(-20)}]})
+    both = client.get(f"/v1/insider-score/{staff}", headers=MASTER)
+    assert both.status_code == 409 and sorted(both.json()["detail"]["banks"]) == sorted([bank, NO_BANK])
+    bankless = client.get(f"/v1/insider-score/{staff}", headers=MASTER, params={"tenant_id": NO_BANK}).json()
+    assert bankless["events"] == 1 and "BULK_EXPORT" not in bankless["alerts"]
+
+
+def test_platform_leads_name_the_bank_even_when_only_one_bank_is_in_the_window():
+    a, b = _id("BA"), _id("BB")
+    admin_a, admin_b = _key(a, scopes="admin,read,write"), _key(b, scopes="admin,read,write")
+    staff = _id("OLD")
+    client.post("/v1/staff-activity", headers=admin_b, json={"events": [          # bank B, long ago
+        {"staff_id": staff, "event_type": "login", "occurred_at": _now(-60 * 24 * 200)}]})
+    client.post("/v1/staff-activity", headers=admin_a, json={"events": [
+        {"staff_id": staff, "event_type": "export", "record_count": 9000, "occurred_at": _now(-30)}]})
+    leads = client.get("/v1/insider-leads", headers=MASTER, params={"days": 30}).json()["leads"]
+    lead = next(x for x in leads if x["staff_id"] == staff)
+    assert lead["tenant_id"] == a
+    case = client.post(f"/v1/insider-score/{staff}/case", headers=MASTER, params={"tenant_id": lead["tenant_id"]})
+    assert case.status_code == 200
+
+
+def test_no_key_can_be_issued_for_or_reach_the_bankless_scope():
+    from sqlmodel import select
+
+    from app.insider_risk import StaffEvent
+    from app.tenancy import NO_BANK, reset_current_tenant, set_current_tenant
+
+    r = client.post("/v1/admin/api-keys/", params={"name": _id("k"), "scopes": "read", "tenant_id": NO_BANK},
+                    headers=MASTER)
+    assert r.status_code == 422
+    # a bank whose id is spelled the same (e.g. issued before 2.10.1) is an ordinary bank, not "no bank"
+    staff = _id("PLAIN")
+    client.post("/v1/staff-activity", headers=MASTER, json={"events": [
+        {"staff_id": staff, "event_type": "login", "occurred_at": _now(-5)}]})
+    token = set_current_tenant("__none__")      # a plain string, as a key's bank would be
+    try:
+        with Session(engine) as s:
+            assert s.exec(select(StaffEvent).where(StaffEvent.staff_id == staff)).all() == []
+    finally:
+        reset_current_tenant(token)

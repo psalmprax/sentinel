@@ -211,20 +211,23 @@ def leads(session: Session, days: int = 30, limit: int = 100) -> Dict[str, Any]:
 
     Staff ids are unique only within a bank: a request without a bank (a platform operator) scores each bank
     separately, in that bank's context, so profiles, peers and victims never mix banks."""
-    from .tenancy import current_tenant, reset_current_tenant, set_current_tenant
+    from .tenancy import NO_BANK, NO_BANK_SCOPE, current_tenant, reset_current_tenant, set_current_tenant
 
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     events = session.exec(select(StaffEvent).where(StaffEvent.occurred_at >= since)).all()
     profiles = session.exec(select(StaffProfile)).all()
     banks = {e.tenant_id for e in events} | {p.tenant_id for p in profiles}
-    if current_tenant() is not None or len(banks) <= 1:
+    platform = current_tenant() is None
+    if not platform:
         groups = {current_tenant(): (events, profiles)}
     else:
+        # Every bank on its own, including staff with no bank, each in its own scope; every lead names its
+        # bank so a case can be opened for exactly that person.
         groups = {b: ([e for e in events if e.tenant_id == b], [p for p in profiles if p.tenant_id == b])
                   for b in banks}
     scored, active = [], 0
     for bank, (bank_events, bank_profiles) in groups.items():
-        token = set_current_tenant(bank) if bank is not None and current_tenant() is None else None
+        token = set_current_tenant(bank if bank is not None else NO_BANK_SCOPE) if platform else None
         try:
             window = _Window(bank_events)
             window.load_victims(session, since)
@@ -233,8 +236,8 @@ def leads(session: Session, days: int = 30, limit: int = 100) -> Dict[str, Any]:
             active += len(staff)
             for s in sorted(staff):
                 result = score_staff(session, s, days, window=window, profile=by_staff.get(s))
-                if len(groups) > 1:
-                    result["tenant_id"] = bank
+                if platform:
+                    result["tenant_id"] = bank or NO_BANK
                 scored.append(result)
         finally:
             if token is not None:
@@ -267,7 +270,7 @@ def score_staff(session: Session, staff_id: str, days: int = 30, window: Optiona
         if e.account_id and e.event_type in ("customer_lookup", "contact_change", "account_change"):
             touched[e.account_id].append(e)
     if window.victims is not None:      # looked up once for everyone (leads)
-        victims = {a: when for a, when in window.victims.items() if a in touched}
+        victims = {a: window.victims[a] for a in touched if a in window.victims}
     else:
         victims = _victims(session, list(touched), since)
     hits, changed_hits = [], []
