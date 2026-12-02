@@ -23,6 +23,7 @@ import json
 import logging
 import math
 import os
+from pathlib import Path
 from collections import deque
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
@@ -33,6 +34,11 @@ WINDOW_SIZE = int(os.getenv("DRIFT_WINDOW_SIZE", "5000"))
 PSI_ALERT_THRESHOLD = float(os.getenv("DRIFT_PSI_ALERT_THRESHOLD", "0.25"))
 N_BINS = 10
 
+
+
+def _model_dir() -> Path:
+    """Where the drift reference is kept (MODEL_DIR, next to the trained models)."""
+    return Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models"))  # nosec B108 - development default; production config refuses /tmp (app/config.py)
 
 class DriftMonitor:
     """Reference-vs-serving distribution monitoring for ML features."""
@@ -74,9 +80,8 @@ class DriftMonitor:
             "features": sorted(edges.keys()),
         }
         try:
-            from .ensemble_scorer import MODEL_DIR
-            MODEL_DIR.mkdir(parents=True, exist_ok=True)
-            path = MODEL_DIR / "drift_reference.json"
+            _model_dir().mkdir(parents=True, exist_ok=True)
+            path = _model_dir() / "drift_reference.json"
             path.write_text(json.dumps({"edges": edges, "meta": self._reference_meta}))
             logger.info("[DRIFT] Reference distributions captured for %d features", len(edges))
         except Exception as exc:
@@ -86,8 +91,7 @@ class DriftMonitor:
         if self._reference:
             return True
         try:
-            from .ensemble_scorer import MODEL_DIR
-            path = MODEL_DIR / "drift_reference.json"
+            path = _model_dir() / "drift_reference.json"
             if path.exists():
                 data = json.loads(path.read_text())
                 self._reference = data.get("edges", {})

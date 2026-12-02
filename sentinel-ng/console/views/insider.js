@@ -40,7 +40,7 @@ function leadDrawer(lead, reload) {
   });
   open.addEventListener('click', () => busy(open, async () => {
     try {
-      const r = await api(`/v1/insider-score/${encodeURIComponent(lead.staff_id)}/case`, { method: 'POST', query: { days: lead.window_days } });
+      const r = await api(`/v1/insider-score/${encodeURIComponent(lead.staff_id)}/case`, { method: 'POST', query: { days: lead.window_days, tenant_id: lead.tenant_id ?? undefined } });
       toast(r.created ? `Case ${r.case_id} opened` : `Case ${r.case_id} is already open for this staff member`);
       drawer.close();
       window.location.hash = '#/cases';

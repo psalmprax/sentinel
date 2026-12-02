@@ -64,6 +64,10 @@ class APIKeyManager:
         rate_limit: int = 100,
         expires_days: Optional[int] = None,
     ) -> dict:
+        from .tenancy import NO_BANK
+
+        if tenant_id == NO_BANK:
+            raise ValueError(f"'{NO_BANK}' is reserved (it selects data that belongs to no bank)")
         key_id = f"sk_{secrets.token_hex(8)}"
         full_key = f"{key_id}_{secrets.token_hex(24)}"
         scopes = [s.strip() for s in (scopes or ["read"]) if s and s.strip()] or ["read"]

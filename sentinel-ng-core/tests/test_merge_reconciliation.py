@@ -197,6 +197,10 @@ def test_model_governance_routes_do_not_shadow_the_registry():
     # 2.10: the legacy artifact lifecycle is gone; the registry is the only model path
     assert not [p for p in paths if p.startswith("/v1/admin/model-artifacts")]
     assert "/v1/admin/models/{record_id}/retire" not in paths
+    # and so is its code: the registry's champion is the only model anywhere in the app
+    import importlib.util
+    for legacy in ("ml_pipeline", "ensemble_scorer", "feature_engineering", "model_governance"):
+        assert importlib.util.find_spec(f"app.{legacy}") is None, legacy
 
 
 def test_four_eyes_promotion_in_production(monkeypatch):

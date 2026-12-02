@@ -15,8 +15,8 @@ are for the bank's validators.
 | Login takeover and step-up (`access_risk.py`) | Expert rules | Step-up and deny decisions for sensitive actions | [Head of Fraud / Security] |
 | Insider risk (`insider_risk.py`) | Expert rules, peer comparison | Leads for investigators only | [Internal Audit / Security] |
 
-The legacy model files under `model_governance.py` use an older feature set. [Decide whether they stay out of
-production.]
+The legacy model files and their pipeline were removed in 2.10.1; only the champion promoted under
+`/v1/admin/models` scores. Their approval records stay in the `model_record` table as model inventory.
 
 ## 2. Purpose and limits of use
 

@@ -248,15 +248,3 @@ class TestModelArtifacts:
             replica = ModelRegistry()  # another process: no shared memory, no shared disk
             assert replica.predict(s, 9e5, "2026-01-01T10:00:00Z", "WEB", [])[0] == version
             model_registry.retire(s, version)
-
-    def test_unapproved_pickle_refused_in_production(self, tmp_path, monkeypatch):
-        import pickle
-
-        from app.model_governance import UnverifiedArtifactError, load_verified_artifact
-        path = tmp_path / "m.pkl"
-        path.write_bytes(pickle.dumps({"x": 1}))
-        monkeypatch.setenv("ENV", "production")
-        with pytest.raises(UnverifiedArtifactError):
-            load_verified_artifact(path, f"never-registered-{uuid.uuid4().hex[:4]}")
-        monkeypatch.setenv("ENV", "test")
-        assert load_verified_artifact(path, "never-registered") == {"x": 1}

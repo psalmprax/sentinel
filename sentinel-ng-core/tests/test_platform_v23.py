@@ -95,15 +95,6 @@ class TestExplainability:
         client.put("/v1/admin/rules/kyc_watchlist_enabled", params={"new_value": "false"}, headers=MASTER)
         assert "PEP_MATCH" not in codes(score(receiver_id="ACC-GOV-001"))
 
-    def test_ml_blend_when_enabled(self):
-        client.put("/v1/admin/rules/ml_enabled", params={"new_value": "true"}, headers=MASTER)
-        r = score()
-        from app.ml_pipeline import fraud_trainer
-        if fraud_trainer.model is None:
-            pytest.skip("No trained model available in this environment")
-        assert r["ml_score"] is not None and 0 <= r["ml_score"] <= 1
-        assert "ML_MODEL_SIGNAL" in codes(r)
-
 
 # ───────────────────────── Lists ─────────────────────────
 

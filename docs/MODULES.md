@@ -39,7 +39,6 @@
 | `explainer.py` | Line-by-line score explanations from the base rules' trace |
 | `behavioral_biometrics.py` | Per-account typing and navigation baselines |
 | `drift_monitor.py`, `shadow_replay.py` | Feature drift (PSI, per process) and replay of stored decisions against an outcome-trained candidate |
-| `model_governance.py` | Lineage (SHA-256) and approval workflow for model files on disk; outcome-trained models stay in `model_registry.py` |
 | `bulk_scoring.py` | Asynchronous batch scoring with the live pipeline (read-only); results stored with the job |
 
 ## Platform
@@ -92,7 +91,6 @@
 | `council_of_investigators.py`, `red_team_agent.py`, `mpc_federation.py`, `mcp_server.py`, `agent_guard.py` | Agent and MPC demonstrations |
 | `federation_service.py` | Simulated peer mesh; the consortium (`consortium.py`) is the real exchange |
 | `model_registry.py`, `model_routes.py` | The only model that scores: trained on the bank's confirmed outcomes, promoted under `/v1/admin/models` |
-| `ml_pipeline.py`, `ensemble_scorer.py`, `feature_engineering.py`, `model_governance.py` | No longer used for scoring (2.10): the drift reference location, the feature registry and the model-file approval records still use them |
 
 ## Removed in 2.9
 
