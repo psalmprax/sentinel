@@ -1082,27 +1082,28 @@ def _staff_bank(session: Session, staff_id: str, tenant_id: Optional[str]):
     """Run in the staff member's bank. A bank key is already scoped. A platform key (no bank) is scoped to
     the one bank with this staff id, or to ``tenant_id`` when several banks have one: staff ids are unique
     only within a bank, and scoring them together would merge different people."""
-    from .tenancy import current_tenant, reset_current_tenant, set_current_tenant
+    from .tenancy import NO_BANK, current_tenant, reset_current_tenant, set_current_tenant
 
     if current_tenant() is not None:
         if tenant_id and tenant_id != current_tenant():
             raise HTTPException(status_code=403, detail="This key belongs to another bank")
         yield
         return
-    banks = insider_risk.banks_of_staff(session, staff_id)
+    banks = [b or NO_BANK for b in insider_risk.banks_of_staff(session, staff_id)]
     if tenant_id:
         bank = tenant_id
     elif len(banks) > 1:
         raise HTTPException(status_code=409, detail={
-            "message": "Several banks have a staff member with this id: pass tenant_id", "banks": banks})
+            "message": f"Several banks have a staff member with this id: pass tenant_id ({NO_BANK} for the one "
+                       "with no bank)", "banks": banks})
     else:
-        bank = banks[0] if banks else None
-    token = set_current_tenant(bank) if bank else None
+        # Scoped even for a bankless staff member: peers and victims come only from rows with no bank
+        bank = banks[0] if banks else NO_BANK
+    token = set_current_tenant(bank)
     try:
         yield
     finally:
-        if token is not None:
-            reset_current_tenant(token)
+        reset_current_tenant(token)
 
 
 @app.post("/v1/insider-score/{staff_id}/case", dependencies=[Depends(get_api_key)], tags=["Security"])

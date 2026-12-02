@@ -12,11 +12,13 @@ The loose ends left after 2.10.0.
 - No migration. The `model_record` table stays (approval history of the retired model files) but no code uses
   it; Alembic leaves it alone.
 - `GET /v1/insider-score/{staff_id}` and `POST .../case` take `tenant_id` for platform keys; they return 409
-  when several banks have the staff id and none is named. Bank keys are unchanged.
+  when several banks have the staff id and none is named (`__none__` picks the staff member with no bank).
+  Platform-wide `GET /v1/insider-leads` names each lead's bank. Bank keys are unchanged.
 
 ### Fixed
 - A platform key asking about one staff member merged every bank's staff with that id (events, peers, victims);
-  it is now answered in the staff member's bank. The console passes the bank from the leads list.
+  it is now answered in the staff member's bank, and a staff member with no bank is scored only against data
+  with no bank. The console passes the bank from the leads list.
 
 ### Changed
 - Insider leads look up fraud victims once per bank instead of once per staff member.

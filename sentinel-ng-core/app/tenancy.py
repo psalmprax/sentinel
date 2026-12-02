@@ -122,6 +122,10 @@ def _shared_models():
     return [ListEntry, SanctionsClearance]
 
 
+# A scope meaning "only rows that belong to no bank" (single-bank or platform data), distinct from None, which
+# means no scope at all. Used where a platform operator picks the bankless staff member over a bank's.
+NO_BANK = "__none__"
+
 _installed = False
 
 
@@ -139,9 +143,14 @@ def install() -> None:
             return
         if not (state.is_select or state.is_update or state.is_delete):
             return
-        options = [with_loader_criteria(cls, lambda c: c.tenant_id == tenant, include_aliases=True) for cls in strict]
-        options += [with_loader_criteria(cls, lambda c: or_(c.tenant_id == tenant, c.tenant_id.is_(None)),
-                                         include_aliases=True) for cls in shared]
+        if tenant == NO_BANK:
+            options = [with_loader_criteria(cls, lambda c: c.tenant_id.is_(None), include_aliases=True)
+                       for cls in strict + shared]
+        else:
+            options = [with_loader_criteria(cls, lambda c: c.tenant_id == tenant, include_aliases=True)
+                       for cls in strict]
+            options += [with_loader_criteria(cls, lambda c: or_(c.tenant_id == tenant, c.tenant_id.is_(None)),
+                                             include_aliases=True) for cls in shared]
         state.statement = state.statement.options(*options)
 
     tenant_classes = tuple(strict + shared)
@@ -149,7 +158,7 @@ def install() -> None:
     @event.listens_for(OrmSession, "before_flush")
     def _stamp_new_rows(session, flush_context, instances):
         tenant = _current_tenant.get()
-        if tenant is None:
+        if tenant is None or tenant == NO_BANK:
             return
         for obj in session.new:
             if isinstance(obj, tenant_classes) and getattr(obj, "tenant_id", None) is None:
