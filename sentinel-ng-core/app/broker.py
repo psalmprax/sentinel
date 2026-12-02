@@ -10,6 +10,22 @@ import os
 import logging
 import time
 
+def redact_url(url: str) -> str:
+    """The URL without the password, for logs."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<invalid NATS_URL>"
+    if parts.password is None:
+        return url
+    host = parts.hostname or ""
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    return urlunsplit((parts.scheme, f"{parts.username}:***@{host}", parts.path, parts.query, parts.fragment))
+
+
 class SentinelBroker:
     def __init__(self):
         self.logger = logging.getLogger("sentinel.broker")
@@ -17,11 +33,16 @@ class SentinelBroker:
         raw_url = os.getenv("NATS_URL", "nats://nats:4222")
         # Validation: Ensure it's a valid NATS URL and not an accidental API key
         if not raw_url.startswith(("nats://", "tls://")) or (os.getenv("ENV", "development").lower() == "production" and not raw_url.startswith("tls://")):
-            self.logger.warning(f"Invalid NATS_URL detected for {os.getenv('ENV', 'development')}: '{raw_url}'.")
+            self.logger.warning(f"Invalid NATS_URL detected for {os.getenv('ENV', 'development')}: '{redact_url(raw_url)}'.")
             self.nats_url = ""
         else:
             self.nats_url = raw_url
             
+        # Client credentials (the server refuses anonymous clients): NATS_USER and NATS_PASSWORD, or a
+        # user:password in NATS_URL. Logged URLs never carry the password.
+        self.nats_user = os.getenv("NATS_USER", "").strip() or None
+        self.nats_password = os.getenv("NATS_PASSWORD", "") or None
+        self.nats_where = redact_url(self.nats_url)
         self.nc = None
         self.js = None
         # Durable delivery: with NATS_JETSTREAM=true events are stored in a stream and the worker
@@ -57,6 +78,9 @@ class SentinelBroker:
             nats.connect(
                 self.nats_url,
                 tls=tls,
+                user=self.nats_user,
+                password=self.nats_password,
+                name=os.getenv("NATS_CLIENT_NAME", "sentinel-ng-core"),
                 connect_timeout=2,
                 reconnect_time_wait=2,
                 max_reconnect_attempts=-1,
@@ -74,12 +98,12 @@ class SentinelBroker:
         try:
             if not self.nats_url:
                 raise RuntimeError("NATS_URL is not valid for the active environment")
-            self.logger.info(f"Connecting to NATS at {self.nats_url}...")
+            self.logger.info(f"Connecting to NATS at {self.nats_where}...")
             self.nc = await self._open()
-            self.logger.info(f"Successfully connected to NATS at {self.nats_url}")
+            self.logger.info(f"Successfully connected to NATS at {self.nats_where}")
             await self._setup_jetstream()
         except Exception as e:
-            self.logger.warning(f"NATS unavailable at {self.nats_url} ({type(e).__name__}); "
+            self.logger.warning(f"NATS unavailable at {self.nats_where} ({type(e).__name__}); "
                                 "events are kept in the outbox until it recovers")
 
     async def start_background_connector(self):
@@ -92,10 +116,10 @@ class SentinelBroker:
                     self.logger.warning("Outbox flush failed: %s", exc)
             if not self.is_connected() and (self.nc is None or self.nc.is_closed):
                 try:
-                    self.logger.info(f"Background: Attempting to connect to NATS at {self.nats_url}...")
+                    self.logger.info(f"Background: Attempting to connect to NATS at {self.nats_where}...")
                     self._last_attempt = time.monotonic()
                     self.nc = await self._open()
-                    self.logger.info(f"Background: Successfully connected to NATS at {self.nats_url}")
+                    self.logger.info(f"Background: Successfully connected to NATS at {self.nats_where}")
                     await self._setup_jetstream()
                 except Exception as e:
                     self.logger.warning(f"Background: NATS connection failed, retrying in 5s: {str(e)}")

@@ -20,7 +20,7 @@ import (
 	"github.com/joho/godotenv"
 )
 
-const serviceVersion = "2.10.1"
+const serviceVersion = "2.10.2"
 
 var botShield *BotShield
 
@@ -144,6 +144,8 @@ func newApp(apiKeys ...string) *fiber.App {
 		checks := fiber.Map{"database": false, "redis": false, "nats": BrokerConnected()}
 		if DB != nil {
 			checks["database"] = pingDB(ctx) == nil
+			// A bank added after start-up while EDGE_TENANT_ID is unset: the edge stops applying bank data
+			checks["bank"] = checkEdgeBank(DB) == nil
 		}
 		if RDB != nil {
 			checks["redis"] = RDB.Ping(ctx).Err() == nil
@@ -156,7 +158,8 @@ func newApp(apiKeys ...string) *fiber.App {
 		case checks["database"] != true:
 			body["status"] = "not_ready"
 			return c.Status(fiber.StatusServiceUnavailable).JSON(body)
-		case checks["redis"] != true || checks["nats"] != true || (core != nil && checks["core"] != true):
+		case checks["redis"] != true || checks["nats"] != true || (core != nil && checks["core"] != true) ||
+			checks["bank"] == false:
 			body["status"] = "degraded"
 		default:
 			body["status"] = "ready"
@@ -189,6 +192,12 @@ func main() {
 
 	riskConfig = RiskConfigFromEnv()
 	InitDB()
+	if err := checkEdgeBank(DB); err != nil {
+		if isProduction() {
+			log.Fatal(err)
+		}
+		log.Printf("Warning: %v", err)
+	}
 	InitRedis()
 	botShield = NewBotShield(RDB)
 	InitBroker()

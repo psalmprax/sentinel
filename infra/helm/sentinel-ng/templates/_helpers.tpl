@@ -85,6 +85,13 @@ the edge read at start-up (app/secret_files.py, secretfiles.go) - for Vault Agen
 {{- include "sentinel.secretEnv" (dict "root" . "items" (list (list "DATABASE_URL" "database-url") (list "REDIS_URL" "redis-url") (list "SENTINEL_API_KEY" "sentinel-api-key") (list "ONBOARDING_HASH_KEY" "onboarding-hash-key") (list "ENTITY_LINK_PEPPER" "entity-link-pepper") (list "MODEL_SIGNING_KEY" "model-signing-key"))) }}
 {{- end }}
 
+{{/* A NATS client's user and password: (dict "root" $ "who" "core"|"worker"|"edge") */}}
+{{- define "sentinel.natsEnv" -}}
+- name: NATS_USER
+  value: {{ index .root.Values.nats.users .who | quote }}
+{{ include "sentinel.secretEnv" (dict "root" .root "items" (list (list "NATS_PASSWORD" (printf "nats-%s-password" .who))) "noExtra" true) }}
+{{- end }}
+
 {{- define "sentinel.secretMount" -}}
 {{- if eq .Values.secrets.mode "files" }}
 - name: secrets

@@ -74,12 +74,14 @@ func TestAnyKeyMatches(t *testing.T) {
 }
 
 func TestTenantConditionFollowsEdgeTenant(t *testing.T) {
+	resetBanksCache(t)
+	db := coreTables(t, "tenantcond", false)
 	t.Setenv("EDGE_TENANT_ID", "")
-	if cond, args := tenantCond("tenant_id"); cond != "" || args != nil {
+	if cond, args := tenantCond(db, "tenant_id"); cond != "" || args != nil {
 		t.Fatalf("a single-bank edge must not filter, got %q %v", cond, args)
 	}
 	t.Setenv("EDGE_TENANT_ID", "bank-a")
-	cond, args := tenantCond("t.tenant_id")
+	cond, args := tenantCond(db, "t.tenant_id")
 	if cond != " AND t.tenant_id = ?" || len(args) != 1 || args[0] != "bank-a" {
 		t.Fatalf("expected the bank filter, got %q %v", cond, args)
 	}

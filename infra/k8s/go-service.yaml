@@ -24,7 +24,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: sentinel-go
-        image: sentinel-registry.local/go-ingestion:2.10.1
+        image: sentinel-registry.local/go-ingestion:2.10.2
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8081
@@ -32,6 +32,14 @@ spec:
         - configMapRef:
             name: sentinel-config
         env:
+        # NATS signs in each service with its own user and subjects (nats.yaml)
+        - name: NATS_USER
+          value: edge
+        - name: NATS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: nats-edge-password
         - name: DATABASE_URL
           valueFrom:
             secretKeyRef:

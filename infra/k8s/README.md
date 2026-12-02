@@ -26,6 +26,10 @@ Required keys:
 - `database-direct-url` (PostgreSQL URL that bypasses PgBouncer, used by the `sentinel-migrate` Job)
 - `redis-url` (Redis URL using `rediss://`)
 - `redis-password`
+- `nats-core-password`, `nats-worker-password`, `nats-edge-password` (32+ random characters each, e.g.
+  `openssl rand -hex 24`): NATS signs in the core, the worker and the edge as separate users, each limited to
+  the subjects it uses (`nats.yaml`), and refuses anonymous clients. Since 2.10.2; add all three before
+  upgrading, or NATS will not start.
 - `postgres-user`
 - `postgres-password`
 - `postgres-db`
@@ -45,6 +49,9 @@ kubectl create secret generic sentinel-secrets \
   --from-literal=database-direct-url="$DATABASE_DIRECT_URL" \
   --from-literal=redis-url="$REDIS_URL" \
   --from-literal=redis-password="$REDIS_PASSWORD" \
+  --from-literal=nats-core-password="$(openssl rand -hex 24)" \
+  --from-literal=nats-worker-password="$(openssl rand -hex 24)" \
+  --from-literal=nats-edge-password="$(openssl rand -hex 24)" \
   --from-literal=postgres-user="$POSTGRES_USER" \
   --from-literal=postgres-password="$POSTGRES_PASSWORD" \
   --from-literal=postgres-db="$POSTGRES_DB"

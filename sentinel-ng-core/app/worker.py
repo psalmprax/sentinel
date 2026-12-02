@@ -30,24 +30,27 @@ def _parse_action(value) -> Action:
 
 
 _UNRESOLVED = object()
+_CONFLICT = object()
 
 
 def _tenant_of(txn_id, hinted=None):
-    """The bank a payment belongs to: from the alert, else from the stored payment (read across banks).
-    _UNRESOLVED when neither says (an edge alert for a payment the core has not stored)."""
-    if hinted:
-        return hinted
+    """The bank a payment belongs to: the stored payment's bank (read across banks), else the bank the alert
+    names. _UNRESOLVED when neither says (an edge alert for a payment the core has not stored); _CONFLICT when
+    the alert names a different bank than the stored payment (a forged or misrouted alert)."""
     if not txn_id:
-        return _UNRESOLVED
+        return hinted or _UNRESOLVED
     from sqlmodel import select
 
     with Session(engine) as session:
-        row = session.exec(select(Transaction.tenant_id).where(Transaction.transaction_id == txn_id)
-                           .execution_options(skip_tenant_scope=True)).first()
-        found = row is not None or session.exec(
-            select(Transaction.transaction_id).where(Transaction.transaction_id == txn_id)
-            .execution_options(skip_tenant_scope=True)).first() is not None
-    return row if found else _UNRESOLVED
+        stored = session.exec(select(Transaction.transaction_id, Transaction.tenant_id)
+                              .where(Transaction.transaction_id == txn_id)
+                              .execution_options(skip_tenant_scope=True)).first()
+    if stored is None:
+        return hinted or _UNRESOLVED
+    bank = stored[1]
+    if bank is not None and hinted and hinted != bank:
+        return _CONFLICT
+    return bank if bank is not None else (hinted or None)
 
 
 _banks_cache = {"at": 0.0, "value": False}
@@ -79,6 +82,10 @@ async def process_risk_alert(msg):
         tenant = _tenant_of(payload.get("transaction_id"), payload.get("tenant_id"))
     except Exception:   # malformed alerts are reported by the handler
         payload = {}
+    if tenant is _CONFLICT:
+        logger.error("Risk alert for %s names bank %s, but the stored payment belongs to another bank; "
+                     "not investigated", payload.get("transaction_id"), payload.get("tenant_id"))
+        return
     if tenant is _UNRESOLVED:
         if payload.get("transaction_id") and _serves_several_banks():
             # Investigating with no bank would let the agents read every bank's data

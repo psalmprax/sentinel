@@ -4,8 +4,45 @@
 {{- if not .Values.tls.natsCaSecret }}
 {{- fail "nats.enabled needs tls.natsCaSecret: a Secret with tls.crt, tls.key and ca.crt for the NATS service" }}
 {{- end }}
+{{- $users := .Values.nats.users }}
+{{- $files := eq .Values.secrets.mode "files" }}
 # NATS with JetStream (events stored on disk, redelivered until acknowledged) and the exporter that reports
-# consumer lag (jetstream_consumer_num_pending) for the SentinelWorkerLag alert.
+# consumer lag (jetstream_consumer_num_pending) for the SentinelWorkerLag alert. Clients sign in: the core,
+# the worker and the edge each have a user limited to the subjects it needs; anonymous clients are refused.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-nats
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: nats
+data:
+  # Keep the authorization block identical to infra/k8s/nats.yaml's; tests compare them.
+  nats.conf: |
+    # BEGIN sentinel authorization
+    authorization {
+      CORE = {
+        publish = ["sentinel.>", "federation.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
+        subscribe = ["sentinel.>", "federation.>", "_INBOX.>"]
+      }
+      WORKER = {
+        publish = ["sentinel.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
+        subscribe = ["sentinel.>", "_INBOX.>"]
+      }
+      EDGE = {
+        publish = ["sentinel.risk.alert"]
+        subscribe = {deny = [">"]}
+      }
+      users = [
+        {user = {{ $users.core | quote }}, password = $NATS_CORE_PASSWORD, permissions = $CORE}
+        {user = {{ $users.worker | quote }}, password = $NATS_WORKER_PASSWORD, permissions = $WORKER}
+        {{- if .Values.edge.enabled }}
+        {user = {{ $users.edge | quote }}, password = $NATS_EDGE_PASSWORD, permissions = $EDGE}
+        {{- end }}
+      ]
+    }
+    # END sentinel authorization
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -43,8 +80,24 @@ spec:
       containers:
       - name: nats
         image: {{ .Values.nats.image }}
-        args: ["-js", "-sd", "/data", "-m", "8222", "--tls", "--tlscert", "/tls/tls.crt", "--tlskey", "/tls/tls.key",
-               "--tlscacert", "/tls/ca.crt"]
+        {{- if $files }}
+        # Passwords from the mounted secret files (NATS reads them from its environment)
+        command: ["/bin/sh", "-c", "export NATS_CORE_PASSWORD=\"$(cat {{ .Values.secrets.mountPath }}/nats-core-password)\" NATS_WORKER_PASSWORD=\"$(cat {{ .Values.secrets.mountPath }}/nats-worker-password)\"{{ if .Values.edge.enabled }} NATS_EDGE_PASSWORD=\"$(cat {{ .Values.secrets.mountPath }}/nats-edge-password)\"{{ end }} && exec nats-server \"$@\"", "nats-server"]
+        {{- end }}
+        args: ["-c", "/etc/nats/nats.conf", "-js", "-sd", "/data", "-m", "8222", "--tls", "--tlscert", "/tls/tls.crt",
+               "--tlskey", "/tls/tls.key", "--tlscacert", "/tls/ca.crt"]
+        {{- if not $files }}
+        env:
+        {{- range $pair := list (list "CORE" "core") (list "WORKER" "worker") (list "EDGE" "edge") }}
+        {{- if or (ne (index $pair 1) "edge") $.Values.edge.enabled }}
+        - name: NATS_{{ index $pair 0 }}_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "sentinel.secretName" $ }}
+              key: nats-{{ index $pair 1 }}-password
+        {{- end }}
+        {{- end }}
+        {{- end }}
         ports:
         - name: client
           containerPort: 4222
@@ -63,11 +116,15 @@ spec:
           initialDelaySeconds: 15
           periodSeconds: 20
         volumeMounts:
+        - name: config
+          mountPath: /etc/nats
+          readOnly: true
         - name: tls
           mountPath: /tls
           readOnly: true
         - name: data
           mountPath: /data
+        {{- include "sentinel.secretMount" . | nindent 8 }}
       - name: metrics
         image: {{ .Values.nats.exporterImage }}
         args: ["-p", "7777", "-varz", "-jsz=consumers", "http://localhost:8222"]
@@ -80,9 +137,13 @@ spec:
           requests: {cpu: 10m, memory: 32Mi}
           limits: {cpu: 200m, memory: 128Mi}
       volumes:
+      - name: config
+        configMap:
+          name: {{ $fullname }}-nats
       - name: tls
         secret:
           secretName: {{ .Values.tls.natsCaSecret }}
+      {{- include "sentinel.secretVolume" . | nindent 6 }}
   volumeClaimTemplates:
   - metadata:
       name: data
