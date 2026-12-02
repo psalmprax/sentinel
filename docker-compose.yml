@@ -240,13 +240,13 @@ services:
       - -c
       - >-
         if [ "$$ENV" = "production" ]; then
-          exec nats-server -c /etc/nats/nats.conf -js -sd /data -m 8222 --tls --tlscert /tls/tls.crt --tlskey /tls/tls.key;
+          exec sh /etc/nats/start.sh -c /etc/nats/nats.conf -js -sd /data -m 8222 --tls --tlscert /tls/tls.crt --tlskey /tls/tls.key;
         else
-          exec nats-server -c /etc/nats/nats.conf -js -sd /data -m 8222;
+          exec sh /etc/nats/start.sh -c /etc/nats/nats.conf -js -sd /data -m 8222;
         fi
     volumes:
       - nats-data:/data
-      - ./infra/nats/nats.conf:/etc/nats/nats.conf:ro
+      - ./infra/nats:/etc/nats:ro   # nats.conf, and start.sh which quotes the passwords for it
       - ${NATS_TLS_DIR:-./infra/tls/nats}:/tls:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8222/healthz >/dev/null"]

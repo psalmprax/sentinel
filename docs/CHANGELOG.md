@@ -42,6 +42,9 @@ Two security fixes: NATS signs in every client, and an edge never applies anothe
 - The edge applied every bank's block, watch and allow list entries; it now applies its own bank's and the
   deployment-wide ones.
 - Logs no longer show a password given in `NATS_URL`.
+- NATS starts through `start.sh` (in its ConfigMap, the chart and `infra/nats/`), which quotes the users'
+  passwords: NATS parses a password from its environment as configuration, so one starting with a digit
+  stopped it from starting. With secrets mounted as files, NATS reads `NATS_<USER>_PASSWORD_FILE`.
 
 ---
 

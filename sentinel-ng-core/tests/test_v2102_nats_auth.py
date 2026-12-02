@@ -25,7 +25,9 @@ from app.database import engine
 ROOT = Path(__file__).resolve().parents[2]
 BIN = os.getenv("NATS_SERVER_BIN") or shutil.which("nats-server")
 needs_server = pytest.mark.skipif(not BIN, reason="nats-server binary not installed")
-PASSWORDS = {"core": "core-" + "c" * 30, "worker": "worker-" + "w" * 30, "edge": "edge-" + "e" * 30}
+# Passwords NATS would misread unquoted: a number followed by letters, a date, quotes and backslashes
+PASSWORDS = {"core": "6f3a" + "c" * 30, "worker": "2026-12-02-" + "w" * 30, "edge": 'e"dg\\e' + "e" * 30}
+START = ROOT / "infra/nats/start.sh"
 
 
 def _manifest_conf() -> str:
@@ -61,6 +63,31 @@ def test_compose_signs_in_each_service():
 }
     assert users == {"backend": "core", "worker": "worker", "sentinel-go": "edge"}
     assert "/etc/nats/nats.conf" in " ".join(compose["services"]["nats"]["command"])
+
+
+def _config_maps(path, name):
+    return [d for d in yaml.safe_load_all((ROOT / path).read_text())
+            if d and d.get("kind") == "ConfigMap" and d["metadata"]["name"] == name]
+
+
+def test_every_nats_starts_through_the_same_password_quoting():
+    script = START.read_text()
+    assert _config_maps("infra/k8s/nats.yaml", "nats-config")[0]["data"]["start.sh"] == script
+    assert _config_maps("infra/k8s/disaster-recovery.yaml", "nats-config")[0]["data"]["start.sh"] == script
+    template = (ROOT / "infra/helm/sentinel-ng/templates/nats.yaml").read_text()
+    block = template[template.index("  start.sh: |\n") + len("  start.sh: |\n"):]
+    lines = []
+    for line in block.splitlines():
+        if line and not line.startswith("    "):
+            break
+        lines.append(line[4:])
+    assert "\n".join(lines).strip() + "\n" == script
+    for path, name in (("infra/k8s/nats.yaml", "nats"), ("infra/k8s/disaster-recovery.yaml", "nats-standby")):
+        for doc in yaml.safe_load_all((ROOT / path).read_text()):
+            if doc and doc.get("kind") in ("StatefulSet", "Deployment") and doc["metadata"]["name"] == name:
+                assert doc["spec"]["template"]["spec"]["containers"][0]["command"] == ["/bin/sh", "/etc/nats/start.sh"]
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["nats"]
+    assert "sh /etc/nats/start.sh" in " ".join(compose["command"])
 
 
 def test_every_nats_client_in_the_manifests_signs_in_as_its_own_user():
@@ -213,7 +240,11 @@ def nats_auth():
     conf = Path(work) / "nats.conf"
     conf.write_text(_manifest_conf())
     env = dict(os.environ, **{f"NATS_{who.upper()}_PASSWORD": pw for who, pw in PASSWORDS.items()})
-    proc = subprocess.Popen([BIN, "-c", str(conf), "-js", "-a", "127.0.0.1", "-p", str(port), "-sd", work],
+    # The edge's password from a file, as with secrets mounted as files; started the way every deployment is
+    (Path(work) / "edge-password").write_text(env.pop("NATS_EDGE_PASSWORD"))
+    env["NATS_EDGE_PASSWORD_FILE"] = str(Path(work) / "edge-password")
+    env["PATH"] = f"{os.path.dirname(os.path.abspath(BIN))}{os.pathsep}{env.get('PATH', '')}"
+    proc = subprocess.Popen(["sh", str(START), "-c", str(conf), "-js", "-a", "127.0.0.1", "-p", str(port), "-sd", work],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
     for _ in range(50):
         try:

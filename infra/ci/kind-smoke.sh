@@ -73,7 +73,8 @@ kubectl create secret generic sentinel-database-ca --from-file=ca.crt="$WORK/ca.
 log "secrets and configuration"
 PGPASS="$(openssl rand -hex 16)"
 REDISPASS="$(openssl rand -hex 16)"
-NATS_WORKER_PASS="$(openssl rand -hex 24)"
+# Passwords NATS would misread unquoted (a number followed by letters): start.sh must quote them
+NATS_WORKER_PASS="6$(openssl rand -hex 24)"
 TLSQ="sslmode=verify-full&sslrootcert=/etc/sentinel/tls/database-ca.crt"
 DB_URL="postgresql://sentinel:$PGPASS@pgbouncer:6432/sentinel?$TLSQ"
 DIRECT_URL="postgresql://sentinel:$PGPASS@postgres-service:5432/sentinel?$TLSQ"
@@ -84,8 +85,8 @@ kubectl create secret generic sentinel-secrets \
   --from-literal=sentinel-api-key="$KEY" --from-literal=core-api-key="$KEY" --from-literal=edge-api-keys="$EDGE_KEY" \
   --from-literal=onboarding-hash-key="$(openssl rand -hex 32)" --from-literal=entity-link-pepper="$(openssl rand -hex 32)" \
   --from-literal=model-signing-key="$(openssl rand -hex 32)" --from-literal=gemini-api-key=unused \
-  --from-literal=nats-core-password="$(openssl rand -hex 24)" --from-literal=nats-worker-password="$NATS_WORKER_PASS" \
-  --from-literal=nats-edge-password="$(openssl rand -hex 24)"
+  --from-literal=nats-core-password="2026-$(openssl rand -hex 24)" --from-literal=nats-worker-password="$NATS_WORKER_PASS" \
+  --from-literal=nats-edge-password="9e$(openssl rand -hex 24)"
 echo '{"pep": [], "sanctions": ["CI-SANCTIONED-1"], "known_fraud": []}' > "$WORK/watchlist.json"
 kubectl create configmap sentinel-kyc-watchlist --from-file=watchlist.json="$WORK/watchlist.json"
 
