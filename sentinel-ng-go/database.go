@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -112,28 +113,33 @@ func InitRedis() {
 func edgeTenant() string { return strings.TrimSpace(os.Getenv("EDGE_TENANT_ID")) }
 
 // The core treats a deployment as serving banks once any API key belongs to a bank (worker.py does the same).
-// Rechecked once a minute, so an edge started before the first bank's key notices it.
+// Rechecked once a minute, so an edge started before the first bank's key notices it. A failed check keeps
+// what was last known (scoping never switches off because the database blipped) and is retried on the next call.
 var banksCache struct {
 	sync.Mutex
 	at    time.Time
+	known bool
 	value bool
 }
 
 func deploymentServesBanks(db *gorm.DB) bool {
 	banksCache.Lock()
 	defer banksCache.Unlock()
-	if !banksCache.at.IsZero() && time.Since(banksCache.at) < time.Minute {
+	if banksCache.known && time.Since(banksCache.at) < time.Minute {
 		return banksCache.value
 	}
 	var found int
 	err := db.Session(&gorm.Session{Logger: logger.Discard}).
 		Raw(`SELECT 1 FROM api_key WHERE tenant_id IS NOT NULL LIMIT 1`).Row().Scan(&found)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return banksCache.known && banksCache.value // no core table (standalone edge) or a failed query
+	}
 	value := err == nil && found == 1
-	if value && edgeTenant() == "" && (!banksCache.value || banksCache.at.IsZero()) {
+	if value && edgeTenant() == "" && !(banksCache.known && banksCache.value) {
 		log.Printf("ERROR: this deployment serves banks but EDGE_TENANT_ID is not set: the edge reads only " +
 			"data that belongs to no bank, so bank freezes, lists and limits are not applied. Set EDGE_TENANT_ID.")
 	}
-	banksCache.at, banksCache.value = time.Now(), value
+	banksCache.at, banksCache.known, banksCache.value = time.Now(), true, value
 	return value
 }
 

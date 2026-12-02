@@ -67,6 +67,8 @@ services:
       NATS_JETSTREAM: ${NATS_JETSTREAM:-true}
       NATS_USER: edge
       NATS_PASSWORD: ${NATS_EDGE_PASSWORD:?NATS_EDGE_PASSWORD must be set}
+      # The bank this edge serves: required once any API key belongs to a bank
+      EDGE_TENANT_ID: ${EDGE_TENANT_ID:-}
       REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
       ENV: ${ENV:?ENV must be set}
       EDGE_API_KEYS: ${EDGE_API_KEYS:?EDGE_API_KEYS must be set}

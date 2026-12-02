@@ -41,12 +41,13 @@ def _auth_lines(text: str) -> list:
 
 
 def test_the_chart_and_the_manifests_grant_the_same_permissions():
-    template = (ROOT / "infra/helm/sentinel-ng/templates/nats.yaml").read_text()
+    template = (ROOT / "infra/helm/sentinel-ng/templates/_helpers.tpl").read_text()   # sentinel.natsConf
     chart = []
     for line in _auth_lines(template):
         if line.startswith("{{-"):
             continue      # the edge user's if/end
-        chart.append(re.sub(r"\{\{ \$users\.(\w+) \| quote \}\}", r'"\1"', line))
+        chart.append(re.sub(r"\{\{ \.Values\.nats\.users\.(\w+) \| quote \}\}", r'"\1"', line))
+    assert any('"edge"' in line for line in chart)
     assert chart == _auth_lines(_manifest_conf())
     assert _auth_lines((ROOT / "infra/nats/nats.conf").read_text()) == chart      # Docker Compose's
     standby = [d for d in yaml.safe_load_all((ROOT / "infra/k8s/disaster-recovery.yaml").read_text())
@@ -132,6 +133,75 @@ def test_an_alert_cannot_move_a_stored_payment_to_another_bank(monkeypatch):
     Msg.data = json.dumps({"payload": {"transaction_id": txn}}).encode()
     asyncio.run(worker.process_risk_alert(Msg()))
     assert ran == [bank, bank]             # the stored bank, named or not
+
+
+def test_a_bankless_payment_is_not_claimed_by_a_bank_and_is_investigated_without_other_banks(monkeypatch):
+    from app import worker
+    from app.models import Transaction
+    from app.tenancy import NO_BANK_SCOPE
+
+    txn = f"TX-{uuid.uuid4().hex[:8]}"
+    with Session(engine) as s:
+        s.add(Transaction(transaction_id=txn, sender_id="S", receiver_id="R", amount=10, channel="WEB",
+                          timestamp=datetime.now(timezone.utc), tenant_id=None))
+        s.commit()
+    ran = []
+
+    async def handle(msg):
+        from app.tenancy import current_tenant
+        ran.append(current_tenant())
+
+    monkeypatch.setattr(worker, "_handle_risk_alert", handle)
+    monkeypatch.setattr(worker, "_serves_several_banks", lambda: True)
+
+    class Msg:
+        subject = "sentinel.risk.alert"
+        data = json.dumps({"payload": {"transaction_id": txn, "tenant_id": "BANK-X"}}).encode()
+
+    asyncio.run(worker.process_risk_alert(Msg()))
+    assert ran == []                       # a bank can't claim a payment stored with no bank
+    Msg.data = json.dumps({"payload": {"transaction_id": txn}}).encode()
+    asyncio.run(worker.process_risk_alert(Msg()))
+    assert ran == [NO_BANK_SCOPE] and ran[0] is NO_BANK_SCOPE
+    monkeypatch.setattr(worker, "_serves_several_banks", lambda: False)
+    asyncio.run(worker.process_risk_alert(Msg()))
+    assert ran[1] is None                  # a single-bank deployment: no scope, as before
+
+
+def test_a_failed_bank_lookup_is_retried_not_investigated_unscoped(monkeypatch):
+    from app import worker
+
+    def broken(*_):
+        raise RuntimeError("database unavailable")
+
+    ran = []
+
+    async def handle(msg):
+        ran.append(msg)
+
+    monkeypatch.setattr(worker, "_tenant_of", broken)
+    monkeypatch.setattr(worker, "_handle_risk_alert", handle)
+
+    class Msg:
+        subject = "sentinel.risk.alert"
+        data = json.dumps({"payload": {"transaction_id": "T", "tenant_id": "BANK-X"}}).encode()
+
+    with pytest.raises(RuntimeError):      # the broker naks it and redelivers
+        asyncio.run(worker.process_risk_alert(Msg()))
+    assert ran == []
+
+
+def test_the_worker_refuses_to_start_in_production_without_nats_credentials(monkeypatch):
+    from app import worker
+    from app.config import ConfigurationError
+
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("NATS_URL", "tls://nats:4222")
+    monkeypatch.delenv("NATS_USER", raising=False)
+    monkeypatch.delenv("NATS_PASSWORD", raising=False)
+    monkeypatch.setattr(worker, "init_db", lambda: pytest.fail("started without NATS credentials"))
+    with pytest.raises(ConfigurationError, match="NATS_USER"):
+        asyncio.run(worker.main())
 
 
 @pytest.fixture
@@ -223,8 +293,8 @@ def test_each_service_may_use_only_its_subjects(nats_auth, monkeypatch):
                 break
             await asyncio.sleep(0.1)
         assert sorted(seen) == ["CORE-1", "EDGE-1"]
-        violations = " ".join(d for d in denied if "Permissions Violation" in d)
-        for refused in ("sentinel.customer.alert", "STREAM.DELETE", "Subscription"):
+        violations = " ".join(d.lower() for d in denied if "permissions violation" in d.lower())
+        for refused in ("publish to \"sentinel.customer.alert\"", "stream.delete", "subscription to"):
             assert refused in violations, denied
         info = await core.js.stream_info("SENTINEL_AUTH_TEST")
         assert info.state.messages == 3          # CORE-1, W-1, EDGE-1: not the edge's customer alert

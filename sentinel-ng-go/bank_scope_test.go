@@ -13,7 +13,7 @@ func resetBanksCache(t *testing.T) {
 	t.Helper()
 	clear := func() {
 		banksCache.Lock()
-		banksCache.at, banksCache.value = time.Time{}, false
+		banksCache.at, banksCache.known, banksCache.value = time.Time{}, false, false
 		banksCache.Unlock()
 	}
 	clear()
@@ -141,6 +141,37 @@ func TestBanksAddedAfterStartUpAreNoticed(t *testing.T) {
 	banksCache.Unlock()
 	if !deploymentServesBanks(db) {
 		t.Fatal("the first bank's key was not noticed")
+	}
+}
+
+func TestAFailedBankCheckKeepsBankScoping(t *testing.T) {
+	resetBanksCache(t)
+	db := coreTables(t, "banks6", true)
+	t.Setenv("EDGE_TENANT_ID", "")
+	if !deploymentServesBanks(db) {
+		t.Fatal("bank keys not detected")
+	}
+	db.Exec(`DROP TABLE api_key`) // the check now fails
+	banksCache.Lock()
+	banksCache.at = time.Now().Add(-2 * time.Minute)
+	banksCache.Unlock()
+	if !deploymentServesBanks(db) {
+		t.Fatal("a failed check switched bank scoping off")
+	}
+	if cond, _ := tenantCond(db, "tenant_id"); cond != " AND tenant_id IS NULL" {
+		t.Fatalf("got %q", cond)
+	}
+}
+
+func TestAStandaloneEdgeIsNotScoped(t *testing.T) {
+	resetBanksCache(t)
+	db, err := gorm.Open(sqlite.Open("file:standalone?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDGE_TENANT_ID", "")
+	if deploymentServesBanks(db) || checkEdgeBank(db) != nil {
+		t.Fatal("an edge without the core's tables must start unscoped")
 	}
 }
 

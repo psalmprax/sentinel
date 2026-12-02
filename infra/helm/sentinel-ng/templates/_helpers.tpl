@@ -198,3 +198,31 @@ topologySpreadConstraints:
     matchLabels:
       {{- include "sentinel.selector" . | nindent 6 }}
 {{- end }}
+
+{{/* NATS users and what each may use. Keep the authorization block identical to infra/k8s/nats.yaml's
+(and infra/nats/nats.conf, the DR standby's); tests compare them. */}}
+{{- define "sentinel.natsConf" -}}
+# BEGIN sentinel authorization
+authorization {
+  CORE = {
+    publish = ["sentinel.>", "federation.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
+    subscribe = ["sentinel.>", "federation.>", "_INBOX.>"]
+  }
+  WORKER = {
+    publish = ["sentinel.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
+    subscribe = ["sentinel.>", "_INBOX.>"]
+  }
+  EDGE = {
+    publish = ["sentinel.risk.alert"]
+    subscribe = {deny = [">"]}
+  }
+  users = [
+    {user = {{ .Values.nats.users.core | quote }}, password = $NATS_CORE_PASSWORD, permissions = $CORE}
+    {user = {{ .Values.nats.users.worker | quote }}, password = $NATS_WORKER_PASSWORD, permissions = $WORKER}
+    {{- if .Values.edge.enabled }}
+    {user = {{ .Values.nats.users.edge | quote }}, password = $NATS_EDGE_PASSWORD, permissions = $EDGE}
+    {{- end }}
+  ]
+}
+# END sentinel authorization
+{{- end }}

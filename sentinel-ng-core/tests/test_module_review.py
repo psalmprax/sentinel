@@ -324,6 +324,8 @@ class TestCouncilAndAlerts:
         async def publish(subject, payload):
             published.append((subject, payload))
         monkeypatch.setattr(worker.broker, "publish_event", publish)
+        # A single-bank deployment, whatever bank keys other tests left behind
+        monkeypatch.setattr(worker, "_serves_several_banks", lambda: False)
 
         class Notify:
             async def dispatch_fraud_alert(self, **kw):

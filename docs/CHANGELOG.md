@@ -15,6 +15,8 @@ Two security fixes: NATS signs in every client, and an edge never applies anothe
    Apply `nats.yaml` and the workloads together: NATS refuses clients without them, and in production the core,
    the worker and the edge refuse to start without `NATS_USER` and `NATS_PASSWORD` (or `NATS_PASSWORD_FILE`).
    With your own NATS (Helm `natsUrl`), create users `core`, `worker` and `edge` there (names in `nats.users`).
+   NATS reads passwords at start-up: after rotating one, restart NATS, then the service that uses it (the chart
+   restarts NATS itself when users, or passwords it manages, change).
 2. **`EDGE_TENANT_ID` on multi-bank deployments.** Once any API key belongs to a bank, a production edge
    without `EDGE_TENANT_ID` refuses to start. Set it to the bank the edge serves (one edge deployment per bank).
 3. **Network policy.** `networkpolicy.yaml` (and the chart) now admit only the core, the worker and the edge to
@@ -28,11 +30,15 @@ Two security fixes: NATS signs in every client, and an edge never applies anothe
   alerts and subscribe to nothing), and a network policy admits only those workloads. The same configuration
   is used by Docker Compose and the disaster-recovery standby; tests compare all four copies.
 - The worker took a risk alert's bank from the alert: it now uses the stored payment's bank, and an alert that
-  names another bank for a stored payment is refused, not investigated.
+  names a different bank (or any bank, for a payment stored with none) is refused, not investigated. A payment
+  of no bank on a multi-bank platform is investigated against data of no bank only. A failed lookup is retried
+  (redelivered) instead of investigated without a bank, and the worker refuses to start in production without
+  NATS credentials.
 - An edge without `EDGE_TENANT_ID` in a multi-bank deployment read the core's account status, baselines,
   limits and device bindings by account number alone, so it could apply another bank's freeze. It now reads
   only data that belongs to no bank, refuses to start in production, and reports `bank: false` in `/ready` if
-  a bank is added while it runs.
+  a bank is added while it runs; a failed check keeps the last known scoping. Docker Compose passes
+  `EDGE_TENANT_ID` to the edge.
 - The edge applied every bank's block, watch and allow list entries; it now applies its own bank's and the
   deployment-wide ones.
 - Logs no longer show a password given in `NATS_URL`.

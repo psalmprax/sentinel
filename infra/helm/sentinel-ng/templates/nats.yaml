@@ -4,7 +4,6 @@
 {{- if not .Values.tls.natsCaSecret }}
 {{- fail "nats.enabled needs tls.natsCaSecret: a Secret with tls.crt, tls.key and ca.crt for the NATS service" }}
 {{- end }}
-{{- $users := .Values.nats.users }}
 {{- $files := eq .Values.secrets.mode "files" }}
 # NATS with JetStream (events stored on disk, redelivered until acknowledged) and the exporter that reports
 # consumer lag (jetstream_consumer_num_pending) for the SentinelWorkerLag alert. Clients sign in: the core,
@@ -17,31 +16,9 @@ metadata:
     {{- include "sentinel.labels" . | nindent 4 }}
     app.kubernetes.io/component: nats
 data:
-  # Keep the authorization block identical to infra/k8s/nats.yaml's; tests compare them.
+  # sentinel.natsConf in _helpers.tpl
   nats.conf: |
-    # BEGIN sentinel authorization
-    authorization {
-      CORE = {
-        publish = ["sentinel.>", "federation.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
-        subscribe = ["sentinel.>", "federation.>", "_INBOX.>"]
-      }
-      WORKER = {
-        publish = ["sentinel.>", "$JS.API.>", "$JS.ACK.>", "$JS.FC.>", "_INBOX.>"]
-        subscribe = ["sentinel.>", "_INBOX.>"]
-      }
-      EDGE = {
-        publish = ["sentinel.risk.alert"]
-        subscribe = {deny = [">"]}
-      }
-      users = [
-        {user = {{ $users.core | quote }}, password = $NATS_CORE_PASSWORD, permissions = $CORE}
-        {user = {{ $users.worker | quote }}, password = $NATS_WORKER_PASSWORD, permissions = $WORKER}
-        {{- if .Values.edge.enabled }}
-        {user = {{ $users.edge | quote }}, password = $NATS_EDGE_PASSWORD, permissions = $EDGE}
-        {{- end }}
-      ]
-    }
-    # END sentinel authorization
+    {{- include "sentinel.natsConf" . | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -64,6 +41,12 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "7777"
         prometheus.io/path: /metrics
+        # NATS reads its users at start-up: restart it when they change
+        checksum/auth: {{ include "sentinel.natsConf" . | sha256sum }}
+        {{- if not (or .Values.secrets.existingSecret (and $files .Values.secrets.filesVolume)) }}
+        {{- $v := .Values.secrets.values }}
+        checksum/passwords: {{ printf "%s/%s/%s" $v.natsCorePassword $v.natsWorkerPassword $v.natsEdgePassword | sha256sum }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       securityContext:
