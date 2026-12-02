@@ -5,7 +5,7 @@ import logging
 import os
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -73,7 +73,6 @@ from .model_routes import router as model_router  # noqa: E402
 from .config import APP_VERSION, ConfigurationError, assert_production_startup  # noqa: E402
 # Register every table with the metadata before init_db() runs create_all.
 from . import compliance, consortium, model_registry, payment_controls, session_intel  # noqa: E402,F401
-from . import model_governance  # noqa: E402,F401
 from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
 from . import shadow_replay  # noqa: E402,F401
 from . import customer_profiles, funds_tracer, fx, sanctions, webhooks  # noqa: E402,F401  (filing profiles, recovery holds, rates, sanctions lists, webhooks)
@@ -1078,15 +1077,45 @@ def put_staff_profile(staff_id: str, body: insider_risk.StaffProfileIn, session:
             profile.linked_accounts else 0, "watchlisted": profile.watchlisted}
 
 
+@contextmanager
+def _staff_bank(session: Session, staff_id: str, tenant_id: Optional[str]):
+    """Run in the staff member's bank. A bank key is already scoped. A platform key (no bank) is scoped to
+    the one bank with this staff id, or to ``tenant_id`` when several banks have one: staff ids are unique
+    only within a bank, and scoring them together would merge different people."""
+    from .tenancy import current_tenant, reset_current_tenant, set_current_tenant
+
+    if current_tenant() is not None:
+        if tenant_id and tenant_id != current_tenant():
+            raise HTTPException(status_code=403, detail="This key belongs to another bank")
+        yield
+        return
+    banks = insider_risk.banks_of_staff(session, staff_id)
+    if tenant_id:
+        bank = tenant_id
+    elif len(banks) > 1:
+        raise HTTPException(status_code=409, detail={
+            "message": "Several banks have a staff member with this id: pass tenant_id", "banks": banks})
+    else:
+        bank = banks[0] if banks else None
+    token = set_current_tenant(bank) if bank else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            reset_current_tenant(token)
+
+
 @app.post("/v1/insider-score/{staff_id}/case", dependencies=[Depends(get_api_key)], tags=["Security"])
 def open_insider_case(staff_id: str, request: Request, days: int = Query(30, ge=1, le=365),
+                      tenant_id: Optional[str] = Query(None, max_length=64, description="Platform keys: the bank"),
                       session: Session = Depends(get_session)):
     """Open an investigation case from a staff member's findings (or return the one already open)."""
     actor = (getattr(request.state, "principal", None) or {}).get("name")
-    try:
-        return insider_risk.open_case(session, staff_id, days, actor)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+    with _staff_bank(session, staff_id, tenant_id):
+        try:
+            return insider_risk.open_case(session, staff_id, days, actor)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.get("/v1/insider-leads", dependencies=[Depends(get_api_key)], tags=["Security"])
@@ -1105,10 +1134,13 @@ def list_access_events(days: int = Query(7, ge=1, le=90), decision: Optional[str
 
 
 @app.get("/v1/insider-score/{staff_id}", dependencies=[Depends(get_api_key)], tags=["Security"])
-def get_staff_risk(staff_id: str, days: int = Query(30, ge=1, le=365), session: Session = Depends(get_session)):
-    """Insider-risk leads for a staff member from their audit events, compared with their peers. Each finding
-    carries its evidence; it is a lead for an investigator, never an automatic action."""
-    return insider_risk.score_staff(session, staff_id, days)
+def get_staff_risk(staff_id: str, days: int = Query(30, ge=1, le=365),
+                   tenant_id: Optional[str] = Query(None, max_length=64, description="Platform keys: the bank"),
+                   session: Session = Depends(get_session)):
+    """Insider-risk leads for a staff member from their audit events, compared with their peers in the same
+    bank. Each finding carries its evidence; it is a lead for an investigator, never an automatic action."""
+    with _staff_bank(session, staff_id, tenant_id):
+        return insider_risk.score_staff(session, staff_id, days)
 
 
 # ─────────────────────────────── Identity ───────────────────────────────

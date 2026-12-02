@@ -1,7 +1,7 @@
 name: Release images
 
 # Builds every image the Kubernetes manifests deploy and pushes it to GitHub Container Registry when a
-# release tag (v2.10.0) is pushed. The tag must equal APP_VERSION, which the manifests already reference
+# release tag (v2.10.1) is pushed. The tag must equal APP_VERSION, which the manifests already reference
 # (infra/validate_manifests.py enforces that in CI).
 #
 # Images: ghcr.io/<owner>/sentinel-{backend,worker,gateway,frontend,go-ingestion}:<version>, sentinel-pgbouncer:1.22.

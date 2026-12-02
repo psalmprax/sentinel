@@ -122,7 +122,7 @@ This document provides a comprehensive gap analysis of the SentinelNG fraud dete
 | LSTM | ✅ | [`lstm_model.py`](sentinel-ng-core/app/lstm_model.py) |
 | Graph Neural Networks | ✅ | [`graph_network.py`](sentinel-ng-core/app/graph_network.py) |
 | H2O AutoML | ✅ | [`h2o_adapter.py`](sentinel-ng-core/app/h2o_adapter.py) |
-| Ensemble scoring | ✅ | [`ensemble_scorer.py`](sentinel-ng-core/app/ensemble_scorer.py) |
+| Models trained on the bank's outcomes (champion/challenger) | ✅ | [`model_registry.py`](sentinel-ng-core/app/model_registry.py) |
 | PaySim training | ✅ | [`paysim_loader.py`](sentinel-ng-core/app/paysim_loader.py) |
 | Real-time training | ✅ | [`realtime_trainer.py`](sentinel-ng-core/app/realtime_trainer.py) |
 | Feature store | ✅ | [`feature_store.py`](sentinel-ng-core/app/feature_store.py) |

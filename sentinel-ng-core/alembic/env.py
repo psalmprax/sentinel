@@ -22,9 +22,17 @@ if config.config_file_name is not None:
 config.set_main_option("sqlalchemy.url", ENGINE_URL.replace("%", "%%"))
 target_metadata = SQLModel.metadata
 
+# Kept in the database with no model in the code: approval records of the model files retired in 2.10
+# (model-risk inventory). Migrations neither create nor drop them.
+RETAINED_TABLES = {"model_record"}
+
+
+def include_object(obj, name, type_, reflected, compare_to):
+    return not (type_ == "table" and name in RETAINED_TABLES)
+
 
 def run_migrations_offline() -> None:
-    context.configure(url=ENGINE_URL, target_metadata=target_metadata, literal_binds=True,
+    context.configure(url=ENGINE_URL, target_metadata=target_metadata, literal_binds=True, include_object=include_object,
                       render_as_batch=ENGINE_URL.startswith("sqlite"))
     with context.begin_transaction():
         context.run_migrations()
@@ -33,7 +41,8 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata,
-                          render_as_batch=ENGINE_URL.startswith("sqlite"), compare_type=True)
+                          render_as_batch=ENGINE_URL.startswith("sqlite"), compare_type=True,
+                          include_object=include_object)
         with context.begin_transaction():
             context.run_migrations()
 
