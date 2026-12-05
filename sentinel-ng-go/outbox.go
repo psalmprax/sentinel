@@ -17,7 +17,7 @@ import (
 // decision: the flusher publishes pending rows once the broker is reachable.
 type EdgeOutbox struct {
 	ID          uint   `gorm:"primaryKey"`
-	TenantID    string `gorm:"size:64;not null;default:'';index"` // the edge's bank: each edge publishes its own
+	TenantID    string `gorm:"size:64;not null;index"` // the edge's bank: each edge publishes its own
 	Subject     string `gorm:"size:128;index"`
 	Payload     string `gorm:"type:text"`
 	Attempts    int

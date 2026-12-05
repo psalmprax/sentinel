@@ -58,7 +58,7 @@ type MerchantProfile struct {
 // RiskAssessment is the edge scoring result.
 type RiskAssessment struct {
 	gorm.Model
-	TenantID          string  `json:"-" gorm:"size:64;not null;default:''"`
+	TenantID          string  `json:"-" gorm:"size:64;not null;index"`
 	TransactionID     string  `json:"transaction_id" gorm:"index;size:128"`
 	RiskScore         float64 `json:"risk_score"`
 	RiskLevel         string  `json:"risk_level"`

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func scoreAs(t *testing.T, app *fiber.App, bank, body string) int {
@@ -166,15 +168,29 @@ type legacyRescore struct {
 
 func (legacyRescore) TableName() string { return "edge_rescore" }
 
-// legacyTables creates the edge's tables as they were before 2.10.3, with one row each.
+type legacyOutbox struct {
+	ID          uint   `gorm:"primaryKey"`
+	Subject     string `gorm:"size:128;index"`
+	Payload     string `gorm:"type:text"`
+	Attempts    int
+	LastError   string `gorm:"size:512"`
+	CreatedAt   time.Time
+	PublishedAt *time.Time `gorm:"index"`
+}
+
+func (legacyOutbox) TableName() string { return "edge_outbox" }
+
+// legacyTables creates the edge's tables as they were before 2.10.3, with rows: a payment, a profile with a
+// column the model no longer has, a merchant, an assessment, a pending rescore, and a pending and a
+// published alert; plus an index the models don't define.
 func legacyTables(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	for _, table := range []string{"transactions", "account_profiles", "merchant_profiles", "risk_assessments",
-		"edge_outbox", "edge_rescore"} {
+		"edge_outbox", "edge_rescore", "edge_migration_log", "api_key"} {
 		db.Exec(`DROP TABLE IF EXISTS ` + quoteIdent(table))
 	}
 	if err := db.AutoMigrate(&legacyTransaction{}, &legacyAccountProfile{}, &legacyMerchantProfile{},
-		&legacyRiskAssessment{}, &legacyRescore{}); err != nil {
+		&legacyRiskAssessment{}, &legacyRescore{}, &legacyOutbox{}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -185,68 +201,133 @@ func legacyTables(t *testing.T, db *gorm.DB) {
 		&legacyMerchantProfile{MerchantID: "MER-OLD", DailyVolume: 50, VolumeDate: "2026-12-01", VolumeThreshold: 1e6, Status: "ACTIVE"},
 		&legacyRiskAssessment{TransactionID: "OLD-1", RiskScore: 10, RiskLevel: "LOW"},
 		&legacyRescore{TransactionID: "OLD-1", Body: "{}", NextAttemptAt: now},
+		&legacyOutbox{Subject: "sentinel.risk.alert", Payload: `{"transaction_id":"OLD-1"}`, Attempts: 2, LastError: "nats down"},
+		&legacyOutbox{Subject: "sentinel.risk.alert", Payload: `{"transaction_id":"OLD-0"}`, Attempts: 1, PublishedAt: &now},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
+	for _, stmt := range []string{
+		`ALTER TABLE account_profiles ADD COLUMN legacy_note varchar(64)`,
+		`UPDATE account_profiles SET legacy_note = 'kept'`,
+		`CREATE INDEX custom_transactions_amount ON transactions (amount)`,
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatalf("%v: %s", err, stmt)
+		}
+	}
 }
 
+func coreKeys(t *testing.T, db *gorm.DB, banks ...string) {
+	t.Helper()
+	if err := db.Exec(`CREATE TABLE api_key (id integer PRIMARY KEY, tenant_id varchar(64))`).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range banks {
+		db.Exec(`INSERT INTO api_key (id, tenant_id) VALUES (?, ?)`, i+1, b)
+	}
+}
+
+func countWhere(db *gorm.DB, table, bank string) int64 {
+	var n int64
+	db.Table(table).Where("tenant_id = ?", bank).Count(&n)
+	return n
+}
+
+func hasIndex(db *gorm.DB, name string) bool {
+	var n int64
+	if db.Dialector.Name() == "postgres" {
+		db.Raw(`SELECT COUNT(*) FROM pg_indexes WHERE indexname = ?`, name).Row().Scan(&n)
+	} else {
+		db.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, name).Row().Scan(&n)
+	}
+	return n == 1
+}
+
+func checkSchema(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	for _, tbl := range edgeTables() {
+		state, err := tableState(db, tbl)
+		if err != nil || state != "migrated" {
+			t.Fatalf("%s: %q %v", tbl.table, state, err)
+		}
+		if tbl.key != "" {
+			pk, _ := primaryKeyColumns(db, tbl.table)
+			if len(pk) != 2 || pk[0] != "tenant_id" || pk[1] != tbl.key {
+				t.Fatalf("%s: primary key %v", tbl.table, pk)
+			}
+		}
+	}
+}
+
+// checkMigration is the one-way door: rows from before 2.10.3 are kept, unread, until the operator decides.
 func checkMigration(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	legacyTables(t, db)
-	if err := migrateEdgeTables(db, "bank-a"); err != nil {
-		t.Fatalf("migration failed: %v", err)
+
+	// No decision: the schema is migrated, the old rows are kept but read by no bank, and the edge won't start.
+	err := migrateEdgeTables(db, "bank-a", "")
+	if err == nil || !strings.Contains(err.Error(), "EDGE_LEGACY_ROWS") {
+		t.Fatalf("an edge with a bank must not start before legacy rows are decided: %v", err)
 	}
-	for _, k := range bankKeyed {
-		cols, err := primaryKeyColumns(db, k.table)
-		if err != nil || len(cols) != 2 || !(contains(cols, "tenant_id") && contains(cols, k.key)) {
-			t.Fatalf("%s: primary key %v (%v)", k.table, cols, err)
+	checkSchema(t, db)
+	for _, tbl := range edgeTables() {
+		if n := countWhere(db, tbl.table, legacyBank); n == 0 {
+			t.Fatalf("%s: the old rows were not kept as legacy", tbl.table)
 		}
+		if countWhere(db, tbl.table, "bank-a")+countWhere(db, tbl.table, "") != 0 {
+			t.Fatalf("%s: old rows were given a bank without a decision", tbl.table)
+		}
+	}
+	if !hasIndex(db, "custom_transactions_amount") {
+		t.Fatal("an index the models don't define was lost")
+	}
+	var note string
+	db.Raw(`SELECT legacy_note FROM account_profiles WHERE account_id = 'ACC-OLD'`).Row().Scan(&note)
+	if note != "kept" {
+		t.Fatalf("a column the model no longer has lost its data: %q", note)
+	}
+
+	// The operator adopts them: this database held only bank-a's edge data.
+	if err := migrateEdgeTables(db, "bank-a", "adopt"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tbl := range edgeTables() {
+		if countWhere(db, tbl.table, legacyBank) != 0 || countWhere(db, tbl.table, "bank-a") == 0 {
+			t.Fatalf("%s: not adopted by bank-a", tbl.table)
+		}
+	}
+	var outbox []EdgeOutbox
+	db.Order("id").Find(&outbox)
+	if len(outbox) != 2 || outbox[0].Attempts != 2 || outbox[0].LastError != "nats down" || outbox[0].PublishedAt != nil ||
+		outbox[1].PublishedAt == nil {
+		t.Fatalf("the outbox did not survive intact: %+v", outbox)
 	}
 	var stored Transaction
 	if err := db.First(&stored, "tenant_id = ? AND transaction_id = ?", "bank-a", "OLD-1").Error; err != nil ||
 		stored.Amount != 50 || stored.SenderID != "ACC-OLD" {
-		t.Fatalf("the existing payment was not kept for the migrating edge's bank: %+v %v", stored, err)
+		t.Fatalf("the payment was not kept: %+v %v", stored, err)
 	}
-	var profile AccountProfile
-	if err := db.First(&profile, "tenant_id = ? AND account_id = ?", "bank-a", "ACC-OLD").Error; err != nil ||
-		profile.LastKnownIMEI != "IMEI-OLD" {
-		t.Fatalf("the baseline was not kept: %+v %v", profile, err)
+	var log EdgeMigrationLog
+	if err := db.First(&log, "name = ? AND decision = ?", "legacy_rows", "adopt").Error; err != nil || log.Bank != "bank-a" {
+		t.Fatalf("the decision was not recorded: %+v %v", log, err)
 	}
-	for _, table := range []string{"risk_assessments", "edge_rescore", "merchant_profiles"} {
-		var n int64
-		db.Table(table).Where("tenant_id = ?", "bank-a").Count(&n)
-		if n != 1 {
-			t.Fatalf("%s: %d row(s) adopted, want 1", table, n)
-		}
-	}
-	// Another bank may now use the same IDs
+	// Another bank may use the same IDs; a later start (any bank) changes nothing.
 	if err := db.Create(&Transaction{TenantID: "bank-b", TransactionID: "OLD-1", SenderID: "ACC-OLD"}).Error; err != nil {
 		t.Fatalf("bank-b could not record its own OLD-1: %v", err)
 	}
-	// A second start changes nothing (another bank's edge must not adopt bank-a's or bank-b's rows)
-	if err := migrateEdgeTables(db, "bank-c"); err != nil {
+	if err := migrateEdgeTables(db, "bank-c", ""); err != nil {
 		t.Fatal(err)
 	}
-	var adopted int64
-	db.Model(&Transaction{}).Where("tenant_id = ?", "bank-c").Count(&adopted)
-	if adopted != 0 {
-		t.Fatalf("a second migration adopted %d row(s)", adopted)
+	if countWhere(db, "transactions", "bank-c") != 0 {
+		t.Fatal("a later start adopted rows")
 	}
 }
 
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
-
-func TestTablesFromBefore2103AreMigratedOnSQLite(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:legacy?mode=memory&cache=shared"), &gorm.Config{})
+func sqliteDB(t *testing.T, name string) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open("file:"+name+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,11 +336,12 @@ func TestTablesFromBefore2103AreMigratedOnSQLite(t *testing.T) {
 			sqlDB.Close()
 		}
 	})
-	checkMigration(t, db)
+	return db
 }
 
-// EDGE_TEST_POSTGRES_URL: a scratch database (CI's go-service job provides one).
-func TestTablesFromBefore2103AreMigratedOnPostgres(t *testing.T) {
+// postgresDB is a scratch database (EDGE_TEST_POSTGRES_URL; CI's go-service job provides one).
+func postgresDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	url := os.Getenv("EDGE_TEST_POSTGRES_URL")
 	if url == "" {
 		t.Skip("EDGE_TEST_POSTGRES_URL not set")
@@ -273,26 +355,222 @@ func TestTablesFromBefore2103AreMigratedOnPostgres(t *testing.T) {
 			sqlDB.Close()
 		}
 	})
-	checkMigration(t, db)
+	return db
 }
 
-func TestASingleBankMigrationKeepsRowsWithoutABank(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:legacy-single?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if sqlDB, err := db.DB(); err == nil {
-			sqlDB.Close()
-		}
-	})
+func TestTablesFromBefore2103AreMigratedOnSQLite(t *testing.T) {
+	checkMigration(t, sqliteDB(t, "legacy"))
+}
+
+func TestTablesFromBefore2103AreMigratedOnPostgres(t *testing.T) { checkMigration(t, postgresDB(t)) }
+
+func checkSeveralBanksRefuseAdoption(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	legacyTables(t, db)
-	if err := migrateEdgeTables(db, ""); err != nil {
+	coreKeys(t, db, "bank-a", "bank-b")
+	err := migrateEdgeTables(db, "bank-a", "adopt")
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("adoption must be refused where the deployment serves several banks: %v", err)
+	}
+	if countWhere(db, "transactions", "bank-a") != 0 {
+		t.Fatal("rows were adopted anyway")
+	}
+	if err := migrateEdgeTables(db, "bank-a", "set-aside"); err != nil {
 		t.Fatal(err)
 	}
-	var n int64
-	db.Model(&Transaction{}).Where("tenant_id = '' AND transaction_id = 'OLD-1'").Count(&n)
-	if n != 1 {
-		t.Fatal("a single-bank edge's rows must keep no bank")
+	if err := migrateEdgeTables(db, "bank-b", ""); err != nil { // the decision is recorded: later starts proceed
+		t.Fatalf("a later start needed the decision again: %v", err)
+	}
+	for _, tbl := range edgeTables() {
+		if countWhere(db, tbl.table, "bank-a")+countWhere(db, tbl.table, "bank-b") != 0 {
+			t.Fatalf("%s: set-aside rows reached a bank", tbl.table)
+		}
+	}
+	t.Setenv("EDGE_TENANT_ID", "bank-a")
+	if n := RescoreBacklog(db); n != 0 {
+		t.Fatalf("bank-a's edge sees a set-aside rescore: %d", n)
+	}
+}
+
+func TestSeveralBanksCantAdoptLegacyRowsOnSQLite(t *testing.T) {
+	checkSeveralBanksRefuseAdoption(t, sqliteDB(t, "legacy-banks"))
+}
+
+func TestSeveralBanksCantAdoptLegacyRowsOnPostgres(t *testing.T) {
+	checkSeveralBanksRefuseAdoption(t, postgresDB(t))
+}
+
+func TestASingleBankDeploymentKeepsItsRowsWithoutADecision(t *testing.T) {
+	db := sqliteDB(t, "legacy-single")
+	legacyTables(t, db)
+	if err := migrateEdgeTables(db, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if countWhere(db, "transactions", "") != 1 || countWhere(db, "edge_outbox", "") != 2 {
+		t.Fatal("a single-bank deployment's rows must stay its own")
+	}
+}
+
+func TestAnInterruptedMigrationResumes(t *testing.T) {
+	db := sqliteDB(t, "legacy-interrupted")
+	legacyTables(t, db)
+	// The process stopped after migrating one table
+	if err := migrateTable(db, edgeTables()[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateEdgeTables(db, "bank-a", "adopt"); err != nil {
+		t.Fatalf("the migration did not resume: %v", err)
+	}
+	checkSchema(t, db)
+	for _, tbl := range edgeTables() {
+		if countWhere(db, tbl.table, "bank-a") == 0 || countWhere(db, tbl.table, legacyBank) != 0 {
+			t.Fatalf("%s: not completed after the interruption", tbl.table)
+		}
+	}
+}
+
+func TestAnUnexpectedPrimaryKeyStopsTheMigration(t *testing.T) {
+	db := sqliteDB(t, "legacy-odd")
+	db.Exec(`CREATE TABLE transactions (sender_id varchar(128), transaction_id varchar(128), PRIMARY KEY (sender_id, transaction_id))`)
+	err := migrateEdgeTables(db, "", "")
+	if err == nil || !strings.Contains(err.Error(), "unexpected schema") {
+		t.Fatalf("a primary key of another shape must stop the migration: %v", err)
+	}
+}
+
+func TestTheLegacyMarkerIsNotABank(t *testing.T) {
+	if err := migrateEdgeTables(sqliteDB(t, "legacy-marker"), legacyBank, ""); err == nil {
+		t.Fatal("EDGE_TENANT_ID must not be the legacy marker")
+	}
+}
+
+// ── Concurrency (PostgreSQL) ──────────────────────────────────────────────
+
+func TestReplicasMigratingTogetherOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	legacyTables(t, db)
+	errs := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		go func() { errs <- migrateEdgeTables(db, "bank-a", "adopt") }()
+	}
+	for i := 0; i < 4; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("a replica's migration failed: %v", err)
+		}
+	}
+	checkSchema(t, db)
+	var adoptions int64
+	db.Model(&EdgeMigrationLog{}).Where("decision = ?", "adopt").Count(&adoptions)
+	if adoptions != 1 || countWhere(db, "transactions", "bank-a") != 1 {
+		t.Fatalf("expected one adoption of one payment, got %d adoption(s)", adoptions)
+	}
+}
+
+func TestTwoBanksWritingTheSameIDsAtOnceOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	for _, table := range []string{"transactions", "account_profiles", "merchant_profiles", "risk_assessments",
+		"edge_outbox", "edge_rescore", "edge_migration_log", "api_key"} {
+		db.Exec(`DROP TABLE IF EXISTS ` + quoteIdent(table))
+	}
+	if err := migrateEdgeTables(db, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	const per = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*per)
+	for _, bank := range []string{"bank-a", "bank-b"} {
+		for i := 0; i < per; i++ {
+			wg.Add(1)
+			go func(bank string, i int) {
+				defer wg.Done()
+				errs <- db.Transaction(func(tx *gorm.DB) error {
+					var p AccountProfile
+					err := forUpdate(tx).First(&p, "tenant_id = ? AND account_id = ?", bank, "SAME-ACC").Error
+					if err != nil {
+						p = AccountProfile{TenantID: bank, AccountID: "SAME-ACC", Status: StatusActive}
+					}
+					p.TotalWithdrawalVolume += 1
+					if err := tx.Create(&Transaction{TenantID: bank, TransactionID: fmt.Sprintf("SAME-%d", i),
+						SenderID: "SAME-ACC", Amount: 1}).Error; err != nil {
+						return err
+					}
+					return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&p).Error
+				})
+			}(bank, i)
+		}
+	}
+	wg.Wait()
+	close(errs)
+	failed := 0
+	for err := range errs {
+		if err != nil {
+			failed++ // two first writers of the same new profile: one loses the insert race and retries in production
+		}
+	}
+	for _, bank := range []string{"bank-a", "bank-b"} {
+		var p AccountProfile
+		if err := db.First(&p, "tenant_id = ? AND account_id = ?", bank, "SAME-ACC").Error; err != nil {
+			t.Fatalf("%s: %v", bank, err)
+		}
+		var n int64
+		db.Model(&Transaction{}).Where("tenant_id = ?", bank).Count(&n)
+		if int64(p.TotalWithdrawalVolume) > n {
+			t.Fatalf("%s's baseline counts another bank's payments: volume %v from %d payments", bank, p.TotalWithdrawalVolume, n)
+		}
+	}
+	if failed > 2 {
+		t.Fatalf("%d of %d concurrent writes failed", failed, 2*per)
+	}
+}
+
+func TestTwoBanksFlushingAtOnceOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	for _, table := range []string{"edge_rescore", "edge_migration_log", "api_key"} {
+		db.Exec(`DROP TABLE IF EXISTS ` + quoteIdent(table))
+	}
+	if err := migrateEdgeTables(db, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		for _, bank := range []string{"bank-a", "bank-b"} {
+			db.Create(&EdgeRescore{TenantID: bank, TransactionID: fmt.Sprintf("%s-%d", bank, i), Body: bank,
+				NextAttemptAt: time.Now()})
+		}
+	}
+	var mu sync.Mutex
+	got := map[string][]string{}
+	core := func(bank string) *coreClient {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			got[bank] = append(got[bank], string(body))
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		t.Cleanup(srv.Close)
+		return newCoreClient(srv.URL, bank+"-key", 50*time.Millisecond, 5, 30*time.Second)
+	}
+	var wg sync.WaitGroup
+	for _, bank := range []string{"bank-a", "bank-b"} {
+		for r := 0; r < 3; r++ { // three replicas per bank
+			wg.Add(1)
+			go func(bank string, c *coreClient) {
+				defer wg.Done()
+				flushRescoresFor(context.Background(), db, c, 4, bank)
+			}(bank, core(bank))
+		}
+	}
+	wg.Wait()
+	for _, bank := range []string{"bank-a", "bank-b"} {
+		for _, body := range got[bank] {
+			if body != bank {
+				t.Fatalf("%s's core received another bank's payment: %q", bank, body)
+			}
+		}
+	}
+	var pending int64
+	db.Model(&EdgeRescore{}).Where("delivered_at IS NULL").Count(&pending)
+	if delivered := len(got["bank-a"]) + len(got["bank-b"]); delivered+int(pending) != 20 || delivered > 20 {
+		t.Fatalf("payments delivered twice or lost: %d delivered, %d pending of 20", delivered, pending)
 	}
 }

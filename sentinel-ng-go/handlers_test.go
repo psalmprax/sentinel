@@ -19,7 +19,7 @@ import (
 func newTestApp(t *testing.T) *fiber.App {
 	t.Helper()
 	DB, _ = gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
-	if err := migrateEdgeTables(DB, ""); err != nil {
+	if err := migrateEdgeTables(DB, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	DB.Exec("DELETE FROM edge_outbox")

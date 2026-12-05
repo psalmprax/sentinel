@@ -32,7 +32,7 @@ import (
 // EdgeRescore is a payment the edge decided alone, waiting to be scored by the core.
 type EdgeRescore struct {
 	ID            uint   `gorm:"primaryKey"`
-	TenantID      string `gorm:"size:64;not null;default:'';index"` // sent to the core only by this bank's edge
+	TenantID      string `gorm:"size:64;not null;index"` // sent to the core only by this bank's edge
 	TransactionID string `gorm:"size:128;index"`
 	Body          string `gorm:"type:text"`
 	Attempts      int
@@ -184,13 +184,19 @@ func enqueueRescore(tx *gorm.DB, transactionID string, body []byte) error {
 
 // FlushRescores delivers queued payments to the core; it returns how many the core accepted.
 func FlushRescores(ctx context.Context, db *gorm.DB, c *coreClient, limit int) int {
+	return flushRescoresFor(ctx, db, c, limit, edgeBank())
+}
+
+// flushRescoresFor delivers the queued payments of one bank (several replicas may flush at once: rows are
+// claimed with SKIP LOCKED on PostgreSQL).
+func flushRescoresFor(ctx context.Context, db *gorm.DB, c *coreClient, limit int, bank string) int {
 	if db == nil || c == nil || !c.available() {
 		return 0
 	}
 	var rows []EdgeRescore
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Only this bank's payments: they go to the core with this edge's key, which files them under its bank
-		q := tx.Where("delivered_at IS NULL AND next_attempt_at <= ? AND tenant_id = ?", time.Now(), edgeBank()).
+		q := tx.Where("delivered_at IS NULL AND next_attempt_at <= ? AND tenant_id = ?", time.Now(), bank).
 			Order("id").Limit(limit)
 		if tx.Dialector.Name() == "postgres" {
 			q = q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})

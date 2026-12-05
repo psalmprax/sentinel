@@ -9,14 +9,22 @@ All notable changes to the SentinelNG fraud detection platform.
 Edges of several banks can share one database; Dependabot targets stage.
 
 ### Upgrade notes (read before deploying)
-1. **The edge migrates its own tables on first start.** `transactions`, `account_profiles` and
-   `merchant_profiles` get a bank column and (bank, ID) primary keys; `risk_assessments`, `edge_outbox` and
-   `edge_rescore` get a bank column. Rows from before 2.10.3 record no bank: the first edge to start 2.10.3
-   gives them its `EDGE_TENANT_ID` (or keeps them bankless if it has none). Where each bank's edge has its own
-   database, that is exactly right. Where edges of several banks already shared one database, their old rows
-   can't be told apart: let the queues drain first (`outbox_backlog` and `rescore_backlog` at 0 on `/ready`),
-   and the bank of the first edge to start inherits the old baselines.
-2. On PostgreSQL the migration locks each of the three tables briefly while its primary key is rebuilt.
+1. **The edge migrates its own tables on first start, one table per transaction.** `transactions`,
+   `account_profiles` and `merchant_profiles` get a bank column and (bank, ID) primary keys;
+   `risk_assessments`, `edge_outbox` and `edge_rescore` get a bank column. Every row they already hold is
+   marked as written before 2.10.3 (`__legacy__`): its bank is unknown, so no edge reads it. An interrupted
+   migration resumes on the next start; replicas starting together migrate one after another.
+   - **Single-bank deployments** (no `EDGE_TENANT_ID`, no API key that belongs to a bank): the rows stay yours,
+     automatically.
+   - **An edge with `EDGE_TENANT_ID`** won't start until you decide, once, with `EDGE_LEGACY_ROWS`:
+     `adopt` if this database held only that bank's edge data (refused where the deployment serves several
+     banks, since the rows can't be attributed), or `set-aside` to keep them unread (this edge's own
+     baselines restart; the core's are unaffected). Pending rescores and alerts among set-aside rows are not
+     sent, so let the queues drain first (`outbox_backlog` and `rescore_backlog` at 0 on `/ready`). The
+     decision is recorded in `edge_migration_log`.
+   - A table whose primary key has any other shape stops the migration rather than being guessed at. On
+     SQLite the rebuild keeps every existing column and index.
+2. On PostgreSQL each table is locked briefly while it is migrated.
 
 ### Fixed
 - An edge's ledger, customer baselines and merchant volumes were keyed by payment ID, account number and
