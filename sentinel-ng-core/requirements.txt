@@ -1,25 +1,25 @@
 annotated-doc==0.0.7
 annotated-types==0.8.0
 anyio==4.16.0
-certifi==2026.10.23
-charset-normalizer==3.5.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
 click==8.5.1
 fastapi==0.165.0
 h11==0.16.0
 idna==3.20
 pydantic==2.12.5  # CrewAI (requirements-agents.txt) requires pydantic<2.13
 pydantic_core==2.41.5  # matches pydantic 2.12.5
-boto3==1.44.9               # AWS: Rekognition Face Liveness, S3 backups
+boto3==1.44.17               # AWS: Rekognition Face Liveness, S3 backups
 pycountry==26.2.16          # ISO 4217 / 3166 numeric codes (EMV 3-D Secure)
 phonenumbers==9.0.44
 requests==2.34.2
-httpx==0.28.1
-rapidfuzz==3.14.6
+httpx==0.28.1  # CrewAI requires httpx<0.29
+rapidfuzz==3.14.7
 starlette==1.10.0
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.0
-uvicorn==0.54.0
+uvicorn==0.55.0
 sqlmodel==0.0.50
 slowapi==0.1.10
 google-generativeai==0.8.6
@@ -30,9 +30,9 @@ aiokafka==0.15.0
 asyncpg==0.32.0
 prometheus-fastapi-instrumentator==8.1.0
 # Tracing when OTEL_EXPORTER_OTLP_ENDPOINT is set (these used to arrive only through the optional agents)
-opentelemetry-sdk==1.45.2
-opentelemetry-exporter-otlp-proto-grpc==1.45.2
-redis==8.1.0
+opentelemetry-sdk==1.45.3
+opentelemetry-exporter-otlp-proto-grpc==1.45.3
+redis==8.2.0
 xgboost==3.4.1
 scikit-learn==1.9.1
 numpy==2.5.5
@@ -40,14 +40,14 @@ psycopg2-binary==2.9.13
 pytest==9.2.0
 pytest-asyncio==1.5.0
 langchain==1.5.2
-langchain-google-genai==4.5.1
-langchain-openai==1.8.4
-langchain-anthropic==1.7.11
+langchain-google-genai==4.5.4
+langchain-openai==1.8.5
+langchain-anthropic==1.7.13
 mcp==1.30.0  # stays on 1.x: CrewAI (requirements-agents.txt) requires mcp<2; app/mcp_server.py runs on both
 alembic>=1.20.1
 PyJWT[crypto]>=2.15.1
 python-multipart>=0.0.34
-httpx2>=2.12.0     # transitive (langsmith); past PYSEC-2026-3846/3848/3849
-httpcore2>=2.10.0  # transitive; past PYSEC-2026-3844
+httpx2>=2.17.0     # transitive (langsmith); past PYSEC-2026-3846/3848/3849
+httpcore2>=2.17.0  # transitive; past PYSEC-2026-3844
 defusedxml==0.7.1  # hardened XML parsing for sanctions list files
-lxml==6.1.3  # tests: validating filings against regulator XSDs (tests/schemas)
+lxml==6.2.1  # tests: validating filings against regulator XSDs (tests/schemas)

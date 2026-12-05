@@ -1,7 +1,9 @@
-# Weekly dependency updates, grouped per ecosystem so each lands as one reviewable PR.
+# Weekly dependency updates, grouped per ecosystem so each lands as one reviewable PR. Every PR targets
+# stage: changes reach master only through a stage -> master merge.
 version: 2
 updates:
   - package-ecosystem: pip
+    target-branch: stage
     directory: /sentinel-ng-core
     schedule: { interval: weekly }
     groups: { python: { patterns: ["*"] } }
@@ -10,18 +12,32 @@ updates:
       # CrewAI allows it.
       - dependency-name: mcp
         update-types: ["version-update:semver-major"]
+      # CrewAI requires pydantic<2.13 (with the matching pydantic-core), aiosqlite<0.22 and httpx<0.29: lift
+      # with CrewAI. Check with: pip install --dry-run -r requirements.txt -r requirements-agents.txt
+      - dependency-name: pydantic
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: pydantic-core
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: aiosqlite
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: httpx
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: gomod
+    target-branch: stage
     directory: /sentinel-ng-go
     schedule: { interval: weekly }
     groups: { go: { patterns: ["*"] } }
   - package-ecosystem: npm
+    target-branch: stage
     directory: /sentinel-ng
     schedule: { interval: weekly }
     groups: { frontend: { patterns: ["*"] } }
   - package-ecosystem: maven
+    target-branch: stage
     directory: /sdk/java
     schedule: { interval: monthly }
   - package-ecosystem: docker
+    target-branch: stage
     directories: ["/sentinel-ng-core", "/sentinel-ng-go", "/sentinel-ng", "/gateway"]
     schedule: { interval: weekly }
     ignore:
@@ -31,5 +47,6 @@ updates:
       - dependency-name: python
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: github-actions
+    target-branch: stage
     directory: /
     schedule: { interval: monthly }

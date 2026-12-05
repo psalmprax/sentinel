@@ -1,4 +1,4 @@
-FROM nginx:1.29-alpine
+FROM nginx:1.31-alpine
 
 RUN apk add --no-cache gettext \
     && mkdir -p /tmp/client_body_temp /tmp/proxy_temp \
