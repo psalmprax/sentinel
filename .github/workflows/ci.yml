@@ -60,6 +60,44 @@ jobs:
           FUZZ_EXAMPLES: "15"
         run: python3 -m pytest tests/fuzz -q -p no:cacheprovider
 
+  walkthrough:
+    # Real use over HTTP against a freshly started core (scripts/feature_walkthrough.py): the proof that
+    # docs/FEATURE_MAP.yaml cites for walkthrough_verified features. The report is kept as an artifact.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r sentinel-ng-core/requirements.txt
+      - name: Start the core
+        working-directory: sentinel-ng-core
+        env:
+          ENV: development
+          SENTINEL_LLM_PROVIDER: test
+          SENTINEL_API_KEY: walkthrough-admin-key-0123456789abcdef
+          DATABASE_URL: sqlite:////tmp/walkthrough.db
+          ONBOARDING_HASH_KEY: walkthrough-onboarding-hash-key-0123456789
+          ENTITY_LINK_PEPPER: walkthrough-pepper-0123456789abcdef
+        run: |
+          nohup python3 -m uvicorn app.main:app --port 8000 > /tmp/core.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8000/health && exit 0; sleep 1; done
+          cat /tmp/core.log; exit 1
+      - name: Walk through the features as their users would
+        run: >-
+          python3 scripts/feature_walkthrough.py --url http://127.0.0.1:8000
+          --key walkthrough-admin-key-0123456789abcdef --report walkthrough.json
+      - name: Core log
+        if: failure()
+        run: tail -200 /tmp/core.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: walkthrough-report
+          path: walkthrough.json
+
   dependency-audit:
     runs-on: ubuntu-latest
     steps:

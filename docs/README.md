@@ -153,6 +153,7 @@ docker-compose up -d
 
 ## 📖 Documentation
 
+- [Feature Map](FEATURE_MAP.yaml) - Every feature, how far it is proven (tested, used for real over HTTP, or not yet run), and its known limits
 - [API Reference](API_REFERENCE.md) - Complete endpoint documentation
 - [Deployment Guide](DEPLOYMENT.md) - Kubernetes & Docker deployment
 - [Architecture Overview](ARCHITECTURE.md) - System design details
