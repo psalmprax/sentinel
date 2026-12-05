@@ -32,6 +32,10 @@ func edgeAPIKeys() []string {
 }
 
 func validateRuntimeConfig() error {
+	if edgeTenant() == legacyBank {
+		// The marker of rows whose bank is unknown, never a bank: an edge with it would read them all
+		return fmt.Errorf("EDGE_TENANT_ID can't be %q", legacyBank)
+	}
 	if !isProduction() {
 		return nil
 	}

@@ -2,12 +2,19 @@
 # edge's rollout; the edge itself never changes its schema in production and refuses to start until this ran.
 # Connects to PostgreSQL directly, not through PgBouncer.
 #
+# Upgrading from an edge older than 2.10.3: stop it first. It can't run on the migrated schema (its writes
+# fail, and its updates by account number alone would overwrite every bank's row). Back up the database:
+# going back to the old edge needs that backup.
+#
+#   kubectl scale deployment sentinel-go --replicas=0
+#   kubectl wait --for=delete pod -l app=sentinel-go --timeout=5m
 #   kubectl delete job sentinel-edge-migrate --ignore-not-found
 #   kubectl apply -f infra/k8s/edge-migrate-job.yaml && kubectl wait --for=condition=complete job/sentinel-edge-migrate --timeout=30m
+#   kubectl apply -f infra/k8s/go-service.yaml
 #
-# Rows the edge wrote before 2.10.3 belong to no bank. Where the deployment serves several banks the Job
-# refuses, changing nothing, until EDGE_LEGACY_ROWS says what they are (docs/OPERATIONS.md):
-#   adopt      they are this edge's bank's (only allowed where it is the deployment's one bank)
+# Rows the edge wrote before 2.10.3 belong to no bank. With EDGE_TENANT_ID set (the same value as in
+# go-service.yaml) the Job refuses, changing nothing, until EDGE_LEGACY_ROWS says what they are:
+#   adopt      they are this bank's (refused where the deployment serves several banks)
 #   set-aside  they stay with no bank, kept for audit, never read; final
 apiVersion: batch/v1
 kind: Job

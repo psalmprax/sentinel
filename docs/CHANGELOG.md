@@ -9,30 +9,44 @@ All notable changes to the SentinelNG fraud detection platform.
 Edges of several banks can share one database; Dependabot targets stage.
 
 ### Upgrade notes (read before deploying)
-1. **The edge's tables are migrated by a step of their own, before the edge rolls out:** `sentinel-go migrate`
-   (`infra/k8s/edge-migrate-job.yaml` after `migrate-job.yaml`; the chart's pre-upgrade hook, after the
-   core's; the `edge-migrate` service in Compose). It connects directly, not through PgBouncer. In production
-   the edge never changes its schema and refuses to start until this ran; in development it still migrates
-   itself at start-up.
-   `transactions`, `account_profiles` and `merchant_profiles` get a bank column and (bank, ID) primary keys;
-   `risk_assessments`, `edge_outbox` and `edge_rescore` get a bank column. Rows already there are marked as
-   written before 2.10.3 (`__legacy__`): their bank is unknown, so no edge reads them until decided.
-2. **The decision about those rows comes first.** The migration is one transaction: if the decision is
+1. **Back up the database, and stop the edge before its migration.** An edge older than 2.10.3 can't run on
+   the migrated schema: its writes fail, and its updates by account number alone would overwrite every
+   bank's row. Going back to an older edge after the migration needs the backup. Payments to the edge are
+   refused from the stop until the 2.10.3 edge is up.
+   - Helm: a pre-upgrade hook scales the edge to zero and waits for its pods to go when the running edge is
+     older than 2.10.3 (`edge.stopBeforeMigration: auto`; `true` or `false` to choose; the hook needs a
+     kubectl image, `migrations.kubectlImage`).
+   - Kubernetes manifests: `kubectl scale deployment sentinel-go --replicas=0` and wait (the steps are at the
+     top of `infra/k8s/edge-migrate-job.yaml`).
+   - Compose: `docker compose stop sentinel-go` before `docker compose up -d --build`.
+2. **The edge's tables are migrated by a step of their own:** `sentinel-go migrate`
+   (`infra/k8s/edge-migrate-job.yaml` after `migrate-job.yaml`; the chart's pre-upgrade hook after the core's;
+   the `edge-migrate` service in Compose). It connects directly, not through PgBouncer. In production the edge
+   never changes its schema and refuses to start until this ran; in development it migrates itself at
+   start-up. `transactions`, `account_profiles` and `merchant_profiles` get a bank column and (bank, ID)
+   primary keys; `risk_assessments`, `edge_outbox` and `edge_rescore` get a bank column. Rows already there
+   are marked as written before 2.10.3 (`__legacy__`): their bank is unknown, so no edge reads them until
+   decided. New rows must name their bank.
+3. **The decision about those rows comes first.** The migration is one transaction: if the decision is
    missing or not allowed it stops before changing anything, and a failure part-way changes nothing either.
-   - **Single-bank deployments** (no `EDGE_TENANT_ID`, no API key that belongs to a bank): the rows stay
-     yours, automatically.
-   - **With `EDGE_TENANT_ID`** set `EDGE_LEGACY_ROWS` (Helm: `edge.legacyRows`) for the migration: `adopt` if
-     this database held only that bank's edge data (refused where the deployment serves several banks, since
-     the rows can't be attributed), or `set-aside` to keep them unread (this edge's own baselines restart;
-     the core's are unaffected). Set-aside is final: a later `adopt` is ignored. Pending rescores and alerts
-     among set-aside rows are not sent, so let the queues drain first (`outbox_backlog` and
-     `rescore_backlog` at 0 on `/ready`). The decision is recorded in `edge_migration_log`.
+   - **Without `EDGE_TENANT_ID`, where no API key belongs to a bank:** the rows stay the deployment's,
+     automatically.
+   - **With `EDGE_TENANT_ID`:** set `EDGE_LEGACY_ROWS` (Helm: `edge.legacyRows`) for the migration, even in a
+     single-bank deployment: `adopt` if this database held only that bank's edge data, or `set-aside` to keep
+     them unread (this edge's own baselines restart; the core's are unaffected). Set-aside is final: a later
+     `adopt` is ignored. Pending rescores and alerts among set-aside rows are not sent, so let the queues
+     drain before stopping the old edge (`outbox_backlog` and `rescore_backlog` at 0 on `/ready`). The
+     decision is recorded in `edge_migration_log`.
+   - `adopt` is refused where API keys belong to more than one bank, or more than one bank is registered. That
+     check can't see banks whose edges shared the database without a core key (rules-only edges, or edges on
+     the master key): `adopt` is your statement that the rows are this bank's.
+   - A row whose key the bank already has is left with the marker and reported, never overwritten.
    - A table whose primary key has any other shape stops the migration rather than being guessed at. On
-     SQLite the rebuild keeps every existing column and index, and refuses tables with triggers.
-3. **Edges still on 2.10.2 keep working during the rollout.** On PostgreSQL the bank column defaults to the
-   legacy marker, so their writes succeed; when the 2.10.3 edge starts it applies the recorded decision to
-   those rows too.
-4. On PostgreSQL the edge's tables are locked while the migration runs (seconds for typical edge tables).
+     SQLite (development) the rebuild keeps columns, indexes and data but not CHECK, foreign-key or column
+     constraints, and refuses tables with triggers.
+4. **The edge's tables are locked exclusively for the whole migration;** its duration grows with their size
+   and hasn't been measured. The migration gives up after `EDGE_MIGRATION_LOCK_TIMEOUT` (default `30s`) if it
+   can't get the locks, rather than stall payments behind them.
 
 ### Fixed
 - An edge's ledger, customer baselines and merchant volumes were keyed by payment ID, account number and

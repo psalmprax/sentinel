@@ -53,7 +53,8 @@ services:
     networks: [sentinel-mesh]
 
   # The edge's schema (2.10.3: keyed by bank), before the edge starts; refuses, changing nothing, while rows
-  # from before 2.10.3 need EDGE_LEGACY_ROWS (docs/OPERATIONS.md)
+  # from before 2.10.3 need EDGE_LEGACY_ROWS. Upgrading from an older edge: `docker compose stop sentinel-go`
+  # first (docs/CHANGELOG.md 2.10.3)
   edge-migrate:
     build:
       context: ./sentinel-ng-go

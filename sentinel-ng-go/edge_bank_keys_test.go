@@ -457,13 +457,19 @@ func TestAnUnexpectedPrimaryKeyStopsTheMigration(t *testing.T) {
 func TestATableWithTriggersIsNotRebuiltWithoutThem(t *testing.T) {
 	db := sqliteDB(t, "legacy-trigger")
 	legacyTables(t, db)
-	db.Exec(`CREATE TRIGGER keep_audit AFTER INSERT ON transactions BEGIN SELECT 1; END`)
+	// On the last table migrated, so the tables before it were already rebuilt when it fails
+	db.Exec(`CREATE TRIGGER keep_audit AFTER INSERT ON edge_rescore BEGIN SELECT 1; END`)
 	err := migrateEdgeTables(db, "", "")
 	if err == nil || !strings.Contains(err.Error(), "triggers") {
 		t.Fatalf("a table with triggers must be refused: %v", err)
 	}
-	if states(t, db)["account_profiles"] != "legacy" {
-		t.Fatal("other tables changed although the migration failed")
+	for table, state := range states(t, db) {
+		if state != "legacy" {
+			t.Fatalf("%s is %s although the migration failed: the earlier tables' changes were not rolled back", table, state)
+		}
+	}
+	if countWhere(db, "transactions", legacyBank) != 0 {
+		t.Fatal("rows changed although the migration failed")
 	}
 }
 
@@ -475,28 +481,77 @@ func TestTheLegacyMarkerIsNotABank(t *testing.T) {
 
 // ── PostgreSQL: rollout and concurrency ───────────────────────────────────
 
-func TestOldEdgesKeepWorkingDuringTheRolloutOnPostgres(t *testing.T) {
+func TestA2102EdgeStillRunningCantWriteRowsOfNoBankOnPostgres(t *testing.T) {
 	db := postgresDB(t)
 	legacyTables(t, db)
 	if err := migrateEdgeTables(db, "bank-a", "adopt"); err != nil {
 		t.Fatal(err)
 	}
-	// A 2.10.2 edge, still serving, writes without a bank
-	if err := db.Exec(`INSERT INTO transactions (transaction_id, amount, sender_id) VALUES ('ROLLOUT-1', 5, 'ACC-OLD')`).Error; err != nil {
-		t.Fatalf("a 2.10.2 edge's write failed during the rollout: %v", err)
+	// What a 2.10.2 edge writes: no bank. Refused, rather than becoming a row of no bank.
+	if err := db.Exec(`INSERT INTO transactions (transaction_id, amount, sender_id) VALUES ('ROLLOUT-1', 5, 'ACC-OLD')`).Error; err == nil {
+		t.Fatal("a write without a bank was accepted after the migration")
 	}
-	if err := db.Exec(`INSERT INTO edge_rescore (transaction_id, body, next_attempt_at) VALUES ('ROLLOUT-1', '{}', now())`).Error; err != nil {
-		t.Fatalf("a 2.10.2 edge's rescore failed during the rollout: %v", err)
+	if err := db.Exec(`INSERT INTO edge_rescore (transaction_id, body, next_attempt_at) VALUES ('ROLLOUT-1', '{}', now())`).Error; err == nil {
+		t.Fatal("a rescore without a bank was accepted after the migration")
 	}
-	if countWhere(db, "transactions", legacyBank) != 1 {
-		t.Fatal("a row written without a bank must be marked legacy")
-	}
-	// The new edge starts: the recorded decision applies to rows written since
-	if err := prepareEdgeTables(db, "bank-a"); err != nil {
+}
+
+func TestStartUpChangesNothingOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	legacyTables(t, db)
+	coreKeys(t, db, "bank-a", "bank-b")
+	if err := migrateEdgeTables(db, "bank-a", "set-aside"); err != nil {
 		t.Fatal(err)
 	}
-	if countWhere(db, "transactions", legacyBank) != 0 || countWhere(db, "edge_rescore", "bank-a") != 2 {
-		t.Fatal("rows written during the rollout were not given the recorded decision")
+	// A running payment holds a row lock; starting replicas must not wait for it, or lock anything
+	busy := db.Begin()
+	defer busy.Rollback()
+	if err := busy.Exec(`SELECT 1 FROM transactions FOR UPDATE`).Error; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- prepareEdgeTables(db, "bank-a") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("start-up waited on a payment's lock")
+	}
+	if countWhere(db, "transactions", legacyBank) != 1 {
+		t.Fatal("start-up changed rows")
+	}
+}
+
+func TestAdoptionNeverOverwritesTheBanksOwnRows(t *testing.T) {
+	db := sqliteDB(t, "legacy-conflict")
+	legacyTables(t, db)
+	if err := migrateEdgeTables(db, "bank-a", "set-aside"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a key that exists both as a legacy row and as the bank's own row, then adopt directly
+	db.Exec(`DELETE FROM edge_migration_log`)
+	if err := db.Create(&Transaction{TenantID: "bank-a", TransactionID: "OLD-1", SenderID: "ACC-NEW", Amount: 7}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error { return applyDecision(tx, "bank-a", legacyAdopt) }); err != nil {
+		t.Fatalf("a key the bank already has must not fail the adoption: %v", err)
+	}
+	var own Transaction
+	db.First(&own, "tenant_id = ? AND transaction_id = ?", "bank-a", "OLD-1")
+	if own.SenderID != "ACC-NEW" || countWhere(db, "transactions", legacyBank) != 1 {
+		t.Fatalf("the bank's own row was overwritten, or the conflicting legacy row moved: %+v", own)
+	}
+	if countWhere(db, "account_profiles", "bank-a") != 1 {
+		t.Fatal("rows without a conflict were not adopted")
+	}
+}
+
+func TestTheLegacyMarkerIsRefusedAtStartUp(t *testing.T) {
+	t.Setenv("EDGE_TENANT_ID", legacyBank)
+	if err := validateRuntimeConfig(); err == nil {
+		t.Fatal("an edge must not serve with the legacy marker as its bank")
 	}
 }
 
