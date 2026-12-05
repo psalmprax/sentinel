@@ -35,7 +35,7 @@ SentinelNG uses a "defense in depth" approach - multiple layers of security so t
 | API Key Auth | Unauthorized access | Only approved systems can connect |
 | JWT Tokens | Token forgery | Federated banks verified securely |
 | Rate Limiting | Request floods from one client | One client can't exhaust the API for others |
-| Tenant Isolation | Data leaks between banks | Every query is limited to the caller's bank (tested in CI) |
+| Tenant Isolation | Data leaks between banks | Every query is limited to the caller's bank (covered by the test suite and the walkthrough; see FEATURE_MAP.yaml) |
 | Encryption | Data theft in transit and at rest | TLS between services; sensitive fields encrypted or hashed |
 
 ### Compliance
@@ -202,7 +202,7 @@ Combined anomalies (e.g., Bulk export at 2 AM from a restricted branch) will tri
 - `npm audit --audit-level=high` on the console and the JavaScript SDK;
 - a container image scan (Trivy).
 
-The optional CrewAI agents have their own `requirements-agents.txt` and are tested in CI. They are kept out of the default install because their dependency tree carried unfixed vulnerabilities.
+The optional CrewAI agents have their own `requirements-agents.txt`, which CI audits for known vulnerabilities. They are kept out of the default install because their dependency tree carried unfixed vulnerabilities.
 
 **Hardening in 2.7.1:**
 - **XML parsing.** Sanctions lists are parsed with `defusedxml`; DTDs and entities are refused.

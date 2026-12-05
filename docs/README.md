@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Stack-Python%20%2B%20Go-orange" alt="Stack">
 </p>
 
-**SentinelNG** is an enterprise-grade fraud detection and prevention platform designed for financial institutions. It combines real-time transaction scoring, machine learning, inter-bank federation, and comprehensive case management to detect and prevent financial fraud at scale.
+**SentinelNG** is a fraud detection and prevention platform for banks. It combines real-time transaction scoring, rules with governed machine learning, inter-bank federation and case management. It has not yet run at a bank; [FEATURE_MAP.yaml](FEATURE_MAP.yaml) says how far each feature is proven.
 
 ---
 

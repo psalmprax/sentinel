@@ -2,6 +2,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,25 +18,63 @@ def _current_docs():
         yield path, text
 
 
-# Claims that need independent evidence. A line may mention them only to say they are not (yet) true.
+# Claims that need independent evidence. A line may make one only to deny it, with the denial just before
+# the claim ("not PCI DSS Level 1 certified"); a "no" elsewhere in the line ("certified with no extra work")
+# doesn't count.
 UNPROVEN = [
     r"PCI[ -]DSS Level 1",
     r"\b(PCI|CBN|NDPR|NDPA|GDPR|SOC ?2|ISO ?27001|DORA)\b[^.|\n]{0,25}\b(compliant|certified)\b",
     r"millions? of transactions",
-    r"\b\d{1,3}(,\d{3})+ ?TPS\b",
-    r"\b(guarantee[sd]?|100% (detection|accuracy)|zero false positives)\b",
+    r"\bguarantee[sd]? (to |that it )?(detect|catch|stop|prevent)|\b100% (detection|accuracy)\b|\bzero false positives\b",
+    r"\bproduction[- ](ready|proven)\b|\bbattle[- ]tested\b|\benterprise[- ]grade\b",
 ]
-NEGATIONS = re.compile(r"\bnot\b|\bno\b|n't\b|\bnever\b|\bneeds?\b|\bwithout\b|\btarget|\bgoal|\brequire", re.I)
+DENIED_BEFORE = re.compile(r"\b(not|never|no|isn't|aren't|without|nor)\b[^.|\n]{0,40}$", re.I)
+# Throughput: the measured figure is about 35 TPS (docs/PERFORMANCE.md). A higher figure must say it is a
+# target, goal or projection.
+MEASURED_TPS = 60
+TPS = re.compile(r"\b(\d+(?:[.,]\d+)*)\s?(k|thousand|million|m)?\s?TPS\b", re.I)
+PROJECTION = re.compile(r"\b(target|goal|would|projected|needs about|not measured|unmeasured)\b", re.I)
+
+
+def _overclaims(line: str, measurements: bool = False):
+    for pattern in UNPROVEN:
+        for m in re.finditer(pattern, line, re.I):
+            if not DENIED_BEFORE.search(line[:m.start()]):
+                yield m.group(0)
+    for m in ([] if measurements else TPS.finditer(line)):
+        value = float(m.group(1).replace(",", ""))
+        value *= {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}.get((m.group(2) or "").lower(), 1)
+        if value > MEASURED_TPS and not PROJECTION.search(line):
+            yield m.group(0)
 
 
 def test_current_docs_make_no_unproven_certification_or_capacity_claims():
     found = []
     for path, text in _current_docs():
         for n, line in enumerate(text.splitlines(), 1):
-            for pattern in UNPROVEN:
-                if re.search(pattern, line, re.I) and not NEGATIONS.search(line):
-                    found.append(f"{path.relative_to(ROOT)}:{n}: {line.strip()[:120]}")
+            # PERFORMANCE.md is where throughput is measured: its figures are the evidence, not claims
+            for claim in _overclaims(line, measurements=path.name == "PERFORMANCE.md"):
+                found.append(f"{path.relative_to(ROOT)}:{n}: {claim!r} in {line.strip()[:120]}")
     assert not found, "Unproven claims (say what is measured or assessed, or that it isn't):\n" + "\n".join(found)
+
+
+@pytest.mark.parametrize("line", [
+    "SentinelNG is PCI DSS Level 1 certified with no extra work.",
+    "Handles 50,000 TPS on commodity hardware, as banks require.",
+    "Scales to 10k TPS.",
+    "An enterprise-grade platform.",
+    "It is guaranteed to catch every scam.",
+])
+def test_the_overclaim_check_is_not_fooled_by_a_stray_no(line):
+    assert list(_overclaims(line))
+
+
+@pytest.mark.parametrize("line", [
+    "SentinelNG is not PCI DSS Level 1 certified.",
+    "The target is 5,000 TPS; about 35 TPS is measured.",
+])
+def test_the_overclaim_check_lets_denials_and_targets_through(line):
+    assert not list(_overclaims(line))
 
 
 def test_the_documented_go_version_is_the_one_the_module_needs():
@@ -143,3 +183,96 @@ def test_an_invisible_or_unknown_payment_gets_no_invented_verdict():
     assert client.get("/v1/investigate/NEVER_SEEN_1", headers=MASTER).status_code == 404
     adhoc = client.get("/v1/investigate/NEVER_SEEN_2?score=70&flags=MULE_ACCOUNT", headers=MASTER)
     assert adhoc.status_code == 200 and adhoc.json()["narrative"].startswith("No stored record")
+
+
+# ── From the independent review of these corrections ─────────────────────────
+
+def _rules_picked_world(seed=3, n=60_000):
+    """Rules alert on half the fraud at about 10% precision; analysts review the alerts and 60% of missed fraud
+    is disputed. So confirmed outcomes are the rules' alerts plus disputed misses."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    y = (rng.random(n) < 0.005).astype(int)
+    alerted = np.where(y == 1, rng.random(n) < 0.5, rng.random(n) < 0.024)
+    rules = np.where(alerted, 60 + 40 * rng.random(n), 40 * rng.random(n))
+    confirmed = alerted | ((y == 1) & (rng.random(n) < 0.6))
+    return y, rules, confirmed
+
+
+def _split(y, model, rules, mask):
+    ids = list(range(len(y)))
+    pick = lambda a: [a[i] for i in ids if mask[i]]
+    return {"y": pick(list(y)), "model": pick(list(model)), "rules": pick(list(rules)), "clusters": pick(ids)}
+
+
+def test_a_model_ranking_against_the_rules_is_not_promoted():
+    import numpy as np
+    from app.model_registry import promotion_gate
+
+    y, rules, confirmed = _rules_picked_world()
+    inverted = -rules + np.random.default_rng(1).random(len(y))
+    everyone = np.ones(len(y), dtype=bool)
+    gate = promotion_gate(_split(y, inverted, rules, confirmed), _split(y, inverted, rules, everyone), rounds=150)
+    # On confirmed outcomes alone it looks better (this is the bias): the population check stops it
+    assert gate["confirmed"]["low"] > 0
+    assert not gate["passed"] and "all matured payments" in gate["reason"]
+
+
+def test_a_model_better_everywhere_passes_both_checks():
+    import numpy as np
+    from app.model_registry import promotion_gate
+
+    y, rules, confirmed = _rules_picked_world()
+    better = rules + 80 * y * (np.random.default_rng(2).random(len(y)) < 0.8)
+    everyone = np.ones(len(y), dtype=bool)
+    gate = promotion_gate(_split(y, better, rules, confirmed), _split(y, better, rules, everyone), rounds=150)
+    assert gate["passed"], gate["reason"]
+
+
+def test_clustered_fraud_widens_the_interval():
+    import numpy as np
+    from app.model_registry import pr_auc_gain_interval
+
+    rng = np.random.default_rng(5)
+    # 12 mule receivers with 20 fraudulent payments each; the model catches some rings and misses others
+    ring_quality = rng.random(12) < 0.5
+    y, model, rules, receivers = [], [], [], []
+    for r in range(12):
+        for _ in range(20):
+            y.append(1)
+            model.append(rng.random() + (1.5 if ring_quality[r] else 0.0))
+            rules.append(rng.random() + 0.5)
+            receivers.append(f"MULE{r}")
+    for i in range(3000):
+        y.append(0)
+        model.append(rng.random())
+        rules.append(rng.random())
+        receivers.append(f"SHOP{i}")
+    rows = pr_auc_gain_interval(y, model, rules, rounds=300)
+    by_receiver = pr_auc_gain_interval(y, model, rules, rounds=300, clusters=receivers)
+    assert by_receiver["high"] - by_receiver["low"] > 1.5 * (rows["high"] - rows["low"])
+
+
+def test_a_rejected_model_cant_be_promoted_by_retiring_it_first():
+    import json
+    import uuid
+    from sqlmodel import Session
+    from app.database import engine, init_db
+    from app.model_registry import ModelVersion, model_registry
+
+    init_db()
+    with Session(engine) as session:
+        mv = ModelVersion(version=f"m-rej-{uuid.uuid4().hex[:6]}", status="rejected", algorithm="test",
+                          metrics=json.dumps({"gate": {"passed": False}}), notes="not better")
+        session.add(mv)
+        session.commit()
+        model_registry.retire(session, mv.version)
+        with pytest.raises(PermissionError):
+            model_registry.promote(session, mv.version, "bob")
+        # A model from before the gate was recorded needs an explicit, audited override too
+        old = ModelVersion(version=f"m-old-{uuid.uuid4().hex[:6]}", status="candidate", algorithm="test")
+        session.add(old)
+        session.commit()
+        with pytest.raises(PermissionError):
+            model_registry.promote(session, old.version, "bob")

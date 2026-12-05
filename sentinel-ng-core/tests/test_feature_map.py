@@ -18,9 +18,16 @@ def _ran(suite: str) -> bool:
     return bool(SUITES[suite].get("last_run"))
 
 
+def _cite(entry):
+    """(suite, ref, config) of one cited test: {suite: ref} plus an optional config: true."""
+    (suite, ref), = ((k, v) for k, v in entry.items() if k != "config")
+    return suite, ref, bool(entry.get("config"))
+
+
 def _evidence_level(feature) -> str:
     level = "implemented"
-    if any(_ran(suite) for t in feature.get("tests") or [] for suite in t):
+    # Only a test of the behaviour, in a suite that has run, counts; a configuration check proves no behaviour
+    if any(_ran(suite) and not config for suite, _, config in map(_cite, feature.get("tests") or [])):
         level = "tested"
         if feature.get("walkthrough") and _ran("walkthrough"):
             level = "walkthrough_verified"
@@ -51,7 +58,7 @@ def test_cited_code_exists(feature):
 @pytest.mark.parametrize("feature", FEATURES, ids=lambda f: f["id"])
 def test_cited_tests_exist(feature):
     for cite in feature.get("tests") or []:
-        (suite, ref), = cite.items()
+        suite, ref, _ = _cite(cite)
         assert suite in SUITES, suite
         path, name = ref.split("::")
         source = (ROOT / path).read_text()
@@ -80,6 +87,18 @@ def test_nothing_claims_production_without_evidence():
     for f in FEATURES:
         if f["maturity"] == "production_verified":
             assert f.get("production_evidence"), f["id"]
+
+
+def test_a_configuration_check_proves_no_behaviour():
+    configured = {"tests": [{"core_python": "sentinel-ng-core/tests/test_feature_map.py::test_feature_ids_are_unique_and_levels_known",
+                             "config": True}]}
+    assert _evidence_level(configured) == "implemented"
+
+
+def test_suite_runs_name_their_commit():
+    for name, suite in SUITES.items():
+        if suite.get("last_run"):
+            assert re.fullmatch(r"[0-9a-f]{7,40}", str(suite["last_run"].get("commit", ""))), name
 
 
 def test_the_checker_catches_an_overclaim():

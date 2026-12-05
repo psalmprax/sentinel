@@ -29,6 +29,33 @@ func fallbackReviewAmount() (amount float64, set bool, err error) {
 	return amount, true, nil
 }
 
+// fallbackRate is how many units of EDGE_FALLBACK_CURRENCY (default NGN) one unit of currency is worth, from
+// EDGE_FALLBACK_RATES ("USD=1500,EUR=1650"); ok is false when there is no rate for it.
+func fallbackRate(currency string) (rate float64, ok bool) {
+	base := strings.ToUpper(strings.TrimSpace(os.Getenv("EDGE_FALLBACK_CURRENCY")))
+	if base == "" {
+		base = "NGN"
+	}
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if currency == "" || currency == base {
+		return 1, true
+	}
+	for _, pair := range strings.Split(os.Getenv("EDGE_FALLBACK_RATES"), ",") {
+		code, value, found := strings.Cut(strings.TrimSpace(pair), "=")
+		if !found || !strings.EqualFold(strings.TrimSpace(code), currency) {
+			continue
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && v > 0 {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+func rulesOnly() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("EDGE_RULES_ONLY")), "true")
+}
+
 // edgeAPIKeys are the keys callers of the edge present. EDGE_API_KEYS (comma-separated, so a key can be
 // rotated with two in place) is the edge's own credential: it scores payments and nothing else. Without it
 // the edge falls back to SENTINEL_API_KEY, the core's master key, which grants every permission in the core;
@@ -70,16 +97,18 @@ func validateRuntimeConfig() error {
 
 	// Payments get the core's full decision (core.go); rules-only is an explicit choice.
 	if strings.TrimSpace(os.Getenv("CORE_SCORE_URL")) == "" {
-		if !strings.EqualFold(strings.TrimSpace(os.Getenv("EDGE_RULES_ONLY")), "true") {
+		if !rulesOnly() {
 			return fmt.Errorf("CORE_SCORE_URL must be set in production (or EDGE_RULES_ONLY=true to skip the core's checks)")
 		}
 	} else if len(strings.TrimSpace(os.Getenv("CORE_API_KEY"))) < 32 {
 		return fmt.Errorf("CORE_API_KEY (a core key with the score scope, 32+ characters) must be set with CORE_SCORE_URL")
-	} else if _, set, err := fallbackReviewAmount(); err != nil || !set {
-		// What the edge does with a larger payment when the core doesn't answer is the bank's decision: a later
-		// rescore can't recall money already sent.
-		return fmt.Errorf("EDGE_FALLBACK_REVIEW_AMOUNT must be set in production with CORE_SCORE_URL: the amount "+
-			"from which a payment the edge decides alone (core unavailable) is held for review, or \"off\" (%v)", err)
+	}
+	// What the edge does with a larger payment it decides without the core (core unavailable, or rules-only)
+	// is the bank's decision: a later rescore can't recall money already sent.
+	if _, set, err := fallbackReviewAmount(); err != nil || !set {
+		return fmt.Errorf("EDGE_FALLBACK_REVIEW_AMOUNT must be set in production: the amount (in "+
+			"EDGE_FALLBACK_CURRENCY, default NGN) from which a payment the edge decides without the core is held "+
+			"for review, or \"off\" (%v)", err)
 	}
 
 	required := []string{"DATABASE_URL", "NATS_URL", "REDIS_URL"}

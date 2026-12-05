@@ -217,3 +217,52 @@ func TestProductionNeedsAFallbackDecisionWithACore(t *testing.T) {
 		t.Fatalf("an invalid amount must be refused, got %v", err)
 	}
 }
+
+func TestFallbackHoldConvertsOtherCurrenciesAndHoldsWhenItCant(t *testing.T) {
+	t.Setenv("EDGE_FALLBACK_REVIEW_AMOUNT", "500000")
+	t.Setenv("EDGE_FALLBACK_CURRENCY", "")
+	decide := func(amount float64, currency, action string) RiskResult {
+		r := RiskResult{Action: action}
+		ApplyFallbackPolicy(&r, amount, currency, "CORE_UNAVAILABLE")
+		return r
+	}
+	t.Setenv("EDGE_FALLBACK_RATES", "")
+	if r := decide(400_000, "USD", ActionApprove); r.Action != ActionReview {
+		t.Fatalf("USD 400,000 with no rate to compare must be held, got %s", r.Action)
+	}
+	t.Setenv("EDGE_FALLBACK_RATES", "USD=1500, EUR=1650")
+	if r := decide(400_000, "USD", ActionApprove); r.Action != ActionReview {
+		t.Fatalf("USD 400,000 (NGN 600m) must be held, got %s", r.Action)
+	}
+	if r := decide(100, "usd", ActionApprove); r.Action != ActionApprove {
+		t.Fatalf("USD 100 (NGN 150,000) is below the limit, got %s", r.Action)
+	}
+	if r := decide(600_000, "NGN", ActionMFA); r.Action != ActionReview {
+		t.Fatalf("step-up authentication is not a hold: a coached victim passes it; got %s", r.Action)
+	}
+	if r := decide(600_000, "NGN", ActionFreeze); r.Action != ActionFreeze {
+		t.Fatalf("a stronger decision stays, got %s", r.Action)
+	}
+}
+
+func TestRulesOnlyEdgesHoldLargerPaymentsToo(t *testing.T) {
+	app := newTestApp(t)
+	core = nil
+	t.Setenv("EDGE_RULES_ONLY", "true")
+	t.Setenv("EDGE_FALLBACK_REVIEW_AMOUNT", "1000")
+	resp, err := authedReq(app, fiber.MethodPost, "/v1/score", scoreBody("RO_LARGE", 1500))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("%v %v", resp, err)
+	}
+	if got := decode(t, resp); got["recommended_action"] != ActionReview || !strings.Contains(fmt.Sprint(got["flags"]), "RULES_ONLY") {
+		t.Fatalf("a rules-only edge decides every payment without the core: hold and mark it, got %v", got)
+	}
+
+	t.Setenv("ENV", "production")
+	t.Setenv("EDGE_API_KEYS", "edge-key-000000000000000000000000000")
+	t.Setenv("CORE_SCORE_URL", "")
+	t.Setenv("EDGE_FALLBACK_REVIEW_AMOUNT", "")
+	if err := validateRuntimeConfig(); err == nil || !strings.Contains(err.Error(), "EDGE_FALLBACK_REVIEW_AMOUNT") {
+		t.Fatalf("rules-only production needs the fallback decision too, got %v", err)
+	}
+}

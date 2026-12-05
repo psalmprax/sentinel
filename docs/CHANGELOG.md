@@ -48,7 +48,12 @@ stage.
 4. **The edge's tables are locked exclusively for the whole migration;** its duration grows with their size
    and hasn't been measured. The migration gives up after `EDGE_MIGRATION_LOCK_TIMEOUT` (default `30s`) if it
    can't get the locks, rather than stall payments behind them.
-5. **Federation (only if you run the shared federation NATS).** Each bank now connects to it with
+5. **The edge needs `EDGE_FALLBACK_REVIEW_AMOUNT` in production** (an amount in `EDGE_FALLBACK_CURRENCY`,
+   default NGN, or `off`), also in rules-only mode; the manifests and chart set 500000. Rules-only edges now
+   hold payments from that amount for review.
+6. **Model promotion:** models trained before 2.10.3 have no recorded gate and need `force=true` (audited) to
+   be promoted again; retrain instead where you can.
+7. **Federation (only if you run the shared federation NATS).** Each bank now connects to it with
    `FEDERATION_NATS_URL`, `FEDERATION_BANK_CODE`, `FEDERATION_NATS_USER` and `FEDERATION_NATS_PASSWORD`; its
    `NATS_URL` points at its own NATS. The cluster needs `nats-federation-tls` and `federation-nats-users` (one
    password per bank, plus `aggregator`). See docs/FEDERATION.md.
@@ -73,6 +78,22 @@ stage.
   the federation unavailable); it now uses the federation connection when one is configured. A federation
   message that can't be sent is logged, never queued for the bank's own NATS.
 - `start.sh` quotes every `NATS_<NAME>_PASSWORD`, not only the core's, worker's and edge's.
+- A model could be promoted on a lucky hold-out: the gate compared point estimates with as few as 5 fraud
+  cases, and counted unreviewed payments as proven legitimate. Promotion now needs at least 30 confirmed fraud
+  cases, a PR AUC gain over the rules whose 95% interval (bootstrapped by receiving account) is above zero on
+  confirmed outcomes, and no loss on all matured payments, which stops a model that only ranks against the
+  rules. Promotion reads the recorded evaluation, so retiring a rejected model no longer lets it be promoted
+  without `force` (docs/ML_GUIDE.md).
+- When the core didn't answer, the edge approved any payment its rules approved. It now holds payments from
+  `EDGE_FALLBACK_REVIEW_AMOUNT` (required in production) for review, including ones that would go through
+  after step-up authentication, and does the same in rules-only mode. Amounts in other currencies are
+  converted with `EDGE_FALLBACK_RATES`; without a rate they are held. Such decisions carry `CORE_UNAVAILABLE`
+  or `RULES_ONLY`.
+- `GET /v1/investigate/{id}` answered 200 with an invented "fits the historical baseline" verdict for a
+  payment that doesn't exist or belongs to another bank. It now answers 404 `TRANSACTION_NOT_FOUND`.
+- Docs claimed PCI DSS Level 1, CBN and NDPR compliance, and millions of TPS; none is assessed or measured.
+  They now say what is measured (about 35 TPS through the full pipeline on 2 vCPUs) and that nothing is
+  certified. `docs/FEATURE_MAP.yaml` says how far each feature is proven, and a check keeps it honest.
 
 ### Changed
 - Dependency updates: nginx 1.31, golang 1.27 (edge build image), the Go module group, vite 8.4.1 and the

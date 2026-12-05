@@ -78,7 +78,7 @@ def promote_model(version: str, request: Request, force: bool = Query(False),
     except LookupError as exc:
         raise HTTPException(404, str(exc))
     except PermissionError as exc:
-        raise HTTPException(409, f"{exc}. Pass force=true to promote anyway.")
+        raise HTTPException(409, f"{exc}. Overriding the evaluation (force=true) is recorded as forced in the audit log.")
     audit_logger.log(AuditAction.MODEL_PROMOTE, actor_id=actor, resource_type="model", resource_id=version,
                      details={"forced": force})
     return as_dict(mv)

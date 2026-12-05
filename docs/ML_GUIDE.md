@@ -13,17 +13,29 @@ bank's own outcomes, that it catches more fraud than the rules at the same alert
 | Legitimate (0) | Investigations an analyst dismissed; disputes denied; optionally, payments older than `maturity_days` (30) that were never alerted or disputed |
 
 Unreviewed payments are an *inferred* label, not a confirmed one: fraud is often reported late or never. Each
-row records its provenance; inferred rows can be used for training but never to judge a model.
+row records its provenance. Inferred rows can be used for training (`include_unreviewed`), and are always kept
+in the hold-out for the second check below.
 
 `GET /v1/admin/models/labels` shows how many labelled outcomes there are, by source. Training refuses to run
 with fewer than `MODEL_MIN_LABELS` (200) labelled payments or fewer than twice `MODEL_MIN_TEST_FRAUD` (30)
 confirmed frauds.
 
-**Promotion gate.** The newest 25% of labelled payments are held out, and only their confirmed outcomes are
-scored. A model becomes a candidate only with at least `MODEL_MIN_TEST_FRAUD` confirmed fraud cases in the
-hold-out and a PR AUC gain over the rules whose 95% paired bootstrap interval (`MODEL_BOOTSTRAP_ROUNDS`, 500)
-lies entirely above zero. The interval and what it was computed on are stored with the model
-(`metrics.pr_auc_gain`, `metrics.evaluated_on`).
+**Promotion gate.** The newest 25% of matured payments are held out. A model becomes a candidate only if both:
+
+1. **It beats the rules on confirmed outcomes:** at least `MODEL_MIN_TEST_FRAUD` confirmed fraud cases in the
+   hold-out, and a PR AUC gain whose 95% bootstrap interval (`MODEL_BOOTSTRAP_ROUNDS`, 500) lies above zero.
+2. **It is no worse on all matured payments** (unreviewed counted as legitimate): the interval's lower bound is
+   above `-MODEL_NONINFERIORITY_MARGIN` (0.01). Confirmed outcomes are mostly payments the rules alerted on
+   plus disputed misses, so on them alone a model that ranks *against* the rules can look better; on all
+   payments it can't (`test_a_model_ranking_against_the_rules_is_not_promoted`).
+
+The bootstrap resamples receiving accounts, not single payments: fraud comes in rings and campaigns, and
+resampling rows would make the interval too narrow. Both intervals, the reason and the alert-volume metrics
+over all held-out payments are stored with the model (`metrics.gate`, `metrics.all_matured`). Promotion reads
+the recorded gate, whatever the model's status says later; overriding it (`force=true`) is recorded as forced.
+
+**Known limits.** Retraining until a model passes is not counted against it (each attempt is a fresh test
+at 95%). The hold-out is one time window; a model can pass on a quiet quarter.
 
 **Features** are the decision's own reason codes (points per signal), plus amount (in the reporting
 currency), hour and channel. Serving computes them the same way from the live reasons, so there is no

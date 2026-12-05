@@ -52,7 +52,12 @@ class Walk:
         return r.json() if r.headers.get("content-type", "").startswith("application/json") else r.text
 
     def score(self, headers=None, **overrides):
-        return self.call("POST", "/v1/score", headers=headers or self.state.get("integrator"), json=payment(**overrides))
+        r = self.call("POST", "/v1/score", headers=headers or self.state.get("integrator"), json=payment(**overrides))
+        self.state["scored"] = self.state.get("scored", 0) + 1
+        return r
+
+
+STOPPED = ("ACCOUNT_FREEZE", "BLOCK", "DECLINE")   # a payment that does not go through, even after step-up
 
 
 def codes(result):
@@ -66,10 +71,15 @@ def check(condition, message):
 
 # ── Operations ────────────────────────────────────────────────────────────
 
-@step("health", "operator", "The core reports itself healthy and ready")
+@step("health", "operator", "The core is up, its database answers, and readiness says what is missing")
 def _health(w):
     check(w.call("GET", "/v1/health").get("status") in ("ok", "healthy"), "health is not ok")
     ready = w.call("GET", "/v1/ready", expect=(200, 503))
+    checks = ready.get("checks", {})
+    check(checks.get("database") is True, f"the database does not answer: {ready}")
+    # Without Redis and NATS (as in CI) the core must say it is degraded, not ready
+    if not (checks.get("redis") and checks.get("nats")):
+        check(ready.get("status") != "ok", f"ready reports ok although dependencies are down: {ready}")
     return {"ready": ready}
 
 
@@ -111,7 +121,8 @@ def _block(w):
     w.call("POST", "/v1/admin/lists/", json={"list_type": "block", "entity_type": "account", "value": payee,
                                             "reason": "walkthrough: confirmed mule"})
     r = w.score(receiver_id=payee)
-    check(r["recommended_action"] != "APPROVE", "a payment to a blocked payee was approved")
+    check(r["recommended_action"] in STOPPED, f"a payment to a blocked payee was not stopped: {r['recommended_action']}")
+    check("BLOCKLIST_MATCH" in codes(r), f"stopped, but not for the block list: {sorted(codes(r))}")
     return {"action": r["recommended_action"], "reasons": sorted(codes(r))}
 
 
@@ -121,7 +132,7 @@ def _scam(w):
                 receiver_id=uid("PAYEE"))
     found = [c for c in codes(r) if "SCAM" in c or "INVESTMENT" in c]
     check(found, f"no scam reason among {sorted(codes(r))}")
-    return {"action": r["recommended_action"], "scam_reasons": found}
+    return {"action": r["recommended_action"], "scam_reasons": found, "customer_warning": r.get("customer_warning")}
 
 
 @step("freeze_blocks_sender", "analyst", "Freezing an account stops its next payment")
@@ -129,9 +140,12 @@ def _freeze(w):
     sender = uid("CUST")
     w.call("POST", f"/v1/account/{sender}/freeze")
     r = w.score(sender_id=sender)
-    check(r["recommended_action"] != "APPROVE", "a frozen account's payment was approved")
+    check(r["recommended_action"] in STOPPED, f"a frozen account's payment was not stopped: {r['recommended_action']}")
+    check("ACCOUNT_LOCKED" in codes(r), f"stopped, but not because the account is frozen: {sorted(codes(r))}")
     w.call("POST", f"/v1/account/{sender}/unfreeze")
-    return {"action": r["recommended_action"]}
+    after = w.score(sender_id=sender, amount=8_000.0)
+    check(after["recommended_action"] == "APPROVE", f"still stopped after unfreezing: {after['recommended_action']}")
+    return {"action": r["recommended_action"], "after_unfreeze": after["recommended_action"]}
 
 
 # ── Investigation ─────────────────────────────────────────────────────────
@@ -160,7 +174,10 @@ def _investigate(w):
     held = w.state["held"]
     r = w.call("GET", f"/v1/investigate/{held['transaction_id']}")
     narrative = (r.get("narrative") or "").strip()
-    check(len(narrative) > 40, f"no explanation for the analyst: {narrative!r}")
+    # About this payment, with the score it was given and why it was held
+    check(held["transaction_id"] in narrative, f"the explanation is not about this payment: {narrative[:200]!r}")
+    check(f"{int(held['risk_score'])}/100" in narrative, f"the explanation doesn't give the score: {narrative[:200]!r}")
+    check("flagged" in narrative.lower() or "held" in narrative.lower(), f"no reason given: {narrative[:200]!r}")
     return {"narrative": narrative[:160]}
 
 
@@ -191,8 +208,15 @@ def _dispute(w):
 @step("simulate_a_rule_change", "administrator", "A rule change is simulated on past decisions before it goes live")
 def _simulate(w):
     r = w.call("POST", "/v1/admin/rules/simulate", json={"overrides": {"review_threshold_score": 15}, "days": 7})
-    check(isinstance(r, dict) and r, "no simulation result")
-    return {"keys": sorted(r)[:10]}
+    current, proposed = r["current"], r["proposed"]
+    check(current["transactions"] > 0 and proposed["transactions"] == current["transactions"],
+          f"not simulated on the same past decisions: {current['transactions']} vs {proposed['transactions']}")
+    # A lower review threshold can only raise levels: fewer LOW decisions, and examples of what changed
+    check(proposed["by_level"]["LOW"] <= current["by_level"]["LOW"], f"lowering the threshold lowered levels: {r}")
+    check(r["changed_examples"] and all(e["proposed"]["level"] != e["current"]["level"] for e in r["changed_examples"]),
+          "no example of a decision the change would alter")
+    return {"low_before": current["by_level"]["LOW"], "low_after": proposed["by_level"]["LOW"],
+            "changed": len(r["changed_examples"])}
 
 
 @step("model_needs_evidence", "administrator", "Training without enough confirmed outcomes is refused, with the reason")
@@ -218,7 +242,9 @@ def _insider(w):
     r = w.call("POST", "/v1/staff-activity", json={"events": events})
     check(r.get("accepted") == 3, f"expected 3 accepted, got {r}")
     risk = w.call("GET", f"/v1/insider-score/{staff}")
-    return {"accepted": r["accepted"], "score_fields": sorted(risk)[:8]}
+    check(risk.get("staff_id") == staff and risk.get("events") == 3, f"the activity was not counted for the staff member: {risk}")
+    check(isinstance(risk.get("risk_score"), (int, float)) and 0 <= risk["risk_score"] <= 100, f"no score: {risk}")
+    return {"events": risk["events"], "risk_score": risk["risk_score"], "status": risk.get("status")}
 
 
 # ── Isolation between banks ───────────────────────────────────────────────
@@ -240,8 +266,12 @@ def _isolation(w):
 @step("metrics_exported", "operator", "Decisions are counted in the Prometheus metrics the alert rules use")
 def _metrics(w):
     text = w.http.get("/metrics").text
-    check("sentinel_decisions_total" in text, "sentinel_decisions_total is not exported")
-    return {"lines": len(text.splitlines())}
+    samples = [float(line.rsplit(" ", 1)[1]) for line in text.splitlines()
+               if line.startswith("sentinel_decisions_total{")]
+    # Every payment this walk scored was counted (the HELP line alone would not prove it)
+    check(sum(samples) >= w.state.get("scored", 0) > 0,
+          f"decisions counted {sum(samples)}, payments scored in this walk {w.state.get('scored')}")
+    return {"decisions_counted": sum(samples), "scored_in_walk": w.state["scored"]}
 
 
 def main():

@@ -369,18 +369,28 @@ func PolicyBlocks(t TxnFacts, p PolicyFacts) []string {
 	return blocks
 }
 
-// ApplyFallbackPolicy marks a decision the edge made alone because the core didn't answer (its mule, scam,
-// consortium and sanctions checks did not run), and holds an otherwise approved payment of at least
-// EDGE_FALLBACK_REVIEW_AMOUNT for review.
-func ApplyFallbackPolicy(r *RiskResult, amount float64) {
-	r.Flags = append(r.Flags, "CORE_UNAVAILABLE")
+// ApplyFallbackPolicy marks a decision the edge made without the core (flag: CORE_UNAVAILABLE when the core
+// didn't answer, RULES_ONLY when the edge runs without one; the core's mule, scam, consortium and sanctions
+// checks did not run), and holds a payment the edge would let through (approved, or after step-up
+// authentication, which a coached scam victim passes) when it is at least EDGE_FALLBACK_REVIEW_AMOUNT in
+// EDGE_FALLBACK_CURRENCY. A payment in another currency is converted with EDGE_FALLBACK_RATES; with no rate
+// for its currency it can't be compared, so it is held.
+func ApplyFallbackPolicy(r *RiskResult, amount float64, currency, flag string) {
+	r.Flags = append(r.Flags, flag)
 	limit, set, err := fallbackReviewAmount()
 	off := strings.EqualFold(strings.TrimSpace(os.Getenv("EDGE_FALLBACK_REVIEW_AMOUNT")), "off")
-	if err != nil || !set || off || amount < limit || r.Action != ActionApprove {
+	if err != nil || !set || off || (r.Action != ActionApprove && r.Action != ActionMFA) {
+		return
+	}
+	reason := "Held for review: decided without the core, so its checks did not run."
+	if rate, ok := fallbackRate(currency); !ok {
+		reason = "Held for review: decided without the core, and " + strings.ToUpper(currency) +
+			" has no rate in EDGE_FALLBACK_RATES to compare with EDGE_FALLBACK_REVIEW_AMOUNT."
+	} else if amount*rate < limit {
 		return
 	}
 	r.Action = ActionReview
-	r.Analysis = strings.TrimSpace(r.Analysis + " Held for review: the core did not answer, so its checks did not run.")
+	r.Analysis = strings.TrimSpace(r.Analysis + " " + reason)
 }
 
 // ApplyPolicy records policy blocks on a result. A held payment is never approved; the risk level

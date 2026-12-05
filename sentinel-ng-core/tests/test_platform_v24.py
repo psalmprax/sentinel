@@ -271,6 +271,8 @@ class TestModelRegistry:
         _seed_outcomes(rule_perfect=True)
         m = client.post("/v1/admin/models/train", json={"days": 90, "maturity_days": 0}, headers=MASTER).json()
         assert m["status"] == "rejected"
+        assert m["metrics"]["gate"]["passed"] is False
+        assert "Not shown to beat the rule score" in m["notes"], m["notes"]   # rejected for the right reason
         assert client.post(f"/v1/admin/models/{m['version']}/promote", headers=MASTER).status_code == 409
         assert client.post(f"/v1/admin/models/{m['version']}/promote", params={"force": "true"},
                            headers=MASTER).status_code == 200
