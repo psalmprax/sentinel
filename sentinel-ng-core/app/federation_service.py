@@ -28,6 +28,20 @@ class FederationService:
     
     def __init__(self, broker: SentinelBroker = None):
         self.broker = broker
+
+    async def _connected(self):
+        """The broker to the federation, if connected: the one given, else this bank's own connection to the
+        federation NATS (FEDERATION_NATS_URL), never the bank's own NATS. None when there is neither."""
+        if self.broker is not None:
+            return self.broker if self.broker.is_connected() else None
+        from .broker import federation_broker
+
+        broker = federation_broker()
+        if broker is None:
+            return None
+        if not broker.is_connected():
+            await broker.connect()   # bounded and rate-limited
+        return broker if broker.is_connected() else None
     
     async def share_alert(
         self,
@@ -66,7 +80,8 @@ class FederationService:
         session.refresh(alert)
         
         # Publish to NATS for real-time sharing
-        if self.broker and self.broker.is_connected():
+        broker = await self._connected()
+        if broker is not None:
             alert_payload = {
                 "alert_id": alert.id,
                 "alert_type": alert_type,
@@ -86,7 +101,7 @@ class FederationService:
 
             subject = self.ALERT_BROADCAST if target_banks == "ALL" else f"federation.alerts.{target_banks}"
             try:
-                await self.broker.publish_event(subject, sign(alert_payload))
+                await broker.publish_event(subject, sign(alert_payload))
             except FederationNotConfigured as exc:
                 logger.error("[FEDERATION] Alert %s kept locally only: %s", alert.id, exc)
                 return alert
@@ -145,7 +160,8 @@ class FederationService:
         # Request-reply against each federation node. No broker, or no peer
         # answering within the timeout, is surfaced as an explicit
         # unavailable/no-response state instead of fabricated empty results.
-        if not (self.broker and self.broker.is_connected()):
+        broker = await self._connected()
+        if broker is None:
             return {
                 **base_result,
                 "status": "FEDERATION_UNAVAILABLE",
@@ -168,7 +184,7 @@ class FederationService:
 
         async def ask(node_bank_code: str):
             try:
-                reply = await self.broker.request(
+                reply = await broker.request(
                     f"{self.QUERY_SUBJECT}.{node_bank_code}", query_payload, timeout_seconds=timeout_seconds)
             except TimeoutError:
                 logger.warning("[FEDERATION] Node %s did not answer account lookup", node_bank_code)
@@ -246,8 +262,9 @@ class FederationService:
         session.refresh(case)
         
         # Notify receiving bank
-        if self.broker and self.broker.is_connected():
-            await self.broker.publish_event(
+        broker = await self._connected()
+        if broker is not None:
+            await broker.publish_event(
                 f"federation.cases.{recv_bank.bank_code}",
                 {
                     "case_reference": case_ref,

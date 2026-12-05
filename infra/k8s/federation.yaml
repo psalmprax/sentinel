@@ -4,7 +4,82 @@
 # =============================================================================
 
 ---
-# Shared NATS Cluster for Inter-Bank Communication
+# Shared NATS Cluster for Inter-Bank Communication. Federation only: each bank keeps its own NATS (nats.yaml in
+# its namespace) for its own events, and reaches this cluster through FEDERATION_NATS_URL as its own user.
+# Secrets: nats-federation-tls (tls.crt, tls.key, ca.crt) and federation-nats-users (one password per user:
+# zenith, gtb, aggregator).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nats-federation-config
+data:
+  nats.conf: |
+    # The federation NATS: each bank signs in as its own user (the bank's federation code, as in its
+    # FEDERATION_BANK_CODE and in federation.query.<code>). A bank may ask any bank and alert any bank, but
+    # receives only its own queries, alerts and case referrals, and only its own replies (_INBOX_<code>, the
+    # inbox its core uses). Replies to queries it receives are allowed by allow_responses.
+    #
+    # Adding a bank: copy the zenith block, replace zenith with its code (user, subjects and inbox), and add
+    # NATS_FED_<CODE>_PASSWORD to the nats-federation Deployment from federation-nats-users.
+    authorization {
+      users = [
+        # BEGIN bank zenith
+        {user = "zenith", password = $NATS_FED_ZENITH_PASSWORD, permissions = {
+          publish = ["federation.query.*", "federation.alerts.*", "federation.cases.*"]
+          subscribe = ["federation.query.zenith", "federation.alerts.broadcast", "federation.alerts.zenith",
+                       "federation.cases.zenith", "_INBOX_zenith.>"]
+          allow_responses = true
+        }}
+        # END bank zenith
+        {user = "gtb", password = $NATS_FED_GTB_PASSWORD, permissions = {
+          publish = ["federation.query.*", "federation.alerts.*", "federation.cases.*"]
+          subscribe = ["federation.query.gtb", "federation.alerts.broadcast", "federation.alerts.gtb",
+                       "federation.cases.gtb", "_INBOX_gtb.>"]
+          allow_responses = true
+        }}
+        # The federation operator's aggregator reads every alert and sends nothing
+        {user = "aggregator", password = $NATS_FED_AGGREGATOR_PASSWORD, permissions = {
+          publish = {deny = [">"]}
+          subscribe = ["federation.alerts.>"]
+        }}
+      ]
+    }
+  start.sh: |
+    #!/bin/sh
+    # Starts nats-server with the users' passwords made safe for its configuration.
+    #
+    # nats.conf refers to users' passwords as $NATS_<NAME>_PASSWORD (NATS_CORE_PASSWORD, NATS_WORKER_PASSWORD,
+    # NATS_EDGE_PASSWORD; on the federation cluster one per bank). NATS parses each value as configuration, so a
+    # password such as 6f3a... (a number followed by letters) stops it from starting. Each one is quoted and
+    # escaped here. NATS_<NAME>_PASSWORD_FILE reads it from a mounted secret file instead.
+    # Keep this file identical to the copies in infra/k8s/nats.yaml, the Helm chart and the DR standby; tests
+    # compare them.
+    set -e
+    cr="$(printf '\r')"
+    nl='
+    '
+    names="$(env | sed -n 's/^\(NATS_[A-Z0-9_]*_PASSWORD\)\(_FILE\)\{0,1\}=.*/\1/p' | sort -u)"
+    for name in $names; do
+      file="$(eval "printf '%s' \"\${${name}_FILE:-}\"")"
+      if [ -n "$file" ]; then
+        value="$(cat "$file")"
+        # Trailing CR and LF are not part of the password (the clients drop them from their files too)
+        while :; do
+          case "$value" in
+            *"$cr") value="${value%"$cr"}" ;;
+            *"$nl") value="${value%"$nl"}" ;;
+            *) break ;;
+          esac
+        done
+      else
+        value="$(eval "printf '%s' \"\${${name}:-}\"")"
+      fi
+      [ -n "$value" ] || continue
+      escaped="$(printf '%s' "$value" | sed 's/[\\"]/\\&/g')"
+      export "$name=\"$escaped\""
+    done
+    exec nats-server "$@"
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -38,13 +113,52 @@ spec:
           name: cluster
         - containerPort: 8222
           name: monitoring
+        # start.sh quotes the users' passwords for nats.conf, then runs nats-server with these arguments
+        command: ["/bin/sh", "/etc/nats/start.sh"]
+        env:
+        - name: NATS_FED_ZENITH_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: federation-nats-users
+              key: zenith
+        - name: NATS_FED_GTB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: federation-nats-users
+              key: gtb
+        - name: NATS_FED_AGGREGATOR_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: federation-nats-users
+              key: aggregator
+        volumeMounts:
+        - name: config
+          mountPath: /etc/nats
+          readOnly: true
+        - name: tls
+          mountPath: /tls
+          readOnly: true
         args:
+        - -c
+        - /etc/nats/nats.conf
+        - --tls
+        - --tlscert
+        - /tls/tls.crt
+        - --tlskey
+        - /tls/tls.key
         - --cluster
         - nats://0.0.0.0:6222
         - --routes
         - nats-route://nats-federation-0.nats-federation.default.svc:6222
         - nats-route://nats-federation-1.nats-federation.default.svc:6222
         - nats-route://nats-federation-2.nats-federation.default.svc:6222
+      volumes:
+      - name: config
+        configMap:
+          name: nats-federation-config
+      - name: tls
+        secret:
+          secretName: nats-federation-tls
 
 ---
 apiVersion: v1
@@ -174,8 +288,7 @@ spec:
             secretKeyRef:
               name: federation-secrets
               key: database-url
-        - name: NATS_URL
-          value: "nats://nats-federation:4222"
+        # Registration only: no NATS connection (banks reach the federation NATS as their own users)
         ports:
         - containerPort: 8000
         - containerPort: 8080
@@ -243,8 +356,30 @@ spec:
             secretKeyRef:
               name: zenith-secrets
               key: database-url
+        # The bank's own NATS (nats.yaml in this namespace) carries its own events
         - name: NATS_URL
-          value: "nats://nats-federation:4222"
+          value: "tls://nats-service.bank-zenith.svc:4222"
+        - name: NATS_USER
+          value: core
+        - name: NATS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: nats-core-password
+        # The federation NATS: this bank's own user; replies arrive under _INBOX_zenith, which only it may read
+        - name: FEDERATION_NATS_URL
+          value: "tls://nats-federation.default.svc:4222"
+        - name: FEDERATION_BANK_CODE
+          value: "zenith"
+        - name: FEDERATION_NATS_USER
+          value: "zenith"
+        - name: FEDERATION_NATS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: zenith-secrets
+              key: federation-nats-password
+        - name: FEDERATION_NATS_CA_FILE
+          value: /etc/sentinel/federation-ca/ca.crt
         - name: FEDERATION_ENABLED
           value: "true"
         - name: SHARING_LEVEL
@@ -254,6 +389,15 @@ spec:
             secretKeyRef:
               name: zenith-secrets
               key: api-key
+        volumeMounts:
+        - name: federation-ca
+          mountPath: /etc/sentinel/federation-ca
+          readOnly: true
+      volumes:
+      - name: federation-ca
+        secret:
+          secretName: nats-federation-ca   # ca.crt of nats-federation-tls, copied into the bank's namespace
+          items: [{key: ca.crt, path: ca.crt}]
 
 ---
 apiVersion: v1
@@ -310,8 +454,30 @@ spec:
             secretKeyRef:
               name: gtb-secrets
               key: database-url
+        # The bank's own NATS (nats.yaml in this namespace) carries its own events
         - name: NATS_URL
-          value: "nats://nats-federation:4222"
+          value: "tls://nats-service.bank-gtb.svc:4222"
+        - name: NATS_USER
+          value: core
+        - name: NATS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: nats-core-password
+        # The federation NATS: this bank's own user; replies arrive under _INBOX_gtb, which only it may read
+        - name: FEDERATION_NATS_URL
+          value: "tls://nats-federation.default.svc:4222"
+        - name: FEDERATION_BANK_CODE
+          value: "gtb"
+        - name: FEDERATION_NATS_USER
+          value: "gtb"
+        - name: FEDERATION_NATS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: gtb-secrets
+              key: federation-nats-password
+        - name: FEDERATION_NATS_CA_FILE
+          value: /etc/sentinel/federation-ca/ca.crt
         - name: FEDERATION_ENABLED
           value: "true"
         - name: SHARING_LEVEL
@@ -321,6 +487,15 @@ spec:
             secretKeyRef:
               name: gtb-secrets
               key: api-key
+        volumeMounts:
+        - name: federation-ca
+          mountPath: /etc/sentinel/federation-ca
+          readOnly: true
+      volumes:
+      - name: federation-ca
+        secret:
+          secretName: nats-federation-ca   # ca.crt of nats-federation-tls, copied into the bank's namespace
+          items: [{key: ca.crt, path: ca.crt}]
 
 ---
 # NetworkPolicy: Restrict bank isolation within Kubernetes
@@ -354,9 +529,25 @@ spec:
         - protocol: TCP
           port: 8000
   egress:
-    # Allow NATS federation
+    # The bank's own namespace (its database, NATS and Redis) and DNS
     - to:
-        - podSelector:
+        - podSelector: {}
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The federation NATS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: default
+          podSelector:
             matchLabels:
               app: nats-federation
       ports:
@@ -364,7 +555,10 @@ spec:
           port: 4222
     # Allow federation DB
     - to:
-        - podSelector:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: default
+          podSelector:
             matchLabels:
               app: federation-postgres
       ports:
@@ -402,8 +596,56 @@ spec:
           value: "FEDERATION_AGGREGATOR"
         - name: NATS_SUBJECT
           value: "federation.alerts.>"
+        - name: NATS_URL
+          value: "tls://nats-federation:4222"
+        - name: NATS_USER
+          value: aggregator   # may read every alert and send nothing (nats-federation-config)
+        - name: NATS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: federation-nats-users
+              key: aggregator
         - name: DATABASE_URL
           valueFrom:
             secretKeyRef:
               name: federation-secrets
               key: database-url
+
+---
+# The federation NATS accepts the banks' cores (and the aggregator) on 4222, and its own pods on 6222
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nats-federation-isolation
+spec:
+  podSelector:
+    matchLabels:
+      app: nats-federation
+  policyTypes: ["Ingress"]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: bank-zenith
+      podSelector:
+        matchLabels:
+          app: sentinel-zenith
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: bank-gtb
+      podSelector:
+        matchLabels:
+          app: sentinel-gtb
+    - podSelector:
+        matchLabels:
+          app: federation-aggregator
+    ports:
+    - protocol: TCP
+      port: 4222
+  - from:
+    - podSelector:
+        matchLabels:
+          app: nats-federation
+    ports:
+    - protocol: TCP
+      port: 6222

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Iterable
 from urllib.parse import urlparse
@@ -127,6 +128,26 @@ def validate_messaging_config() -> None:
         raise ConfigurationError(f"NATS_CA_FILE points to {path}, which does not exist")
 
 
+def validate_federation_config() -> None:
+    """The federation NATS, when used: TLS, the bank's own user, and the bank code its inbox is named after."""
+    url = os.getenv("FEDERATION_NATS_URL", "").strip()
+    if not url:
+        return
+    if not url.startswith("tls://"):
+        raise ConfigurationError("FEDERATION_NATS_URL must use tls:// in production")
+    if urlparse(url).password is None and not (os.getenv("FEDERATION_NATS_USER", "").strip()
+                                               and os.getenv("FEDERATION_NATS_PASSWORD", "")):
+        raise ConfigurationError("FEDERATION_NATS_USER and FEDERATION_NATS_PASSWORD (or FEDERATION_NATS_PASSWORD_FILE) "
+                                 "must be set: the federation NATS accepts only each bank's own user")
+    bank = os.getenv("FEDERATION_BANK_CODE", "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,32}", bank):
+        raise ConfigurationError("FEDERATION_BANK_CODE must be set (2-32 letters, digits, - or _): replies to this "
+                                 "bank's queries arrive under _INBOX_<code>, which only its user may read")
+    path = os.getenv("FEDERATION_NATS_CA_FILE", "").strip()
+    if path and not os.path.isfile(path):
+        raise ConfigurationError(f"FEDERATION_NATS_CA_FILE points to {path}, which does not exist")
+
+
 def validate_production_config(config: RuntimeConfig | None = None) -> None:
     config = config or load_runtime_config(validate=False)
     # The static master key can be switched off in favour of managed keys and SSO
@@ -143,6 +164,7 @@ def validate_production_config(config: RuntimeConfig | None = None) -> None:
         raise ConfigurationError("DATABASE_URL must enable sslmode=verify-full in production")
     _require_url("DATABASE_URL", ("postgresql", "postgres"))
     validate_messaging_config()
+    validate_federation_config()
     _require_url("REDIS_URL", ("rediss",))
     for name in ("NATS_CA_FILE", "REDIS_CA_FILE"):
         # A private CA that can't be read would only show up later as failed TLS handshakes

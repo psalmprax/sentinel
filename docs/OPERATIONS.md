@@ -13,6 +13,7 @@ How to run SentinelNG safely in production: tenancy, credentials, state, availab
 | `REDIS_URL` | set | Rate limits and USSD velocity shared by every worker |
 | `NATS_JETSTREAM` | `true` | Durable, acknowledged events |
 | `NATS_USER`, `NATS_PASSWORD` (or `NATS_PASSWORD_FILE`) | the service's own user (`core`, `worker`, `edge`) | NATS refuses anonymous clients; each user may use only its subjects |
+| `FEDERATION_NATS_URL`, `FEDERATION_BANK_CODE`, `FEDERATION_NATS_USER`, `FEDERATION_NATS_PASSWORD` (or `_FILE`), `FEDERATION_NATS_CA_FILE` | unset unless the bank joins a federation | The bank's own connection to the shared federation NATS (docs/FEDERATION.md); its own events stay on `NATS_URL` |
 | `EDGE_TENANT_ID` | the bank the edge serves | Required once any API key belongs to a bank; the edge refuses to start without it |
 | `SCORER_MULE_ACCOUNTS`, `SCORER_BLACKLISTED_LOCATIONS` | usually empty | Use block and watch lists instead |
 | `LOG_REDACTION` | `true` (default) | Masks card numbers, BVN, phones and emails in logs |
