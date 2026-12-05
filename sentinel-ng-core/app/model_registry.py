@@ -8,16 +8,21 @@ Labels
              (disputes catch the fraud the rules missed)
   legit (0)  investigations an analyst dismissed; disputes denied; and, if
              ``include_unreviewed`` is on, transactions older than
-             ``maturity_days`` that were never alerted or disputed
+             ``maturity_days`` that were never alerted or disputed. These are
+             *inferred*, not confirmed (fraud can be reported late or never):
+             each row records its provenance, and they are used for training only.
 
 Features are computed from the decision's own reason codes (points per signal),
 amount, hour and channel. Serving uses the same function on the live reasons, so
 there is no training/serving skew.
 
-Evaluation is out-of-time: the newest 25% of labelled transactions are held out.
-The candidate is compared with the rule score on the same hold-out (ROC AUC,
-PR AUC, and fraud caught at the same alert volume). It can only be promoted if
-it beats the rules on PR AUC with enough fraud in the hold-out to mean something.
+Evaluation is out-of-time: the newest 25% of labelled transactions are held out, and
+only their confirmed outcomes are scored. The candidate is compared with the rule
+score on the same hold-out (ROC AUC, PR AUC, and fraud caught at the same alert
+volume). It can only become a candidate for promotion with at least MIN_TEST_FRAUD
+confirmed fraud cases in the hold-out and a PR AUC gain over the rules whose whole
+95% bootstrap interval is above zero: a better point estimate on a handful of cases
+is not evidence.
 """
 import hashlib
 import json
@@ -42,7 +47,8 @@ logger = logging.getLogger("sentinel.models")
 REGISTRY_DIR = Path(os.getenv("MODEL_DIR", "/tmp/sentinel_models")) / "registry"  # nosec B108 - legacy location; see config.py
 CHAMPION_RECHECK_SECONDS = float(os.getenv("CHAMPION_RECHECK_SECONDS", "30"))
 MIN_LABELS = int(os.getenv("MODEL_MIN_LABELS", "200"))
-MIN_TEST_FRAUD = int(os.getenv("MODEL_MIN_TEST_FRAUD", "5"))
+MIN_TEST_FRAUD = int(os.getenv("MODEL_MIN_TEST_FRAUD", "30"))
+BOOTSTRAP_ROUNDS = int(os.getenv("MODEL_BOOTSTRAP_ROUNDS", "500"))
 CHANNELS = ["MOBILE", "WEB", "USSD", "POS", "ATM", "SWIFT"]
 EXCLUDED_CODES = {"ML_MODEL_SIGNAL"}
 
@@ -172,15 +178,17 @@ def build_dataset(session: Session, days: int = 180, include_unreviewed: bool = 
             continue
         seen.add(txn.transaction_id)
         label = labels.get(txn.transaction_id)
+        provenance = "confirmed"
         if label is None:
             if not include_unreviewed or txn.transaction_id in reviewed or (assessment.created_at or "") > mature_before:
                 continue
-            label = 0
+            label, provenance = 0, "matured_unreviewed"
             sources["unreviewed_legit"] += 1
         reasons = stored_reasons(assessment)
         rule_score = max(0.0, min(100.0, sum(r["points"] for r in reasons if r["code"] not in EXCLUDED_CODES)))
         data.append({"created_at": assessment.created_at, "amount": amount_in_reporting(txn), "timestamp": txn.timestamp,
-                     "channel": txn.channel, "reasons": reasons, "rule_score": rule_score, "label": label})
+                     "channel": txn.channel, "reasons": reasons, "rule_score": rule_score, "label": label,
+                     "provenance": provenance})
     return {"rows": data, "sources": sources}
 
 
@@ -199,6 +207,27 @@ def _metrics(y: List[int], scores: List[float], k: int) -> Dict[str, Any]:
                 "precision_at_alerts": round(caught / k, 4) if k else None,
                 "recall_at_alerts": round(caught / sum(y), 4) if sum(y) else None})
     return out
+
+
+def pr_auc_gain_interval(y: List[int], model: List[float], rules: List[float], rounds: int = BOOTSTRAP_ROUNDS,
+                         seed: int = 7) -> Dict[str, Any]:
+    """The model's PR AUC gain over the rules, with a 95% paired bootstrap interval over hold-out rows."""
+    import numpy as np
+    from sklearn.metrics import average_precision_score
+
+    y_a, m_a, r_a = np.asarray(y), np.asarray(model, dtype=float), np.asarray(rules, dtype=float)
+    gain = float(average_precision_score(y_a, m_a) - average_precision_score(y_a, r_a))
+    rng = np.random.default_rng(seed)
+    gains = []
+    for _ in range(rounds):
+        idx = rng.integers(0, len(y_a), len(y_a))
+        ys = y_a[idx]
+        if 0 < ys.sum() < len(ys):
+            gains.append(average_precision_score(ys, m_a[idx]) - average_precision_score(ys, r_a[idx]))
+    if not gains:
+        return {"gain": round(gain, 4), "low": None, "high": None, "rounds": 0}
+    low, high = np.percentile(gains, [2.5, 97.5])
+    return {"gain": round(gain, 4), "low": round(float(low), 4), "high": round(float(high), 4), "rounds": len(gains)}
 
 
 # ─────────────────────────────── Registry ───────────────────────────────
@@ -240,21 +269,29 @@ class ModelRegistry:
             raise ValueError("The training window contains only one class; widen the date range.")
 
         model, algorithm = self._fit(X_tr, y_tr)
-        proba = [float(p) for p in model.predict_proba(X_te)[:, 1]]
-        rule_scores = [r["rule_score"] for r in rows[split:]]
+        # Judged on confirmed outcomes only: an unreviewed payment may be unreported fraud
+        held_out = [i for i, r in enumerate(rows[split:]) if r["provenance"] == "confirmed"]
+        X_eval = [X_te[i] for i in held_out]
+        y_eval = [y_te[i] for i in held_out]
+        proba = [float(p) for p in model.predict_proba(X_eval)[:, 1]] if X_eval else []
+        rule_scores = [rows[split + i]["rule_score"] for i in held_out]
 
         from .rules_engine import rules_provider
         review = rules_provider.get(session)["review_threshold_score"]
         k = max(1, sum(1 for s in rule_scores if s >= review))
-        model_m = _metrics(y_te, proba, k)
-        base_m = _metrics(y_te, rule_scores, k)
+        model_m = _metrics(y_eval, proba, k)
+        base_m = _metrics(y_eval, rule_scores, k)
 
-        enough = model_m["positives"] >= MIN_TEST_FRAUD
-        better = enough and model_m.get("pr_auc", 0) > base_m.get("pr_auc", 0)
+        enough = model_m["positives"] >= MIN_TEST_FRAUD and model_m["positives"] < len(y_eval)
+        gain = pr_auc_gain_interval(y_eval, proba, rule_scores) if enough else None
+        better = bool(gain and gain["low"] is not None and gain["low"] > 0)
         status = "candidate" if better else "rejected"
-        note = ("Beats the rule score on the hold-out; ready to promote." if better else
-                f"Only {model_m['positives']} fraud cases in the hold-out; not enough to judge." if not enough else
-                "Does not beat the rule score on PR AUC; keep the rules.")
+        note = ("Beats the rule score on the hold-out: the 95% interval of the PR AUC gain is above zero. "
+                "Ready to promote." if better else
+                f"Only {model_m['positives']} confirmed fraud cases in the hold-out (need {MIN_TEST_FRAUD}); "
+                "not enough to judge." if not enough else
+                f"Not shown to beat the rule score: PR AUC gain {gain['gain']}, 95% interval "
+                f"[{gain['low']}, {gain['high']}] includes zero or below. Keep the rules.")
 
         importances = []
         if hasattr(model, "feature_importances_"):
@@ -285,6 +322,8 @@ class ModelRegistry:
             n_train=len(y_tr), n_test=len(y_te), n_fraud=n_fraud,
             data_from=rows[0]["created_at"], data_to=rows[-1]["created_at"],
             metrics=json.dumps({"model": model_m, "rules": base_m, "label_sources": ds["sources"],
+                                "pr_auc_gain": gain, "min_test_fraud": MIN_TEST_FRAUD,
+                                "evaluated_on": f"{len(y_eval)} confirmed outcomes of {len(y_te)} held out",
                                 "top_features": importances, "holdout": "newest 25% (out-of-time)",
                                 "drift_reference": drift_reference}),
             features=json.dumps(feature_names(codes)), path=None, sha256=digest, notes=note, artifact=blob,

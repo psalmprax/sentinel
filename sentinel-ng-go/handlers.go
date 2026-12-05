@@ -172,6 +172,9 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		)
 		// Same CBN instant-payment controls as the core, so a payment can't avoid them by going via the edge.
 		ApplyPolicy(&result, PolicyBlocks(TxnFacts{Channel: txn.Channel, Amount: txn.Amount}, policy))
+		if coreTried { // decided without the core: say so, and hold larger payments (EDGE_FALLBACK_REVIEW_AMOUNT)
+			ApplyFallbackPolicy(&result, txn.Amount)
+		}
 
 		if err := tx.Create(&txn).Error; err != nil {
 			return err

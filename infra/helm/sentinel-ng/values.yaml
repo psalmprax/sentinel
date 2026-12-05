@@ -146,6 +146,9 @@ edge:
   stopBeforeMigration: auto
   # true: decide on the edge's own rules without asking the core (skips mule, consortium and scam checks).
   rulesOnly: false
+  # When the core doesn't answer, payments from this amount are held for review rather than approved on the
+  # edge's rules alone; "off" never holds. Default: the core's degraded-mode default for Nigeria.
+  fallbackReviewAmount: "500000"
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: 500m, memory: 256Mi}

@@ -4,11 +4,29 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
 func isProduction() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("ENV")), "production")
+}
+
+// fallbackReviewAmount is EDGE_FALLBACK_REVIEW_AMOUNT: payments at or above it that the edge decides alone,
+// because the core didn't answer, are held for review. set is false when unset or "off".
+func fallbackReviewAmount() (amount float64, set bool, err error) {
+	raw := strings.TrimSpace(os.Getenv("EDGE_FALLBACK_REVIEW_AMOUNT"))
+	switch strings.ToLower(raw) {
+	case "":
+		return 0, false, nil
+	case "off":
+		return 0, true, nil
+	}
+	amount, err = strconv.ParseFloat(raw, 64)
+	if err != nil || amount < 0 {
+		return 0, false, fmt.Errorf("EDGE_FALLBACK_REVIEW_AMOUNT must be an amount of 0 or more, or \"off\": %q", raw)
+	}
+	return amount, true, nil
 }
 
 // edgeAPIKeys are the keys callers of the edge present. EDGE_API_KEYS (comma-separated, so a key can be
@@ -57,6 +75,11 @@ func validateRuntimeConfig() error {
 		}
 	} else if len(strings.TrimSpace(os.Getenv("CORE_API_KEY"))) < 32 {
 		return fmt.Errorf("CORE_API_KEY (a core key with the score scope, 32+ characters) must be set with CORE_SCORE_URL")
+	} else if _, set, err := fallbackReviewAmount(); err != nil || !set {
+		// What the edge does with a larger payment when the core doesn't answer is the bank's decision: a later
+		// rescore can't recall money already sent.
+		return fmt.Errorf("EDGE_FALLBACK_REVIEW_AMOUNT must be set in production with CORE_SCORE_URL: the amount "+
+			"from which a payment the edge decides alone (core unavailable) is held for review, or \"off\" (%v)", err)
 	}
 
 	required := []string{"DATABASE_URL", "NATS_URL", "REDIS_URL"}

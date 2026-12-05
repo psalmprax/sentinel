@@ -69,6 +69,10 @@ jobs:
           python-version: "3.12"
       - name: Known vulnerabilities in the default install
         run: pip install pip-audit && pip-audit -r sentinel-ng-core/requirements.txt --progress-spinner off
+      # The optional agents (CrewAI, LiteLLM) are deployed where enabled, so they get the same gate. An exception
+      # must be added here with --ignore-vuln, a reason and a review date, never by dropping the step.
+      - name: Known vulnerabilities in the optional agents install
+        run: pip-audit -r sentinel-ng-core/requirements-agents.txt --progress-spinner off
       - name: Static security checks
         run: pip install bandit && bandit -r sentinel-ng-core/app -q --severity-level medium --confidence-level medium
 

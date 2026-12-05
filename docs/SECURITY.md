@@ -34,15 +34,16 @@ SentinelNG uses a "defense in depth" approach - multiple layers of security so t
 |---------|-------------------|-----------------|
 | API Key Auth | Unauthorized access | Only approved systems can connect |
 | JWT Tokens | Token forgery | Federated banks verified securely |
-| Rate Limiting | DDoS attacks | System always available |
-| Tenant Isolation | Data leaks | Banks never see each other's data |
-| Encryption | Data theft | Stolen data is unreadable |
+| Rate Limiting | Request floods from one client | One client can't exhaust the API for others |
+| Tenant Isolation | Data leaks between banks | Every query is limited to the caller's bank (tested in CI) |
+| Encryption | Data theft in transit and at rest | TLS between services; sensitive fields encrypted or hashed |
 
 ### Compliance
 
-- **PCI DSS Level 1** - Highest payment card security standard
-- **CBN Compliant** - Meets all Central Bank of Nigeria requirements
-- **NDPR Compliant** - Nigeria Data Protection Regulation ready
+SentinelNG is **not certified** against PCI DSS, and no regulator has assessed it. It is built to support a
+bank's own compliance (CBN guidance, NDPR/NDPA, GDPR, PCI DSS scope reduction), but certification and
+regulatory sign-off need independent assessment of a real deployment. What is implemented, what each control
+maps to, and what still needs an assessor: [COMPLIANCE.md](COMPLIANCE.md) and [PCI_DSS.md](PCI_DSS.md).
 
 ---
 

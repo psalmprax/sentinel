@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -168,5 +170,50 @@ func TestFlushKeepsRescoresWhileCoreIsDown(t *testing.T) {
 	DB.First(&row, "transaction_id = ?", "QUEUED_2")
 	if row.DeliveredAt != nil || row.Attempts != 1 || !row.NextAttemptAt.After(time.Now()) {
 		t.Fatalf("expected a retry later, got %+v", row)
+	}
+}
+
+func TestFallbackHoldsLargerPaymentsWhenTheCoreDoesNotAnswer(t *testing.T) {
+	app := newTestApp(t)
+	var calls int32
+	srv := fakeCore(t, 503, `{"detail":"down"}`, 0, &calls, nil)
+	core = newCoreClient(srv.URL, "k", 50*time.Millisecond, 50, 30*time.Second)
+	defer func() { core = nil }()
+
+	decide := func(id string, amount float64) map[string]interface{} {
+		t.Helper()
+		resp, err := authedReq(app, fiber.MethodPost, "/v1/score", scoreBody(id, amount))
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%s: %v %v", id, resp, err)
+		}
+		return decode(t, resp)
+	}
+	t.Setenv("EDGE_FALLBACK_REVIEW_AMOUNT", "1000")
+	large, small := decide("FB_LARGE", 1500), decide("FB_SMALL", 500)
+	if large["recommended_action"] != ActionReview || !strings.Contains(fmt.Sprint(large["flags"]), "CORE_UNAVAILABLE") {
+		t.Fatalf("a larger payment decided without the core must be held and marked: %v", large)
+	}
+	if small["recommended_action"] != ActionApprove || !strings.Contains(fmt.Sprint(small["flags"]), "CORE_UNAVAILABLE") {
+		t.Fatalf("a small one is approved, but still marked as decided without the core: %v", small)
+	}
+	t.Setenv("EDGE_FALLBACK_REVIEW_AMOUNT", "off")
+	if off := decide("FB_OFF", 1500); off["recommended_action"] != ActionApprove {
+		t.Fatalf("off: no hold, got %v", off)
+	}
+}
+
+func TestProductionNeedsAFallbackDecisionWithACore(t *testing.T) {
+	t.Setenv("ENV", "production")
+	t.Setenv("EDGE_API_KEYS", "edge-key-000000000000000000000000000")
+	t.Setenv("EDGE_RULES_ONLY", "")
+	t.Setenv("CORE_SCORE_URL", "https://core:8000/v1/score")
+	t.Setenv("CORE_API_KEY", "core-key-000000000000000000000000000")
+	t.Setenv("EDGE_FALLBACK_REVIEW_AMOUNT", "")
+	if err := validateRuntimeConfig(); err == nil || !strings.Contains(err.Error(), "EDGE_FALLBACK_REVIEW_AMOUNT") {
+		t.Fatalf("expected the fallback decision to be required, got %v", err)
+	}
+	t.Setenv("EDGE_FALLBACK_REVIEW_AMOUNT", "lots")
+	if err := validateRuntimeConfig(); err == nil || !strings.Contains(err.Error(), "EDGE_FALLBACK_REVIEW_AMOUNT") {
+		t.Fatalf("an invalid amount must be refused, got %v", err)
 	}
 }

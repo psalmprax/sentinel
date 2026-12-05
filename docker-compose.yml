@@ -97,6 +97,8 @@ services:
       CORE_SCORE_URL: ${CORE_SCORE_URL:-http://backend:8000/v1/score}
       CORE_API_KEY: ${CORE_API_KEY:?CORE_API_KEY must be set}
       EDGE_CORE_TIMEOUT_MS: ${EDGE_CORE_TIMEOUT_MS:-150}
+      # Held for review from this amount when the core doesn't answer ("off": never)
+      EDGE_FALLBACK_REVIEW_AMOUNT: ${EDGE_FALLBACK_REVIEW_AMOUNT:-500000}
       EDGE_RATE_LIMIT_PER_MINUTE: ${EDGE_RATE_LIMIT_PER_MINUTE:-600}
       # The gateway lives on the private compose network
       TRUSTED_PROXIES: 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16

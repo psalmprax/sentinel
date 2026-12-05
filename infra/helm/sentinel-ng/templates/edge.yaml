@@ -48,6 +48,8 @@ spec:
         {{- else }}
         - name: CORE_SCORE_URL
           value: {{ printf "http://%s-backend:8000/v1/score" $fullname | quote }}
+        - name: EDGE_FALLBACK_REVIEW_AMOUNT
+          value: {{ required "edge.fallbackReviewAmount is required (an amount, or \"off\")" .Values.edge.fallbackReviewAmount | quote }}
         {{- end }}
         - name: EDGE_CORE_TIMEOUT_MS
           value: {{ .Values.edge.coreTimeoutMs | quote }}

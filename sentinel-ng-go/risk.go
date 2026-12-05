@@ -369,6 +369,20 @@ func PolicyBlocks(t TxnFacts, p PolicyFacts) []string {
 	return blocks
 }
 
+// ApplyFallbackPolicy marks a decision the edge made alone because the core didn't answer (its mule, scam,
+// consortium and sanctions checks did not run), and holds an otherwise approved payment of at least
+// EDGE_FALLBACK_REVIEW_AMOUNT for review.
+func ApplyFallbackPolicy(r *RiskResult, amount float64) {
+	r.Flags = append(r.Flags, "CORE_UNAVAILABLE")
+	limit, set, err := fallbackReviewAmount()
+	off := strings.EqualFold(strings.TrimSpace(os.Getenv("EDGE_FALLBACK_REVIEW_AMOUNT")), "off")
+	if err != nil || !set || off || amount < limit || r.Action != ActionApprove {
+		return
+	}
+	r.Action = ActionReview
+	r.Analysis = strings.TrimSpace(r.Analysis + " Held for review: the core did not answer, so its checks did not run.")
+}
+
 // ApplyPolicy records policy blocks on a result. A held payment is never approved; the risk level
 // is left alone because a policy hold is not a risk judgement.
 func ApplyPolicy(r *RiskResult, blocks []string) {

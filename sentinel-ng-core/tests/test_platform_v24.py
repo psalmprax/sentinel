@@ -193,7 +193,7 @@ class TestConsortium:
 
 # ───────────────────────── Outcome-trained models ─────────────────────────
 
-def _seed_outcomes(n=400, rule_perfect=False):
+def _seed_outcomes(n=2400, rule_perfect=False):
     """Labelled history: fraud is night-time WEB payments to new payees (the rules don't use the hour)."""
     import random
     from datetime import datetime, timedelta, timezone
@@ -205,7 +205,7 @@ def _seed_outcomes(n=400, rule_perfect=False):
     start = datetime.now(timezone.utc) - timedelta(days=60)
     with Session(engine) as s:
         for i in range(n):
-            created = start + timedelta(minutes=i * 200)
+            created = start + timedelta(minutes=i * (58 * 24 * 60 // n))   # all within the last 60 days
             night = rng.random() < 0.3
             web = rng.random() < 0.5
             new_payee = rng.random() < 0.5
@@ -220,6 +220,8 @@ def _seed_outcomes(n=400, rule_perfect=False):
             if rng.random() < 0.15:
                 reasons.append({"code": "SOCIAL_ENGINEERING_MARKER", "points": 30, "description": "", "related": []})
             score = min(100, sum(r["points"] for r in reasons))
+            if rule_perfect:
+                fraud = score >= 40   # the rule score ranks every payment exactly: nothing left to beat
             tid = f"HIST_{i}"
             s.add(Transaction(transaction_id=tid, sender_id=f"S{i % 50}", receiver_id=f"R{i}", amount=50_000,
                               channel="WEB" if web else "MOBILE",
@@ -246,6 +248,8 @@ class TestModelRegistry:
         m = r.json()
         assert m["status"] == "candidate", m["notes"]
         assert m["metrics"]["model"]["pr_auc"] > m["metrics"]["rules"]["pr_auc"]
+        assert m["metrics"]["pr_auc_gain"]["low"] > 0          # the whole interval, not a point estimate
+        assert m["metrics"]["model"]["positives"] >= 30
         assert m["metrics"]["label_sources"]["analyst_fraud"] > 0
         assert m["n_test"] > 0 and m["data_from"] < m["data_to"]
 

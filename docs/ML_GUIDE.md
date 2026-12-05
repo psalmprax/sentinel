@@ -12,9 +12,18 @@ bank's own outcomes, that it catches more fraud than the rules at the same alert
 | Fraud (1) | Investigations an analyst confirmed; disputes approved or refunded; recalls for fraud |
 | Legitimate (0) | Investigations an analyst dismissed; disputes denied; optionally, payments older than `maturity_days` (30) that were never alerted or disputed |
 
+Unreviewed payments are an *inferred* label, not a confirmed one: fraud is often reported late or never. Each
+row records its provenance; inferred rows can be used for training but never to judge a model.
+
 `GET /v1/admin/models/labels` shows how many labelled outcomes there are, by source. Training refuses to run
-with fewer than `MODEL_MIN_LABELS` (200) labelled payments or fewer than twice `MODEL_MIN_TEST_FRAUD` (5)
+with fewer than `MODEL_MIN_LABELS` (200) labelled payments or fewer than twice `MODEL_MIN_TEST_FRAUD` (30)
 confirmed frauds.
+
+**Promotion gate.** The newest 25% of labelled payments are held out, and only their confirmed outcomes are
+scored. A model becomes a candidate only with at least `MODEL_MIN_TEST_FRAUD` confirmed fraud cases in the
+hold-out and a PR AUC gain over the rules whose 95% paired bootstrap interval (`MODEL_BOOTSTRAP_ROUNDS`, 500)
+lies entirely above zero. The interval and what it was computed on are stored with the model
+(`metrics.pr_auc_gain`, `metrics.evaluated_on`).
 
 **Features** are the decision's own reason codes (points per signal), plus amount (in the reporting
 currency), hour and channel. Serving computes them the same way from the live reasons, so there is no
