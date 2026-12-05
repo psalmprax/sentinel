@@ -12,12 +12,15 @@ updates:
       # CrewAI allows it.
       - dependency-name: mcp
         update-types: ["version-update:semver-major"]
-      # CrewAI requires pydantic<2.13 (with the matching pydantic-core) and aiosqlite<0.22: lift with CrewAI.
+      # CrewAI requires pydantic<2.13 (with the matching pydantic-core), aiosqlite<0.22 and httpx<0.29: lift
+      # with CrewAI. Check with: pip install --dry-run -r requirements.txt -r requirements-agents.txt
       - dependency-name: pydantic
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: pydantic-core
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: aiosqlite
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: httpx
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: gomod
     target-branch: stage

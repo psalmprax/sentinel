@@ -13,7 +13,7 @@ boto3==1.44.17               # AWS: Rekognition Face Liveness, S3 backups
 pycountry==26.2.16          # ISO 4217 / 3166 numeric codes (EMV 3-D Secure)
 phonenumbers==9.0.44
 requests==2.34.2
-httpx==0.29.0
+httpx==0.28.1  # CrewAI requires httpx<0.29
 rapidfuzz==3.14.7
 starlette==1.10.0
 typing-inspection==0.4.5
