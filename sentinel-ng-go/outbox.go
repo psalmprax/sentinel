@@ -17,6 +17,7 @@ import (
 // decision: the flusher publishes pending rows once the broker is reachable.
 type EdgeOutbox struct {
 	ID          uint   `gorm:"primaryKey"`
+	TenantID    string `gorm:"size:64;not null;default:'';index"` // the edge's bank: each edge publishes its own
 	Subject     string `gorm:"size:128;index"`
 	Payload     string `gorm:"type:text"`
 	Attempts    int
@@ -33,7 +34,7 @@ func enqueueEvent(tx *gorm.DB, subject string, payload interface{}) error {
 	if err != nil {
 		return err
 	}
-	return tx.Create(&EdgeOutbox{Subject: subject, Payload: string(data)}).Error
+	return tx.Create(&EdgeOutbox{TenantID: edgeBank(), Subject: subject, Payload: string(data)}).Error
 }
 
 var flushMu sync.Mutex
@@ -55,7 +56,7 @@ func FlushOutbox(ctx context.Context, db *gorm.DB, limit int) int {
 
 	sent := 0
 	_ = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		q := tx.Where("published_at IS NULL").Order("id").Limit(limit)
+		q := tx.Where("published_at IS NULL AND tenant_id = ?", edgeBank()).Order("id").Limit(limit)
 		if tx.Dialector.Name() == "postgres" {
 			q = q.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
 		}
@@ -87,7 +88,7 @@ func FlushOutbox(ctx context.Context, db *gorm.DB, limit int) int {
 func OutboxBacklog(db *gorm.DB) int64 {
 	var n int64
 	if db != nil {
-		db.Model(&EdgeOutbox{}).Where("published_at IS NULL").Count(&n)
+		db.Model(&EdgeOutbox{}).Where("published_at IS NULL AND tenant_id = ?", edgeBank()).Count(&n)
 	}
 	return n
 }

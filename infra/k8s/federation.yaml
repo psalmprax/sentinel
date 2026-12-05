@@ -158,7 +158,7 @@ spec:
     spec:
       containers:
       - name: portal
-        image: sentinel-registry.local/backend:2.10.2
+        image: sentinel-registry.local/backend:2.10.3
         resources:
           requests:
             cpu: 100m
@@ -225,7 +225,7 @@ spec:
     spec:
       containers:
       - name: backend
-        image: sentinel-registry.local/backend:2.10.2
+        image: sentinel-registry.local/backend:2.10.3
         resources:
           requests:
             cpu: 250m
@@ -292,7 +292,7 @@ spec:
     spec:
       containers:
       - name: backend
-        image: sentinel-registry.local/backend:2.10.2
+        image: sentinel-registry.local/backend:2.10.3
         resources:
           requests:
             cpu: 250m
@@ -389,7 +389,7 @@ spec:
     spec:
       containers:
       - name: aggregator
-        image: sentinel-registry.local/worker:2.10.2
+        image: sentinel-registry.local/worker:2.10.3
         resources:
           requests:
             cpu: 100m

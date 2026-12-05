@@ -3,7 +3,7 @@
 
 image:
   registry: sentinel-registry.local     # images: backend, worker, go-ingestion, gateway, frontend
-  tag: "2.10.2"
+  tag: "2.10.3"
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 

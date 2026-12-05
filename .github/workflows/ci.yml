@@ -165,6 +165,19 @@ jobs:
     defaults:
       run:
         working-directory: sentinel-ng-go
+    services:
+      # For the migration test of the edge's tables (edge_bank_keys_test.go)
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: edge
+          POSTGRES_PASSWORD: edge
+          POSTGRES_DB: edge_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U edge" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      EDGE_TEST_POSTGRES_URL: postgres://edge:edge@localhost:5432/edge_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

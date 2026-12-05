@@ -6,8 +6,13 @@ import (
 	"gorm.io/gorm"
 )
 
+// Every edge table records the bank its row belongs to (EDGE_TENANT_ID; "" in a single-bank deployment):
+// payment IDs, account numbers and merchant IDs are unique only within a bank, and edges of several banks
+// may share one database. The ledger and profile tables are keyed by (bank, ID). See migrateEdgeTables.
+
 // Transaction is the edge ledger of every transaction scored by this service.
 type Transaction struct {
+	TenantID          string    `json:"-" gorm:"primaryKey;size:64"`
 	TransactionID     string    `json:"transaction_id" gorm:"primaryKey;size:128"`
 	Amount            float64   `json:"amount"`
 	Currency          string    `json:"currency" gorm:"size:8"`
@@ -27,6 +32,7 @@ type Transaction struct {
 
 // AccountProfile is the sender's behavioural baseline.
 type AccountProfile struct {
+	TenantID              string  `json:"-" gorm:"primaryKey;size:64"`
 	AccountID             string  `json:"account_id" gorm:"primaryKey;size:128"`
 	Status                string  `json:"status"` // ACTIVE, FROZEN, UNDER_INVESTIGATION
 	TotalDepositVolume    float64 `json:"total_deposit_volume"`
@@ -39,6 +45,7 @@ type AccountProfile struct {
 
 // MerchantProfile tracks per-receiver daily volume.
 type MerchantProfile struct {
+	TenantID        string  `json:"-" gorm:"primaryKey;size:64"`
 	MerchantID      string  `json:"merchant_id" gorm:"primaryKey;size:128"`
 	BusinessName    string  `json:"business_name"`
 	DailyVolume     float64 `json:"daily_volume"`
@@ -51,6 +58,7 @@ type MerchantProfile struct {
 // RiskAssessment is the edge scoring result.
 type RiskAssessment struct {
 	gorm.Model
+	TenantID          string  `json:"-" gorm:"size:64;not null;default:''"`
 	TransactionID     string  `json:"transaction_id" gorm:"index;size:128"`
 	RiskScore         float64 `json:"risk_score"`
 	RiskLevel         string  `json:"risk_level"`

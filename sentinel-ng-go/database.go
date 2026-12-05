@@ -55,11 +55,146 @@ func InitDB() {
 		sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	}
 
-	if err := DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{}, &EdgeRescore{}); err != nil {
-		log.Fatalf("Failed to auto-migrate database: %v", err)
+	if err := migrateEdgeTables(DB, edgeBank()); err != nil {
+		log.Fatalf("Failed to migrate database: %v", err)
 	}
 	log.Printf("Database ready (%s)", DB.Dialector.Name())
 }
+
+// edgeModels are the edge's own tables.
+func edgeModels() []interface{} {
+	return []interface{}{&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{}, &EdgeRescore{}}
+}
+
+// bankKeyed are the tables keyed by (tenant_id, ID) since 2.10.3; before, by the ID alone.
+var bankKeyed = []struct {
+	table, key string
+	model      interface{}
+}{
+	{"transactions", "transaction_id", &Transaction{}},
+	{"account_profiles", "account_id", &AccountProfile{}},
+	{"merchant_profiles", "merchant_id", &MerchantProfile{}},
+}
+
+// migrateEdgeTables creates or updates the edge's tables. Tables from before 2.10.3 get a bank column and
+// (bank, ID) primary keys; their existing rows, which have no bank recorded, are given this edge's bank
+// (bank), the edge that wrote them in a deployment where each bank's edge has its own database. The queues
+// (edge_outbox, edge_rescore) are adopted the same way, so payments waiting for the core still go out.
+func migrateEdgeTables(db *gorm.DB, bank string) error {
+	migrated := false
+	for _, t := range bankKeyed {
+		if !db.Migrator().HasTable(t.table) {
+			continue
+		}
+		done, err := migrateBankKey(db, t.table, t.key, t.model)
+		if err != nil {
+			return fmt.Errorf("%s: %w", t.table, err)
+		}
+		migrated = migrated || done
+	}
+	if err := db.AutoMigrate(edgeModels()...); err != nil {
+		return err
+	}
+	if migrated && bank != "" {
+		for _, table := range []string{"transactions", "account_profiles", "merchant_profiles", "risk_assessments",
+			"edge_outbox", "edge_rescore"} {
+			res := db.Exec(`UPDATE `+quoteIdent(table)+` SET tenant_id = ? WHERE tenant_id = ''`, bank)
+			if res.Error != nil {
+				return fmt.Errorf("%s: %w", table, res.Error)
+			}
+			log.Printf("%s: %d row(s) from before 2.10.3 now belong to bank %s", table, res.RowsAffected, bank)
+		}
+	}
+	return nil
+}
+
+// migrateBankKey moves one table to a (tenant_id, key) primary key; false when it already has one.
+func migrateBankKey(db *gorm.DB, table, key string, model interface{}) (bool, error) {
+	done := false
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			// Replicas starting together: one migrates, the others then find the new key
+			if err := tx.Exec(`LOCK TABLE ` + quoteIdent(table) + ` IN ACCESS EXCLUSIVE MODE`).Error; err != nil {
+				return err
+			}
+		}
+		cols, err := primaryKeyColumns(tx, table)
+		if err != nil {
+			return err
+		}
+		for _, c := range cols {
+			if c == "tenant_id" {
+				return nil
+			}
+		}
+		log.Printf("%s: adding the bank to its primary key", table)
+		done = true
+		switch tx.Dialector.Name() {
+		case "postgres":
+			var name string
+			if err := tx.Raw(`SELECT conname FROM pg_constraint WHERE conrelid = ?::regclass AND contype = 'p'`, table).
+				Row().Scan(&name); err != nil {
+				return err
+			}
+			return tx.Exec(`ALTER TABLE ` + quoteIdent(table) +
+				` ADD COLUMN IF NOT EXISTS tenant_id varchar(64) NOT NULL DEFAULT '',` +
+				` DROP CONSTRAINT ` + quoteIdent(name) + `,` +
+				` ADD PRIMARY KEY (tenant_id, ` + quoteIdent(key) + `)`).Error
+		case "sqlite":
+			// SQLite can't change a primary key: rebuild the table and copy the rows
+			var old []string
+			if err := tx.Raw(`SELECT name FROM pragma_table_info(?)`, table).Scan(&old).Error; err != nil {
+				return err
+			}
+			var indexes []string
+			if err := tx.Raw(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+				table).Scan(&indexes).Error; err != nil {
+				return err
+			}
+			for _, idx := range indexes {
+				if err := tx.Exec(`DROP INDEX ` + quoteIdent(idx)).Error; err != nil {
+					return err
+				}
+			}
+			previous := table + "_before_bank"
+			if err := tx.Exec(`ALTER TABLE ` + quoteIdent(table) + ` RENAME TO ` + quoteIdent(previous)).Error; err != nil {
+				return err
+			}
+			if err := tx.Migrator().CreateTable(model); err != nil {
+				return err
+			}
+			var copied []string
+			for _, c := range old {
+				if c != "tenant_id" {
+					copied = append(copied, quoteIdent(c))
+				}
+			}
+			list := strings.Join(copied, ", ")
+			if err := tx.Exec(`INSERT INTO ` + quoteIdent(table) + ` (` + list + `, tenant_id) SELECT ` + list +
+				`, '' FROM ` + quoteIdent(previous)).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`DROP TABLE ` + quoteIdent(previous)).Error
+		}
+		return fmt.Errorf("cannot change the primary key on %s", tx.Dialector.Name())
+	})
+	return done, err
+}
+
+func primaryKeyColumns(db *gorm.DB, table string) ([]string, error) {
+	var cols []string
+	var err error
+	switch db.Dialector.Name() {
+	case "postgres":
+		err = db.Raw(`SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+			WHERE i.indrelid = ?::regclass AND i.indisprimary`, table).Scan(&cols).Error
+	default:
+		err = db.Raw(`SELECT name FROM pragma_table_info(?) WHERE pk > 0`, table).Scan(&cols).Error
+	}
+	return cols, err
+}
+
+func quoteIdent(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
 // InitRedis accepts redis://[:password@]host:port/db URLs or a bare host:port.
 // Redis is optional: BotShield fails open (never blocks) when it is unreachable.
@@ -111,6 +246,9 @@ func InitRedis() {
 // so in a deployment shared by several banks every read of a per-account core table is limited to it.
 // Unset: a single-bank deployment, no filter.
 func edgeTenant() string { return strings.TrimSpace(os.Getenv("EDGE_TENANT_ID")) }
+
+// edgeBank is the bank stamped on and required of this edge's own rows: EDGE_TENANT_ID, or "" for none.
+func edgeBank() string { return edgeTenant() }
 
 // The core treats a deployment as serving banks once any API key belongs to a bank (worker.py does the same).
 // Rechecked once a minute, so an edge started before the first bank's key notices it. A failed check keeps
@@ -340,8 +478,8 @@ func outflowSince(db *gorm.DB, accountID string, since time.Time) float64 {
 	_ = db.Raw(`SELECT COALESCE(SUM(t.amount), 0) FROM "transaction" t JOIN riskassessment a ON a.transaction_id = t.transaction_id
 		WHERE t.sender_id = ? AND a.created_at >= ? AND (t.direction IS NULL OR t.direction <> 'inflow')`+cond,
 		append([]interface{}{accountID, since.UTC().Format(time.RFC3339Nano)}, targs...)...).Row().Scan(&core)
-	_ = db.Raw(`SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE sender_id = ? AND timestamp >= ?`,
-		accountID, since).Row().Scan(&edge)
+	_ = db.Raw(`SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE tenant_id = ? AND sender_id = ? AND timestamp >= ?`,
+		edgeBank(), accountID, since).Row().Scan(&edge)
 	return core.Float64 + edge.Float64
 }
 

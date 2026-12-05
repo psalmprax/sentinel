@@ -4,6 +4,36 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.10.3] - 2026-12-05
+
+Edges of several banks can share one database; Dependabot targets stage.
+
+### Upgrade notes (read before deploying)
+1. **The edge migrates its own tables on first start.** `transactions`, `account_profiles` and
+   `merchant_profiles` get a bank column and (bank, ID) primary keys; `risk_assessments`, `edge_outbox` and
+   `edge_rescore` get a bank column. Rows from before 2.10.3 record no bank: the first edge to start 2.10.3
+   gives them its `EDGE_TENANT_ID` (or keeps them bankless if it has none). Where each bank's edge has its own
+   database, that is exactly right. Where edges of several banks already shared one database, their old rows
+   can't be told apart: let the queues drain first (`outbox_backlog` and `rescore_backlog` at 0 on `/ready`),
+   and the bank of the first edge to start inherits the old baselines.
+2. On PostgreSQL the migration locks each of the three tables briefly while its primary key is rebuilt.
+
+### Fixed
+- An edge's ledger, customer baselines and merchant volumes were keyed by payment ID, account number and
+  merchant ID alone. Edges of different banks sharing a database mixed baselines and limits, and a payment
+  ID used at one bank was refused as a duplicate at another. All are now kept per bank.
+- Each edge's flushers sent every bank's queued payments and alerts: an edge could send another bank's
+  payment to the core with its own key, which files it under its own bank. Each edge now sends, counts and
+  reports only its own bank's rows.
+
+### Changed
+- Dependency updates: nginx 1.31, golang 1.27 (edge build image), the Go module group, vite 8.4.1 and the
+  Python group. pydantic 2.12, pydantic_core 2.41 and aiosqlite 0.21 stay, as CrewAI requires.
+- Dependabot opens its PRs against `stage` and no longer proposes pydantic, pydantic-core or aiosqlite
+  upgrades that CrewAI doesn't allow.
+
+---
+
 ## [2.10.2] - 2026-12-02
 
 Two security fixes: NATS signs in every client, and an edge never applies another bank's data.
