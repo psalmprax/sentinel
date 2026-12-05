@@ -7,8 +7,8 @@ click==8.5.1
 fastapi==0.165.0
 h11==0.16.0
 idna==3.20
-pydantic==2.14.4  # CrewAI (requirements-agents.txt) requires pydantic<2.13
-pydantic_core==2.50.5  # matches pydantic 2.12.5
+pydantic==2.12.5  # CrewAI (requirements-agents.txt) requires pydantic<2.13
+pydantic_core==2.41.5  # matches pydantic 2.12.5
 boto3==1.44.17               # AWS: Rekognition Face Liveness, S3 backups
 pycountry==26.2.16          # ISO 4217 / 3166 numeric codes (EMV 3-D Secure)
 phonenumbers==9.0.44
@@ -24,7 +24,7 @@ sqlmodel==0.0.50
 slowapi==0.1.10
 google-generativeai==0.8.6
 python-dotenv==1.2.4
-aiosqlite==0.22.1  # CrewAI requires aiosqlite<0.22
+aiosqlite==0.21.0  # CrewAI requires aiosqlite<0.22
 nats-py==2.17.0
 aiokafka==0.15.0
 asyncpg==0.32.0
