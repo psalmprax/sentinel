@@ -52,6 +52,25 @@ services:
     restart: unless-stopped
     networks: [sentinel-mesh]
 
+  # The edge's schema (2.10.3: keyed by bank), before the edge starts; refuses, changing nothing, while rows
+  # from before 2.10.3 need EDGE_LEGACY_ROWS (docs/OPERATIONS.md)
+  edge-migrate:
+    build:
+      context: ./sentinel-ng-go
+      dockerfile: Dockerfile
+    command: ["sentinel-go", "migrate"]
+    restart: "no"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      EDGE_TENANT_ID: ${EDGE_TENANT_ID:-}
+      EDGE_LEGACY_ROWS: ${EDGE_LEGACY_ROWS:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy   # the core owns the shared schema
+    networks: [sentinel-mesh]
+
   sentinel-go:
     build:
       context: ./sentinel-ng-go
@@ -89,6 +108,8 @@ services:
         condition: service_healthy
       backend:
         condition: service_healthy   # the core owns the shared schema
+      edge-migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8081/ready"]
       interval: 10s

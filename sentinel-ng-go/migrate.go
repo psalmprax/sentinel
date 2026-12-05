@@ -2,14 +2,18 @@ package main
 
 // Migration of the edge's own tables to per-bank rows (2.10.3).
 //
-// Before 2.10.3 the ledger and profile tables were keyed by ID alone and no table recorded a bank. Each table
-// is now migrated in one transaction: it gains tenant_id (and, for the keyed tables, a (tenant_id, ID)
-// primary key), and every row it already held is marked legacyBank. A crash leaves each table either wholly
-// old or wholly new, and the next start finds that from the schema itself.
+// Before 2.10.3 the ledger and profile tables were keyed by ID alone and no table recorded a bank. Now every
+// row carries tenant_id (the edge's EDGE_TENANT_ID, "" for a single bank) and the keyed tables have
+// (tenant_id, ID) primary keys. Rows written before, and rows that 2.10.2 edges still write during a rollout,
+// carry legacyBank: their bank is unknown, so no edge reads them.
 //
-// Legacy rows belong to an unknown bank, so no edge reads them. Giving them to a bank is a one-way door: it
-// needs the operator's decision (EDGE_LEGACY_ROWS), is refused where the deployment serves several banks
-// (where the rows can't be attributed), and is recorded in edge_migration_log.
+// The migration is one transaction under a transaction-scoped lock (safe through PgBouncer), and it checks
+// that it has the decision it needs about existing rows before it changes anything. In production it runs as
+// its own step (`sentinel-go migrate`, a Job over a direct database connection, like the core's alembic job),
+// never at edge start-up, where a long rebuild would meet the liveness probe; the edge only verifies the
+// schema and re-applies the recorded decision to rows written since. Giving rows to a bank is a one-way door:
+// it needs the operator's decision (EDGE_LEGACY_ROWS), is refused where the deployment serves several banks,
+// and is recorded in edge_migration_log. A set-aside is final.
 
 import (
 	"errors"
@@ -21,19 +25,24 @@ import (
 	"gorm.io/gorm"
 )
 
-// legacyBank marks rows written before 2.10.3, whose bank is unknown. No edge's bank can take this value.
+// legacyBank marks rows whose bank is unknown (written before 2.10.3, or by a 2.10.2 edge since). No edge's
+// bank can take this value; it is also the column default, so a 2.10.2 edge still running keeps working.
 const legacyBank = "__legacy__"
 
 // Decisions for legacy rows (EDGE_LEGACY_ROWS).
 const (
 	legacyAdopt    = "adopt"     // the operator states this database held only this bank's edge data
-	legacySetAside = "set-aside" // keep them unread: the edge's own baselines restart for this bank
+	legacySetAside = "set-aside" // keep them unread, for good: this edge's own baselines restart
+	legacyNone     = ""          // nothing to do
 )
 
-// migrationLock serialises migrations of replicas starting together (PostgreSQL advisory lock key).
+// migrationLock serialises migrations (PostgreSQL transaction-level advisory lock key).
 const migrationLock = 7210203
 
-// EdgeMigrationLog records each decision about legacy rows: who decided what, and how many rows it moved.
+// pgTable names a table of the current schema for catalog lookups (the same schema GORM's HasTable uses).
+const pgTable = `(quote_ident(current_schema()) || '.' || quote_ident(?))::regclass`
+
+// EdgeMigrationLog records the decision about legacy rows: which bank decided what, and when.
 type EdgeMigrationLog struct {
 	ID        uint      `gorm:"primaryKey"`
 	Name      string    `gorm:"size:64;index"`
@@ -47,7 +56,7 @@ func (EdgeMigrationLog) TableName() string { return "edge_migration_log" }
 
 type edgeTable struct {
 	table string
-	key   string // the ID in the primary key; "" when the primary key is a surrogate id
+	key   string // the ID in the primary key; "" for tables keyed by a surrogate id
 	model interface{}
 }
 
@@ -70,76 +79,241 @@ func edgeModels() []interface{} {
 	return models
 }
 
-// migrateEdgeTables brings the edge's tables up to date. bank is this edge's EDGE_TENANT_ID ("" for none);
-// decision is EDGE_LEGACY_ROWS. It returns an error, and the edge must not start, when legacy rows need a
-// decision it hasn't been given or can't safely take.
+func normaliseDecision(decision string) (string, error) {
+	switch d := strings.TrimSpace(strings.ToLower(decision)); d {
+	case "", legacyAdopt, legacySetAside:
+		return d, nil
+	}
+	return "", fmt.Errorf("EDGE_LEGACY_ROWS must be %q or %q, not %q", legacyAdopt, legacySetAside, decision)
+}
+
+// migrateEdgeTables creates or migrates the edge's tables and settles legacy rows, in one transaction.
+// bank is this edge's EDGE_TENANT_ID ("" for none); decision is EDGE_LEGACY_ROWS. Nothing changes when it
+// returns an error.
 func migrateEdgeTables(db *gorm.DB, bank, decision string) error {
+	decision, err := normaliseDecision(decision)
+	if err != nil {
+		return err
+	}
 	if bank == legacyBank {
 		return fmt.Errorf("EDGE_TENANT_ID can't be %q", legacyBank)
 	}
-	return withMigrationLock(db, func(conn *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := lockMigration(tx); err != nil {
+			return err
+		}
+		// 1. Read every table's state before changing anything.
+		var pending []edgeTable
+		var pendingRows int64
 		for _, t := range edgeTables() {
-			if err := migrateTable(conn, t); err != nil {
+			if !tx.Migrator().HasTable(t.table) {
+				continue
+			}
+			state, err := tableState(tx, t)
+			if err != nil {
+				return fmt.Errorf("%s: %w", t.table, err)
+			}
+			if state == "legacy" {
+				var n int64
+				if err := tx.Table(t.table).Count(&n).Error; err != nil {
+					return err
+				}
+				pending, pendingRows = append(pending, t), pendingRows+n
+			}
+		}
+		legacyRows, err := countLegacyRows(tx)
+		if err != nil {
+			return err
+		}
+		// 2. Decide what happens to rows of unknown bank, and refuse before any change if it can't be decided.
+		effective := legacyNone
+		if pendingRows+legacyRows > 0 {
+			if effective, err = chooseDecision(tx, bank, decision); err != nil {
+				return err
+			}
+		}
+		// 3. Schema.
+		for _, t := range pending {
+			log.Printf("%s: recording the bank of each row (existing rows are marked %s)", t.table, legacyBank)
+			if err := migrateTable(tx, t); err != nil {
 				return fmt.Errorf("%s: %w", t.table, err)
 			}
 		}
-		if err := conn.AutoMigrate(edgeModels()...); err != nil {
+		if err := tx.AutoMigrate(edgeModels()...); err != nil {
 			return err
 		}
-		return settleLegacyRows(conn, bank, decision)
-	})
-}
-
-// withMigrationLock runs fn on one connection holding a PostgreSQL advisory lock, so replicas migrate one
-// after another (the later ones find the work done). SQLite serialises writers itself.
-func withMigrationLock(db *gorm.DB, fn func(*gorm.DB) error) error {
-	if db.Dialector.Name() != "postgres" {
-		return fn(db)
-	}
-	return db.Connection(func(conn *gorm.DB) error {
-		if err := conn.Exec(`SELECT pg_advisory_lock(?)`, migrationLock).Error; err != nil {
-			return err
-		}
-		defer conn.Exec(`SELECT pg_advisory_unlock(?)`, migrationLock)
-		return fn(conn)
-	})
-}
-
-// migrateTable migrates one table from before 2.10.3, in one transaction. A table that doesn't exist yet
-// (AutoMigrate creates it) or is already migrated is left alone; any other shape is an error.
-func migrateTable(db *gorm.DB, t edgeTable) error {
-	if !db.Migrator().HasTable(t.table) {
-		return nil
-	}
-	state, err := tableState(db, t)
-	if err != nil || state == "migrated" {
-		return err
-	}
-	log.Printf("%s: recording the bank of each row (existing rows are marked %s)", t.table, legacyBank)
-	return db.Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "postgres" {
-			stmts := []string{
-				`ALTER TABLE ` + quoteIdent(t.table) + ` ADD COLUMN tenant_id varchar(64) NOT NULL DEFAULT '` + legacyBank + `'`,
-				`ALTER TABLE ` + quoteIdent(t.table) + ` ALTER COLUMN tenant_id DROP DEFAULT`,
-			}
-			if t.key != "" {
-				var name string
-				if err := tx.Raw(`SELECT conname FROM pg_constraint WHERE conrelid = ?::regclass AND contype = 'p'`,
-					t.table).Row().Scan(&name); err != nil {
-					return err
-				}
-				stmts = append(stmts, `ALTER TABLE `+quoteIdent(t.table)+` DROP CONSTRAINT `+quoteIdent(name)+
-					`, ADD PRIMARY KEY (tenant_id, `+quoteIdent(t.key)+`)`)
-			}
-			for _, stmt := range stmts {
-				if err := tx.Exec(stmt).Error; err != nil {
+			// 2.10.2 edges still serving during a rollout write no bank: their rows get the legacy marker
+			for _, t := range edgeTables() {
+				if err := tx.Exec(`ALTER TABLE ` + quoteIdent(t.table) + ` ALTER COLUMN tenant_id SET DEFAULT '` +
+					legacyBank + `'`).Error; err != nil {
 					return err
 				}
 			}
+		}
+		// 4. Rows.
+		return applyDecision(tx, bank, effective)
+	})
+}
+
+// prepareEdgeTables is the production start-up path: the schema must already be migrated (sentinel-go
+// migrate); rows written since by 2.10.2 edges get the recorded decision. A missing decision is not a reason
+// to stop serving payments here: those rows simply stay unread.
+func prepareEdgeTables(db *gorm.DB, bank string) error {
+	for _, t := range edgeTables() {
+		if !db.Migrator().HasTable(t.table) {
+			return fmt.Errorf("%s does not exist", t.table)
+		}
+		state, err := tableState(db, t)
+		if err != nil {
+			return fmt.Errorf("%s: %w", t.table, err)
+		}
+		if state != "migrated" {
+			return fmt.Errorf("%s is not migrated", t.table)
+		}
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		legacyRows, err := countLegacyRows(tx)
+		if err != nil || legacyRows == 0 {
+			return err
+		}
+		// Replicas starting together apply the decision one after another, and record it once
+		if err := lockMigration(tx); err != nil {
+			return err
+		}
+		effective, err := chooseDecision(tx, bank, legacyNone)
+		if err != nil {
+			log.Printf("Warning: %d row(s) of unknown bank stay unread: %v", legacyRows, err)
 			return nil
 		}
-		return rebuildSQLiteTable(tx, t)
+		return applyDecision(tx, bank, effective)
 	})
+}
+
+func lockMigration(tx *gorm.DB) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil // SQLite: the transaction's write lock serialises writers
+	}
+	return tx.Exec(`SELECT pg_advisory_xact_lock(?)`, migrationLock).Error
+}
+
+// chooseDecision returns what to do with rows of unknown bank: adopt them into bank, set them aside, or
+// nothing; or an error when that needs a decision the operator hasn't made or can't safely make.
+func chooseDecision(tx *gorm.DB, bank, decision string) (string, error) {
+	recorded, recordedBank, err := recordedDecision(tx)
+	if err != nil {
+		return "", err
+	}
+	several, keyBanks, err := deploymentBanks(tx)
+	if err != nil {
+		return "", err
+	}
+	onlyThisBank := !several && (len(keyBanks) == 0 || keyBanks[0] == bank)
+	switch recorded {
+	case legacySetAside:
+		if decision == legacyAdopt {
+			log.Printf("EDGE_LEGACY_ROWS=adopt ignored: rows of unknown bank were set aside (final)")
+		}
+		return legacyNone, nil
+	case legacyAdopt:
+		// Rows written since by 2.10.2 edges of the same single bank are that bank's too
+		if recordedBank == bank && onlyThisBank {
+			return legacyAdopt, nil
+		}
+		return legacyNone, nil
+	}
+	if bank == "" && (several || len(keyBanks) > 0) {
+		return "", fmt.Errorf("EDGE_TENANT_ID must be set: this deployment serves banks (%v)", keyBanks)
+	}
+	switch decision {
+	case legacyAdopt:
+		if !onlyThisBank {
+			return "", fmt.Errorf("EDGE_LEGACY_ROWS=adopt refused: this deployment serves several banks (API keys: "+
+				"%v), so rows of unknown bank can't be attributed to %q. Use EDGE_LEGACY_ROWS=set-aside", keyBanks, bank)
+		}
+		return legacyAdopt, nil
+	case legacySetAside:
+		return legacySetAside, nil
+	}
+	if bank == "" {
+		return legacyAdopt, nil // a single-bank deployment: every row was this deployment's, and has no bank
+	}
+	return "", fmt.Errorf("rows were written before 2.10.3 and their bank is unknown. Set EDGE_LEGACY_ROWS: " +
+		"adopt (this database held only this bank's edge data; allowed only where the deployment serves one " +
+		"bank) or set-aside (keep them unread, for good; this edge's own baselines restart)")
+}
+
+func applyDecision(tx *gorm.DB, bank, effective string) error {
+	recorded, _, err := recordedDecision(tx)
+	if err != nil {
+		return err
+	}
+	switch effective {
+	case legacyAdopt:
+		var moved int64
+		for _, t := range edgeTables() {
+			res := tx.Table(t.table).Where("tenant_id = ?", legacyBank).Update("tenant_id", bank)
+			if res.Error != nil {
+				return fmt.Errorf("%s: %w", t.table, res.Error)
+			}
+			moved += res.RowsAffected
+		}
+		if moved > 0 {
+			log.Printf("%d row(s) of unknown bank now belong to bank %q", moved, bank)
+		}
+		if recorded == "" {
+			return tx.Create(&EdgeMigrationLog{Name: "legacy_rows", Bank: bank, Decision: legacyAdopt, Rows: moved}).Error
+		}
+	case legacySetAside:
+		rows, err := countLegacyRows(tx)
+		if err != nil {
+			return err
+		}
+		log.Printf("%d row(s) of unknown bank set aside, unread for good; %d pending rescore(s) and %d alert(s) "+
+			"among them will not be sent", rows, pendingLegacy(tx, "edge_rescore", "delivered_at"),
+			pendingLegacy(tx, "edge_outbox", "published_at"))
+		if recorded == "" {
+			return tx.Create(&EdgeMigrationLog{Name: "legacy_rows", Bank: bank, Decision: legacySetAside, Rows: rows}).Error
+		}
+	}
+	return nil
+}
+
+// recordedDecision is the first decision recorded about legacy rows ("" when none, or before the log exists).
+func recordedDecision(tx *gorm.DB) (string, string, error) {
+	if !tx.Migrator().HasTable(&EdgeMigrationLog{}) {
+		return "", "", nil
+	}
+	var first EdgeMigrationLog
+	err := tx.Where("name = ?", "legacy_rows").Order("id").First(&first).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", "", nil
+	}
+	return first.Decision, first.Bank, err
+}
+
+// migrateTable migrates one table from before 2.10.3 (inside migrateEdgeTables' transaction).
+func migrateTable(tx *gorm.DB, t edgeTable) error {
+	if tx.Dialector.Name() != "postgres" {
+		return rebuildSQLiteTable(tx, t)
+	}
+	stmts := []string{`ALTER TABLE ` + quoteIdent(t.table) + ` ADD COLUMN tenant_id varchar(64) NOT NULL DEFAULT '` +
+		legacyBank + `'`}
+	if t.key != "" {
+		var name string
+		if err := tx.Raw(`SELECT conname FROM pg_constraint WHERE conrelid = `+pgTable+` AND contype = 'p'`,
+			t.table).Row().Scan(&name); err != nil {
+			return err
+		}
+		stmts = append(stmts, `ALTER TABLE `+quoteIdent(t.table)+` DROP CONSTRAINT `+quoteIdent(name)+
+			`, ADD PRIMARY KEY (tenant_id, `+quoteIdent(t.key)+`)`)
+	}
+	for _, stmt := range stmts {
+		if err := tx.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // tableState is "legacy" (no bank yet) or "migrated", and an error for a shape this code doesn't know:
@@ -150,15 +324,18 @@ func tableState(db *gorm.DB, t edgeTable) (string, error) {
 		return "", err
 	}
 	hasBank := contains(cols, "tenant_id")
+	pk, err := primaryKeyColumns(db, t.table)
+	if err != nil {
+		return "", err
+	}
 	if t.key == "" {
+		if len(pk) != 1 || pk[0] != "id" {
+			return "", fmt.Errorf("unexpected schema: primary key %v; expected [id]", pk)
+		}
 		if hasBank {
 			return "migrated", nil
 		}
 		return "legacy", nil
-	}
-	pk, err := primaryKeyColumns(db, t.table)
-	if err != nil {
-		return "", err
 	}
 	switch {
 	case !hasBank && len(pk) == 1 && pk[0] == t.key:
@@ -172,8 +349,21 @@ func tableState(db *gorm.DB, t edgeTable) (string, error) {
 
 // rebuildSQLiteTable rebuilds a table (SQLite can't change a primary key or add a NOT NULL column well):
 // the new table has the model's columns plus every column the old one had, all rows are copied and marked
-// legacyBank, and indexes the model doesn't create are restored from their original SQL.
+// legacyBank, and indexes the model doesn't create are restored from their SQL. A table with triggers or
+// table constraints this can't carry over is refused rather than rebuilt without them.
 func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
+	var triggers, autoIndexes int64
+	if err := tx.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?`, t.table).
+		Row().Scan(&triggers); err != nil {
+		return err
+	}
+	if err := tx.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NULL`,
+		t.table).Row().Scan(&autoIndexes); err != nil {
+		return err
+	}
+	if triggers > 0 || autoIndexes > 1 {
+		return fmt.Errorf("has triggers or UNIQUE constraints the migration can't carry over; migrate it by hand")
+	}
 	type column struct {
 		Name    string
 		Type    string
@@ -219,7 +409,7 @@ func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
 				stmt += ` DEFAULT ` + *c.Default
 			}
 			if err := tx.Exec(stmt).Error; err != nil {
-				return err
+				return fmt.Errorf("keeping column %s: %w", c.Name, err)
 			}
 		}
 		copied = append(copied, quoteIdent(c.Name))
@@ -247,88 +437,52 @@ func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
 	return nil
 }
 
-// legacyRowCounts counts, per table, the rows written before 2.10.3.
-func legacyRowCounts(db *gorm.DB) (map[string]int64, int64, error) {
-	counts := map[string]int64{}
+// countLegacyRows counts rows of unknown bank in the tables that already record banks.
+func countLegacyRows(tx *gorm.DB) (int64, error) {
 	var total int64
 	for _, t := range edgeTables() {
-		var n int64
-		if err := db.Table(t.table).Where("tenant_id = ?", legacyBank).Count(&n).Error; err != nil {
-			return nil, 0, err
+		if !tx.Migrator().HasTable(t.table) {
+			continue
 		}
-		counts[t.table] = n
+		cols, err := columnNames(tx, t.table)
+		if err != nil {
+			return 0, err
+		}
+		if !contains(cols, "tenant_id") {
+			continue
+		}
+		var n int64
+		if err := tx.Table(t.table).Where("tenant_id = ?", legacyBank).Count(&n).Error; err != nil {
+			return 0, err
+		}
 		total += n
 	}
-	return counts, total, nil
+	return total, nil
 }
 
-// settleLegacyRows applies the decision about rows written before 2.10.3.
-func settleLegacyRows(db *gorm.DB, bank, decision string) error {
-	decision = strings.TrimSpace(strings.ToLower(decision))
-	counts, total, err := legacyRowCounts(db)
-	if err != nil || total == 0 {
-		return err
-	}
-	var setAside int64
-	if err := db.Model(&EdgeMigrationLog{}).Where("name = ? AND decision = ?", "legacy_rows", legacySetAside).
-		Count(&setAside).Error; err != nil {
-		return err
-	}
-	if setAside > 0 && decision != legacyAdopt {
-		return nil // set aside earlier; they stay unread
-	}
-	banks, err := deploymentBanks(db)
-	if err != nil {
-		return err
-	}
-	if decision == "" && bank == "" && len(banks) == 0 {
-		decision = legacyAdopt // a single-bank deployment: every row was this deployment's, and has no bank
-	}
-	switch decision {
-	case legacyAdopt:
-		if len(banks) > 1 || (len(banks) == 1 && banks[0] != bank) {
-			return fmt.Errorf("EDGE_LEGACY_ROWS=adopt refused: this deployment serves %v, so the %d row(s) written "+
-				"before 2.10.3 can't be attributed to %q. Set EDGE_LEGACY_ROWS=set-aside (the edge's own baselines "+
-				"restart; the core's are unaffected)", banks, total, bank)
-		}
-		return db.Transaction(func(tx *gorm.DB) error {
-			var moved int64
-			for _, t := range edgeTables() {
-				res := tx.Table(t.table).Where("tenant_id = ?", legacyBank).Update("tenant_id", bank)
-				if res.Error != nil {
-					return fmt.Errorf("%s: %w", t.table, res.Error)
-				}
-				moved += res.RowsAffected
-			}
-			log.Printf("%d row(s) written before 2.10.3 now belong to bank %q", moved, bank)
-			return tx.Create(&EdgeMigrationLog{Name: "legacy_rows", Bank: bank, Decision: legacyAdopt, Rows: moved}).Error
-		})
-	case legacySetAside:
-		log.Printf("%d row(s) written before 2.10.3 set aside, unread (%v). Pending ones: %d rescore(s) and %d "+
-			"alert(s) will not be sent", total, counts, pendingLegacy(db, "edge_rescore", "delivered_at"),
-			pendingLegacy(db, "edge_outbox", "published_at"))
-		return db.Create(&EdgeMigrationLog{Name: "legacy_rows", Bank: bank, Decision: legacySetAside, Rows: total}).Error
-	}
-	return fmt.Errorf("%d row(s) were written before 2.10.3 (%v) and their bank is unknown. Set EDGE_LEGACY_ROWS: "+
-		"adopt (this database held only this bank's edge data; allowed only where the deployment serves one bank) "+
-		"or set-aside (keep them unread; this edge's own baselines restart)", total, counts)
-}
-
-func pendingLegacy(db *gorm.DB, table, doneColumn string) int64 {
+func pendingLegacy(tx *gorm.DB, table, doneColumn string) int64 {
 	var n int64
-	db.Table(table).Where("tenant_id = ? AND "+doneColumn+" IS NULL", legacyBank).Count(&n)
+	tx.Table(table).Where("tenant_id = ? AND "+doneColumn+" IS NULL", legacyBank).Count(&n)
 	return n
 }
 
-// deploymentBanks are the banks the core's API keys belong to (none: a single-bank deployment, or an edge
-// without the core's tables).
-func deploymentBanks(db *gorm.DB) ([]string, error) {
-	if !db.Migrator().HasTable("api_key") {
-		return nil, nil
-	}
+// deploymentBanks reports whether the deployment serves several banks, and the banks its API keys belong to.
+// The core's bank registry counts too, so a bank without keys isn't missed.
+func deploymentBanks(tx *gorm.DB) (bool, []string, error) {
 	var banks []string
-	err := db.Raw(`SELECT DISTINCT tenant_id FROM api_key WHERE tenant_id IS NOT NULL ORDER BY tenant_id`).Scan(&banks).Error
-	return banks, err
+	if tx.Migrator().HasTable("api_key") {
+		if err := tx.Raw(`SELECT DISTINCT tenant_id FROM api_key WHERE tenant_id IS NOT NULL ORDER BY tenant_id`).
+			Scan(&banks).Error; err != nil {
+			return false, nil, err
+		}
+	}
+	var registered int64
+	if tx.Migrator().HasTable("bank") {
+		if err := tx.Raw(`SELECT COUNT(*) FROM bank`).Row().Scan(&registered); err != nil {
+			return false, nil, err
+		}
+	}
+	return len(banks) > 1 || registered > 1, banks, nil
 }
 
 func columnNames(db *gorm.DB, table string) ([]string, error) {
@@ -352,7 +506,7 @@ func primaryKeyColumns(db *gorm.DB, table string) ([]string, error) {
 	var err error
 	if db.Dialector.Name() == "postgres" {
 		err = db.Raw(`SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid
-			AND a.attnum = ANY(i.indkey) WHERE i.indrelid = ?::regclass AND i.indisprimary
+			AND a.attnum = ANY(i.indkey) WHERE i.indrelid = `+pgTable+` AND i.indisprimary
 			ORDER BY array_position(i.indkey::int2[], a.attnum)`, table).Scan(&cols).Error
 	} else {
 		err = db.Raw(`SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk`, table).Scan(&cols).Error

@@ -9,22 +9,30 @@ All notable changes to the SentinelNG fraud detection platform.
 Edges of several banks can share one database; Dependabot targets stage.
 
 ### Upgrade notes (read before deploying)
-1. **The edge migrates its own tables on first start, one table per transaction.** `transactions`,
-   `account_profiles` and `merchant_profiles` get a bank column and (bank, ID) primary keys;
-   `risk_assessments`, `edge_outbox` and `edge_rescore` get a bank column. Every row they already hold is
-   marked as written before 2.10.3 (`__legacy__`): its bank is unknown, so no edge reads it. An interrupted
-   migration resumes on the next start; replicas starting together migrate one after another.
-   - **Single-bank deployments** (no `EDGE_TENANT_ID`, no API key that belongs to a bank): the rows stay yours,
-     automatically.
-   - **An edge with `EDGE_TENANT_ID`** won't start until you decide, once, with `EDGE_LEGACY_ROWS`:
-     `adopt` if this database held only that bank's edge data (refused where the deployment serves several
-     banks, since the rows can't be attributed), or `set-aside` to keep them unread (this edge's own
-     baselines restart; the core's are unaffected). Pending rescores and alerts among set-aside rows are not
-     sent, so let the queues drain first (`outbox_backlog` and `rescore_backlog` at 0 on `/ready`). The
-     decision is recorded in `edge_migration_log`.
+1. **The edge's tables are migrated by a step of their own, before the edge rolls out:** `sentinel-go migrate`
+   (`infra/k8s/edge-migrate-job.yaml` after `migrate-job.yaml`; the chart's pre-upgrade hook, after the
+   core's; the `edge-migrate` service in Compose). It connects directly, not through PgBouncer. In production
+   the edge never changes its schema and refuses to start until this ran; in development it still migrates
+   itself at start-up.
+   `transactions`, `account_profiles` and `merchant_profiles` get a bank column and (bank, ID) primary keys;
+   `risk_assessments`, `edge_outbox` and `edge_rescore` get a bank column. Rows already there are marked as
+   written before 2.10.3 (`__legacy__`): their bank is unknown, so no edge reads them until decided.
+2. **The decision about those rows comes first.** The migration is one transaction: if the decision is
+   missing or not allowed it stops before changing anything, and a failure part-way changes nothing either.
+   - **Single-bank deployments** (no `EDGE_TENANT_ID`, no API key that belongs to a bank): the rows stay
+     yours, automatically.
+   - **With `EDGE_TENANT_ID`** set `EDGE_LEGACY_ROWS` (Helm: `edge.legacyRows`) for the migration: `adopt` if
+     this database held only that bank's edge data (refused where the deployment serves several banks, since
+     the rows can't be attributed), or `set-aside` to keep them unread (this edge's own baselines restart;
+     the core's are unaffected). Set-aside is final: a later `adopt` is ignored. Pending rescores and alerts
+     among set-aside rows are not sent, so let the queues drain first (`outbox_backlog` and
+     `rescore_backlog` at 0 on `/ready`). The decision is recorded in `edge_migration_log`.
    - A table whose primary key has any other shape stops the migration rather than being guessed at. On
-     SQLite the rebuild keeps every existing column and index.
-2. On PostgreSQL each table is locked briefly while it is migrated.
+     SQLite the rebuild keeps every existing column and index, and refuses tables with triggers.
+3. **Edges still on 2.10.2 keep working during the rollout.** On PostgreSQL the bank column defaults to the
+   legacy marker, so their writes succeed; when the 2.10.3 edge starts it applies the recorded decision to
+   those rows too.
+4. On PostgreSQL the edge's tables are locked while the migration runs (seconds for typical edge tables).
 
 ### Fixed
 - An edge's ledger, customer baselines and merchant volumes were keyed by payment ID, account number and
@@ -33,6 +41,9 @@ Edges of several banks can share one database; Dependabot targets stage.
 - Each edge's flushers sent every bank's queued payments and alerts: an edge could send another bank's
   payment to the core with its own key, which files it under its own bank. Each edge now sends, counts and
   reports only its own bank's rows.
+- Two first payments of the same new customer at once could lose one baseline update: each created the
+  profile from nothing. The profile is now created if missing and then locked, so payments update it one
+  after another.
 
 ### Changed
 - Dependency updates: nginx 1.31, golang 1.27 (edge build image), the Go module group, vite 8.4.1 and the

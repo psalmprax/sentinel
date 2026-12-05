@@ -180,15 +180,21 @@ type legacyOutbox struct {
 
 func (legacyOutbox) TableName() string { return "edge_outbox" }
 
+var allEdgeTables = []string{"transactions", "account_profiles", "merchant_profiles", "risk_assessments",
+	"edge_outbox", "edge_rescore", "edge_migration_log", "api_key", "bank"}
+
+func resetEdgeTables(db *gorm.DB) {
+	for _, table := range allEdgeTables {
+		db.Exec(`DROP TABLE IF EXISTS ` + quoteIdent(table))
+	}
+}
+
 // legacyTables creates the edge's tables as they were before 2.10.3, with rows: a payment, a profile with a
 // column the model no longer has, a merchant, an assessment, a pending rescore, and a pending and a
 // published alert; plus an index the models don't define.
 func legacyTables(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	for _, table := range []string{"transactions", "account_profiles", "merchant_profiles", "risk_assessments",
-		"edge_outbox", "edge_rescore", "edge_migration_log", "api_key"} {
-		db.Exec(`DROP TABLE IF EXISTS ` + quoteIdent(table))
-	}
+	resetEdgeTables(db)
 	if err := db.AutoMigrate(&legacyTransaction{}, &legacyAccountProfile{}, &legacyMerchantProfile{},
 		&legacyRiskAssessment{}, &legacyRescore{}, &legacyOutbox{}); err != nil {
 		t.Fatal(err)
@@ -245,39 +251,61 @@ func hasIndex(db *gorm.DB, name string) bool {
 	return n == 1
 }
 
-func checkSchema(t *testing.T, db *gorm.DB) {
+func states(t *testing.T, db *gorm.DB) map[string]string {
 	t.Helper()
+	out := map[string]string{}
 	for _, tbl := range edgeTables() {
-		state, err := tableState(db, tbl)
-		if err != nil || state != "migrated" {
-			t.Fatalf("%s: %q %v", tbl.table, state, err)
+		if !db.Migrator().HasTable(tbl.table) {
+			out[tbl.table] = "absent"
+			continue
 		}
-		if tbl.key != "" {
-			pk, _ := primaryKeyColumns(db, tbl.table)
-			if len(pk) != 2 || pk[0] != "tenant_id" || pk[1] != tbl.key {
-				t.Fatalf("%s: primary key %v", tbl.table, pk)
-			}
+		state, err := tableState(db, tbl)
+		if err != nil {
+			t.Fatalf("%s: %v", tbl.table, err)
+		}
+		out[tbl.table] = state
+	}
+	return out
+}
+
+func allMigrated(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	for table, state := range states(t, db) {
+		if state != "migrated" {
+			t.Fatalf("%s: %s", table, state)
 		}
 	}
 }
 
-// checkMigration is the one-way door: rows from before 2.10.3 are kept, unread, until the operator decides.
+// checkMigration is the one-way door: nothing changes until the operator decides about old rows.
 func checkMigration(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	legacyTables(t, db)
+	before := states(t, db)
 
-	// No decision: the schema is migrated, the old rows are kept but read by no bank, and the edge won't start.
+	// No decision: refused, and nothing changed.
 	err := migrateEdgeTables(db, "bank-a", "")
 	if err == nil || !strings.Contains(err.Error(), "EDGE_LEGACY_ROWS") {
-		t.Fatalf("an edge with a bank must not start before legacy rows are decided: %v", err)
+		t.Fatalf("an edge with a bank must not migrate before old rows are decided: %v", err)
 	}
-	checkSchema(t, db)
-	for _, tbl := range edgeTables() {
-		if n := countWhere(db, tbl.table, legacyBank); n == 0 {
-			t.Fatalf("%s: the old rows were not kept as legacy", tbl.table)
+	after := states(t, db)
+	for table, state := range before {
+		if after[table] != state {
+			t.Fatalf("%s changed from %s to %s although the migration was refused", table, state, after[table])
 		}
-		if countWhere(db, tbl.table, "bank-a")+countWhere(db, tbl.table, "") != 0 {
-			t.Fatalf("%s: old rows were given a bank without a decision", tbl.table)
+	}
+	if err := migrateEdgeTables(db, "bank-a", "adopt-all"); err == nil || !strings.Contains(err.Error(), "EDGE_LEGACY_ROWS must be") {
+		t.Fatalf("an unknown decision must be refused: %v", err)
+	}
+
+	// The operator adopts them: this database held only bank-a's edge data.
+	if err := migrateEdgeTables(db, "bank-a", "adopt"); err != nil {
+		t.Fatal(err)
+	}
+	allMigrated(t, db)
+	for _, tbl := range edgeTables() {
+		if countWhere(db, tbl.table, legacyBank) != 0 || (tbl.table != "edge_outbox" && countWhere(db, tbl.table, "bank-a") == 0) {
+			t.Fatalf("%s: not adopted by bank-a", tbl.table)
 		}
 	}
 	if !hasIndex(db, "custom_transactions_amount") {
@@ -288,20 +316,10 @@ func checkMigration(t *testing.T, db *gorm.DB) {
 	if note != "kept" {
 		t.Fatalf("a column the model no longer has lost its data: %q", note)
 	}
-
-	// The operator adopts them: this database held only bank-a's edge data.
-	if err := migrateEdgeTables(db, "bank-a", "adopt"); err != nil {
-		t.Fatal(err)
-	}
-	for _, tbl := range edgeTables() {
-		if countWhere(db, tbl.table, legacyBank) != 0 || countWhere(db, tbl.table, "bank-a") == 0 {
-			t.Fatalf("%s: not adopted by bank-a", tbl.table)
-		}
-	}
 	var outbox []EdgeOutbox
 	db.Order("id").Find(&outbox)
-	if len(outbox) != 2 || outbox[0].Attempts != 2 || outbox[0].LastError != "nats down" || outbox[0].PublishedAt != nil ||
-		outbox[1].PublishedAt == nil {
+	if len(outbox) != 2 || outbox[0].TenantID != "bank-a" || outbox[0].Attempts != 2 || outbox[0].LastError != "nats down" ||
+		outbox[0].PublishedAt != nil || outbox[1].PublishedAt == nil {
 		t.Fatalf("the outbox did not survive intact: %+v", outbox)
 	}
 	var stored Transaction
@@ -313,15 +331,12 @@ func checkMigration(t *testing.T, db *gorm.DB) {
 	if err := db.First(&log, "name = ? AND decision = ?", "legacy_rows", "adopt").Error; err != nil || log.Bank != "bank-a" {
 		t.Fatalf("the decision was not recorded: %+v %v", log, err)
 	}
-	// Another bank may use the same IDs; a later start (any bank) changes nothing.
+	// Another bank may use the same IDs; the production start-up path accepts the schema.
 	if err := db.Create(&Transaction{TenantID: "bank-b", TransactionID: "OLD-1", SenderID: "ACC-OLD"}).Error; err != nil {
 		t.Fatalf("bank-b could not record its own OLD-1: %v", err)
 	}
-	if err := migrateEdgeTables(db, "bank-c", ""); err != nil {
-		t.Fatal(err)
-	}
-	if countWhere(db, "transactions", "bank-c") != 0 {
-		t.Fatal("a later start adopted rows")
+	if err := prepareEdgeTables(db, "bank-a"); err != nil {
+		t.Fatalf("a migrated schema was not accepted at start-up: %v", err)
 	}
 }
 
@@ -350,7 +365,9 @@ func postgresDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
+	resetEdgeTables(db)
 	t.Cleanup(func() {
+		resetEdgeTables(db)
 		if sqlDB, err := db.DB(); err == nil {
 			sqlDB.Close()
 		}
@@ -364,7 +381,7 @@ func TestTablesFromBefore2103AreMigratedOnSQLite(t *testing.T) {
 
 func TestTablesFromBefore2103AreMigratedOnPostgres(t *testing.T) { checkMigration(t, postgresDB(t)) }
 
-func checkSeveralBanksRefuseAdoption(t *testing.T, db *gorm.DB) {
+func checkSeveralBanks(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	legacyTables(t, db)
 	coreKeys(t, db, "bank-a", "bank-b")
@@ -372,14 +389,22 @@ func checkSeveralBanksRefuseAdoption(t *testing.T, db *gorm.DB) {
 	if err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("adoption must be refused where the deployment serves several banks: %v", err)
 	}
-	if countWhere(db, "transactions", "bank-a") != 0 {
-		t.Fatal("rows were adopted anyway")
+	if states(t, db)["transactions"] != "legacy" {
+		t.Fatal("the schema changed although the migration was refused")
+	}
+	if err := migrateEdgeTables(db, "", ""); err == nil || !strings.Contains(err.Error(), "EDGE_TENANT_ID") {
+		t.Fatalf("an edge without a bank must be told EDGE_TENANT_ID is missing: %v", err)
 	}
 	if err := migrateEdgeTables(db, "bank-a", "set-aside"); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateEdgeTables(db, "bank-b", ""); err != nil { // the decision is recorded: later starts proceed
+	allMigrated(t, db)
+	// The decision is recorded and final: a later start needs no decision, and a later "adopt" changes nothing
+	if err := migrateEdgeTables(db, "bank-b", ""); err != nil {
 		t.Fatalf("a later start needed the decision again: %v", err)
+	}
+	if err := migrateEdgeTables(db, "bank-b", "adopt"); err != nil {
+		t.Fatalf("a later adopt must be ignored, not fail: %v", err)
 	}
 	for _, tbl := range edgeTables() {
 		if countWhere(db, tbl.table, "bank-a")+countWhere(db, tbl.table, "bank-b") != 0 {
@@ -393,12 +418,10 @@ func checkSeveralBanksRefuseAdoption(t *testing.T, db *gorm.DB) {
 }
 
 func TestSeveralBanksCantAdoptLegacyRowsOnSQLite(t *testing.T) {
-	checkSeveralBanksRefuseAdoption(t, sqliteDB(t, "legacy-banks"))
+	checkSeveralBanks(t, sqliteDB(t, "legacy-banks"))
 }
 
-func TestSeveralBanksCantAdoptLegacyRowsOnPostgres(t *testing.T) {
-	checkSeveralBanksRefuseAdoption(t, postgresDB(t))
-}
+func TestSeveralBanksCantAdoptLegacyRowsOnPostgres(t *testing.T) { checkSeveralBanks(t, postgresDB(t)) }
 
 func TestASingleBankDeploymentKeepsItsRowsWithoutADecision(t *testing.T) {
 	db := sqliteDB(t, "legacy-single")
@@ -411,21 +434,14 @@ func TestASingleBankDeploymentKeepsItsRowsWithoutADecision(t *testing.T) {
 	}
 }
 
-func TestAnInterruptedMigrationResumes(t *testing.T) {
-	db := sqliteDB(t, "legacy-interrupted")
+func TestProductionStartUpNeedsAMigratedSchema(t *testing.T) {
+	db := sqliteDB(t, "legacy-unmigrated")
 	legacyTables(t, db)
-	// The process stopped after migrating one table
-	if err := migrateTable(db, edgeTables()[0]); err != nil {
-		t.Fatal(err)
+	if err := prepareEdgeTables(db, ""); err == nil || !strings.Contains(err.Error(), "not migrated") {
+		t.Fatalf("start-up must refuse an unmigrated schema, not migrate it: %v", err)
 	}
-	if err := migrateEdgeTables(db, "bank-a", "adopt"); err != nil {
-		t.Fatalf("the migration did not resume: %v", err)
-	}
-	checkSchema(t, db)
-	for _, tbl := range edgeTables() {
-		if countWhere(db, tbl.table, "bank-a") == 0 || countWhere(db, tbl.table, legacyBank) != 0 {
-			t.Fatalf("%s: not completed after the interruption", tbl.table)
-		}
+	if states(t, db)["transactions"] != "legacy" {
+		t.Fatal("start-up changed the schema")
 	}
 }
 
@@ -438,13 +454,51 @@ func TestAnUnexpectedPrimaryKeyStopsTheMigration(t *testing.T) {
 	}
 }
 
+func TestATableWithTriggersIsNotRebuiltWithoutThem(t *testing.T) {
+	db := sqliteDB(t, "legacy-trigger")
+	legacyTables(t, db)
+	db.Exec(`CREATE TRIGGER keep_audit AFTER INSERT ON transactions BEGIN SELECT 1; END`)
+	err := migrateEdgeTables(db, "", "")
+	if err == nil || !strings.Contains(err.Error(), "triggers") {
+		t.Fatalf("a table with triggers must be refused: %v", err)
+	}
+	if states(t, db)["account_profiles"] != "legacy" {
+		t.Fatal("other tables changed although the migration failed")
+	}
+}
+
 func TestTheLegacyMarkerIsNotABank(t *testing.T) {
 	if err := migrateEdgeTables(sqliteDB(t, "legacy-marker"), legacyBank, ""); err == nil {
 		t.Fatal("EDGE_TENANT_ID must not be the legacy marker")
 	}
 }
 
-// ── Concurrency (PostgreSQL) ──────────────────────────────────────────────
+// ── PostgreSQL: rollout and concurrency ───────────────────────────────────
+
+func TestOldEdgesKeepWorkingDuringTheRolloutOnPostgres(t *testing.T) {
+	db := postgresDB(t)
+	legacyTables(t, db)
+	if err := migrateEdgeTables(db, "bank-a", "adopt"); err != nil {
+		t.Fatal(err)
+	}
+	// A 2.10.2 edge, still serving, writes without a bank
+	if err := db.Exec(`INSERT INTO transactions (transaction_id, amount, sender_id) VALUES ('ROLLOUT-1', 5, 'ACC-OLD')`).Error; err != nil {
+		t.Fatalf("a 2.10.2 edge's write failed during the rollout: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO edge_rescore (transaction_id, body, next_attempt_at) VALUES ('ROLLOUT-1', '{}', now())`).Error; err != nil {
+		t.Fatalf("a 2.10.2 edge's rescore failed during the rollout: %v", err)
+	}
+	if countWhere(db, "transactions", legacyBank) != 1 {
+		t.Fatal("a row written without a bank must be marked legacy")
+	}
+	// The new edge starts: the recorded decision applies to rows written since
+	if err := prepareEdgeTables(db, "bank-a"); err != nil {
+		t.Fatal(err)
+	}
+	if countWhere(db, "transactions", legacyBank) != 0 || countWhere(db, "edge_rescore", "bank-a") != 2 {
+		t.Fatal("rows written during the rollout were not given the recorded decision")
+	}
+}
 
 func TestReplicasMigratingTogetherOnPostgres(t *testing.T) {
 	db := postgresDB(t)
@@ -458,7 +512,7 @@ func TestReplicasMigratingTogetherOnPostgres(t *testing.T) {
 			t.Fatalf("a replica's migration failed: %v", err)
 		}
 	}
-	checkSchema(t, db)
+	allMigrated(t, db)
 	var adoptions int64
 	db.Model(&EdgeMigrationLog{}).Where("decision = ?", "adopt").Count(&adoptions)
 	if adoptions != 1 || countWhere(db, "transactions", "bank-a") != 1 {
@@ -466,16 +520,13 @@ func TestReplicasMigratingTogetherOnPostgres(t *testing.T) {
 	}
 }
 
-func TestTwoBanksWritingTheSameIDsAtOnceOnPostgres(t *testing.T) {
+func TestTwoBanksPayingFromTheSameAccountNumberAtOnceOnPostgres(t *testing.T) {
 	db := postgresDB(t)
-	for _, table := range []string{"transactions", "account_profiles", "merchant_profiles", "risk_assessments",
-		"edge_outbox", "edge_rescore", "edge_migration_log", "api_key"} {
-		db.Exec(`DROP TABLE IF EXISTS ` + quoteIdent(table))
-	}
 	if err := migrateEdgeTables(db, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	const per = 20
+	today := time.Now().UTC().Format("2006-01-02")
 	var wg sync.WaitGroup
 	errs := make(chan error, 2*per)
 	for _, bank := range []string{"bank-a", "bank-b"} {
@@ -484,50 +535,46 @@ func TestTwoBanksWritingTheSameIDsAtOnceOnPostgres(t *testing.T) {
 			go func(bank string, i int) {
 				defer wg.Done()
 				errs <- db.Transaction(func(tx *gorm.DB) error {
-					var p AccountProfile
-					err := forUpdate(tx).First(&p, "tenant_id = ? AND account_id = ?", bank, "SAME-ACC").Error
+					// The handler's own locking (lockProfiles), then its update
+					p, m, err := lockProfiles(tx, bank, "SAME-ACC", "SAME-SHOP", today)
 					if err != nil {
-						p = AccountProfile{TenantID: bank, AccountID: "SAME-ACC", Status: StatusActive}
+						return err
 					}
-					p.TotalWithdrawalVolume += 1
+					p.TotalWithdrawalVolume++
+					m.DailyVolume++
 					if err := tx.Create(&Transaction{TenantID: bank, TransactionID: fmt.Sprintf("SAME-%d", i),
 						SenderID: "SAME-ACC", Amount: 1}).Error; err != nil {
 						return err
 					}
-					return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&p).Error
+					if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&p).Error; err != nil {
+						return err
+					}
+					return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&m).Error
 				})
 			}(bank, i)
 		}
 	}
 	wg.Wait()
 	close(errs)
-	failed := 0
 	for err := range errs {
 		if err != nil {
-			failed++ // two first writers of the same new profile: one loses the insert race and retries in production
+			t.Fatalf("a concurrent payment failed: %v", err)
 		}
 	}
 	for _, bank := range []string{"bank-a", "bank-b"} {
 		var p AccountProfile
-		if err := db.First(&p, "tenant_id = ? AND account_id = ?", bank, "SAME-ACC").Error; err != nil {
-			t.Fatalf("%s: %v", bank, err)
+		var m MerchantProfile
+		db.First(&p, "tenant_id = ? AND account_id = ?", bank, "SAME-ACC")
+		db.First(&m, "tenant_id = ? AND merchant_id = ?", bank, "SAME-SHOP")
+		if p.TotalWithdrawalVolume != per || m.DailyVolume != per {
+			t.Fatalf("%s: baseline %v and merchant volume %v after %d payments (lost or another bank's updates)",
+				bank, p.TotalWithdrawalVolume, m.DailyVolume, per)
 		}
-		var n int64
-		db.Model(&Transaction{}).Where("tenant_id = ?", bank).Count(&n)
-		if int64(p.TotalWithdrawalVolume) > n {
-			t.Fatalf("%s's baseline counts another bank's payments: volume %v from %d payments", bank, p.TotalWithdrawalVolume, n)
-		}
-	}
-	if failed > 2 {
-		t.Fatalf("%d of %d concurrent writes failed", failed, 2*per)
 	}
 }
 
 func TestTwoBanksFlushingAtOnceOnPostgres(t *testing.T) {
 	db := postgresDB(t)
-	for _, table := range []string{"edge_rescore", "edge_migration_log", "api_key"} {
-		db.Exec(`DROP TABLE IF EXISTS ` + quoteIdent(table))
-	}
 	if err := migrateEdgeTables(db, "", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -561,16 +608,18 @@ func TestTwoBanksFlushingAtOnceOnPostgres(t *testing.T) {
 		}
 	}
 	wg.Wait()
+	seen := map[string]int{}
 	for _, bank := range []string{"bank-a", "bank-b"} {
 		for _, body := range got[bank] {
 			if body != bank {
 				t.Fatalf("%s's core received another bank's payment: %q", bank, body)
 			}
+			seen[body]++
 		}
 	}
 	var pending int64
 	db.Model(&EdgeRescore{}).Where("delivered_at IS NULL").Count(&pending)
-	if delivered := len(got["bank-a"]) + len(got["bank-b"]); delivered+int(pending) != 20 || delivered > 20 {
+	if delivered := len(got["bank-a"]) + len(got["bank-b"]); delivered+int(pending) != 20 {
 		t.Fatalf("payments delivered twice or lost: %d delivered, %d pending of 20", delivered, pending)
 	}
 }

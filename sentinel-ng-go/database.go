@@ -23,7 +23,8 @@ import (
 var DB *gorm.DB
 var RDB *redis.Client
 
-// InitDB opens PostgreSQL (production) or SQLite (local) and migrates the edge schema.
+// InitDB opens PostgreSQL (production) or SQLite (local). In production the edge's tables must already be
+// migrated (`sentinel-go migrate`, run before the rollout); locally the edge migrates them itself.
 func InitDB() {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -32,33 +33,64 @@ func InitDB() {
 		}
 		dsn = "sqlite://sentinel_edge.db"
 	}
+	var err error
+	if DB, err = openDB(dsn); err != nil {
+		log.Fatalf("Failed to connect to database: %v", err)
+	}
+	if isProduction() {
+		if err := prepareEdgeTables(DB, edgeBank()); err != nil {
+			log.Fatalf("The edge's tables are not ready (%v). Run the edge migration before the rollout: "+
+				"sentinel-go migrate (infra/k8s/edge-migrate-job.yaml, or the chart's pre-upgrade hook)", err)
+		}
+	} else if err := migrateEdgeTables(DB, edgeBank(), os.Getenv("EDGE_LEGACY_ROWS")); err != nil {
+		log.Fatalf("Failed to migrate database: %v", err)
+	}
+	log.Printf("Database ready (%s)", DB.Dialector.Name())
+}
 
+func openDB(dsn string) (*gorm.DB, error) {
 	cfg := &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)}
+	var db *gorm.DB
 	var err error
 	if strings.HasPrefix(dsn, "postgres") {
 		// Fail with a message rather than hang when the database (or a network policy) drops the connection.
 		dsn = withConnectTimeout(dsn, 10)
 		log.Printf("Connecting to PostgreSQL at %s", dsnHost(dsn))
-		DB, err = gorm.Open(postgres.Open(dsn), cfg)
+		db, err = gorm.Open(postgres.Open(dsn), cfg)
 	} else {
 		// Accept sqlite:///abs/path, sqlite://rel/path and bare paths.
-		path := strings.TrimPrefix(dsn, "sqlite://")
-		DB, err = gorm.Open(sqlite.Open(path), cfg)
+		db, err = gorm.Open(sqlite.Open(strings.TrimPrefix(dsn, "sqlite://")), cfg)
 	}
 	if err != nil {
-		log.Fatalf("Failed to connect to database: %v", err)
+		return nil, err
 	}
-
-	if sqlDB, err := DB.DB(); err == nil {
+	if sqlDB, err := db.DB(); err == nil {
 		sqlDB.SetMaxOpenConns(envInt("DB_MAX_OPEN_CONNS", 25))
 		sqlDB.SetMaxIdleConns(envInt("DB_MAX_IDLE_CONNS", 10))
 		sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	}
+	return db, nil
+}
 
-	if err := migrateEdgeTables(DB, edgeBank(), os.Getenv("EDGE_LEGACY_ROWS")); err != nil {
-		log.Fatalf("Failed to migrate database: %v", err)
+// runMigrate is `sentinel-go migrate`: migrate the edge's tables over DATABASE_URL (a direct connection, not
+// PgBouncer) and exit; 0 on success. EDGE_TENANT_ID and EDGE_LEGACY_ROWS as for the edge it prepares.
+func runMigrate() int {
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		log.Print("DATABASE_URL must be set")
+		return 2
 	}
-	log.Printf("Database ready (%s)", DB.Dialector.Name())
+	db, err := openDB(dsn)
+	if err != nil {
+		log.Printf("Failed to connect to database: %v", err)
+		return 1
+	}
+	if err := migrateEdgeTables(db, edgeBank(), os.Getenv("EDGE_LEGACY_ROWS")); err != nil {
+		log.Printf("Edge migration not done (nothing was changed): %v", err)
+		return 1
+	}
+	log.Print("Edge tables migrated")
+	return 0
 }
 
 // InitRedis accepts redis://[:password@]host:port/db URLs or a bare host:port.

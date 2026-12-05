@@ -130,13 +130,10 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 			return errDuplicate
 		}
 
-		// Sender profile (row-locked on PostgreSQL so concurrent updates don't race).
-		var profile AccountProfile
-		perr := forUpdate(tx).First(&profile, "tenant_id = ? AND account_id = ?", bank, txn.SenderID).Error
-		if errors.Is(perr, gorm.ErrRecordNotFound) {
-			profile = AccountProfile{TenantID: bank, AccountID: txn.SenderID, Status: StatusActive}
-		} else if perr != nil {
-			return perr
+		// Sender and receiver profiles, locked for this payment (lockProfiles)
+		profile, merchant, err := lockProfiles(tx, bank, txn.SenderID, txn.ReceiverID, today)
+		if err != nil {
+			return err
 		}
 		if profile.LastKnownIMEI == "" {
 			profile.LastKnownIMEI = known.IMEI
@@ -152,21 +149,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 			effectiveStatus = StatusFrozen
 		}
 
-		// Receiver/merchant profile with a daily volume that resets each UTC day.
-		var merchant MerchantProfile
-		merr := forUpdate(tx).First(&merchant, "tenant_id = ? AND merchant_id = ?", bank, txn.ReceiverID).Error
-		if errors.Is(merr, gorm.ErrRecordNotFound) {
-			merchant = MerchantProfile{
-				TenantID:        bank,
-				MerchantID:      txn.ReceiverID,
-				BusinessName:    "Merchant_" + txn.ReceiverID,
-				VolumeThreshold: 1_000_000,
-				Status:          StatusActive,
-				VolumeDate:      today,
-			}
-		} else if merr != nil {
-			return merr
-		}
+		// The merchant's daily volume resets each UTC day.
 		if merchant.VolumeDate != today {
 			merchant.DailyVolume = 0
 			merchant.VolumeDate = today
@@ -298,6 +281,29 @@ func alertPayload(txn Transaction, a RiskAssessment) map[string]interface{} {
 		p["tenant_id"] = tenant
 	}
 	return p
+}
+
+// lockProfiles returns the sender's and receiver's profiles at this bank, locked until tx ends (row locks on
+// PostgreSQL). A missing profile is created first, without overwriting one another payment created meanwhile,
+// so concurrent payments of one customer update its baseline one after another and no update is lost. The
+// sender's row is always locked before the receiver's, in every payment, so they can't deadlock.
+func lockProfiles(tx *gorm.DB, bank, sender, receiver, today string) (AccountProfile, MerchantProfile, error) {
+	var profile AccountProfile
+	var merchant MerchantProfile
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&AccountProfile{
+		TenantID: bank, AccountID: sender, Status: StatusActive}).Error; err != nil {
+		return profile, merchant, err
+	}
+	if err := forUpdate(tx).First(&profile, "tenant_id = ? AND account_id = ?", bank, sender).Error; err != nil {
+		return profile, merchant, err
+	}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&MerchantProfile{
+		TenantID: bank, MerchantID: receiver, BusinessName: "Merchant_" + receiver, VolumeThreshold: 1_000_000,
+		Status: StatusActive, VolumeDate: today}).Error; err != nil {
+		return profile, merchant, err
+	}
+	err := forUpdate(tx).First(&merchant, "tenant_id = ? AND merchant_id = ?", bank, receiver).Error
+	return profile, merchant, err
 }
 
 // replayScore makes retries safe: the same transaction sent again (for example after a

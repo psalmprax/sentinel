@@ -132,7 +132,7 @@ Verified locally with PgBouncer 1.22.0 in transaction mode, `default_pool_size =
 **Distributed load.** `infra/k8s/loadtest-job.yaml` runs N generator pods (an indexed Job, spread across nodes), each running `loadtest/bench_score.py` with its own seed. `loadtest/aggregate.py` merges their reports: throughput adds up, and the percentiles come from merged latency histograms, accurate to about 2.5%. On one machine, two generators of 8 clients each reproduced a single 16-client run: 51.8 vs 50.4 TPS, p50 324 vs 299 ms, 0 errors.
 
 **Procedure** (staging, production-sized database):
-1. Apply `pgbouncer.yaml`, `migrate-job.yaml`, then the API with the HPA.
+1. Apply `pgbouncer.yaml`, `migrate-job.yaml`, `edge-migrate-job.yaml`, then the API with the HPA.
 2. Load the sanctions lists you screen against in production.
 3. Run the load Job at 8 pods × 32 clients. Raise pods and clients step by step until p99 or errors pass your target.
 4. At each step, record API pod count, PostgreSQL CPU and PgBouncer `cl_waiting` (`SHOW POOLS`); they show which tier saturates first.

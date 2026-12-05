@@ -1,0 +1,53 @@
+{{- if and .Values.migrations.enabled .Values.edge.enabled }}
+{{- $fullname := include "sentinel.fullname" . }}
+# The edge's schema, after the core's (hook weight 1) and before the edge rolls out; the edge never changes
+# its schema in production. Refuses, changing nothing, while rows from before 2.10.3 need a decision
+# (edge.legacyRows; docs/OPERATIONS.md).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-edge-migrate
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge-migrate
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "1"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "sentinel.podLabels" (dict "root" . "component" "migrate" "app" "sentinel-backend") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "sentinel.podCommon" . | nindent 6 }}
+      {{- if and (not .Values.serviceAccount.create) .Values.serviceAccount.name }}
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- end }}
+      containers:
+      - name: sentinel-go
+        image: {{ include "sentinel.image" (dict "root" . "name" "go-ingestion") }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command: ["sentinel-go", "migrate"]
+        env:
+        {{- include "sentinel.secretEnv" (dict "root" . "items" (list (list "DATABASE_URL" "database-direct-url")) "noExtra" true) | nindent 8 }}
+        - name: EDGE_TENANT_ID
+          value: {{ .Values.edge.tenantId | quote }}
+        - name: EDGE_LEGACY_ROWS
+          value: {{ .Values.edge.legacyRows | quote }}
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          {{- toYaml .Values.edge.resources | nindent 10 }}
+        volumeMounts:
+        - name: cluster-ca
+          mountPath: /etc/sentinel/tls
+          readOnly: true
+        {{- include "sentinel.secretMount" . | nindent 8 }}
+      volumes:
+      {{- include "sentinel.caVolume" . | nindent 6 }}
+      {{- include "sentinel.secretVolume" . | nindent 6 }}
+{{- end }}

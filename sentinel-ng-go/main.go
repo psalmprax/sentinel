@@ -177,6 +177,9 @@ func main() {
 	if err := loadSecretFiles(); err != nil {
 		log.Fatal(err)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		os.Exit(runMigrate())
+	}
 	if err := validateRuntimeConfig(); err != nil {
 		log.Fatal(err)
 	}

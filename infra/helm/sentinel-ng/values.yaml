@@ -135,6 +135,10 @@ edge:
   coreTimeoutMs: 150
   # The bank this edge serves (multi-bank deployments run one edge per bank); empty: unscoped.
   tenantId: ""
+  # Rows the edge wrote before 2.10.3 belong to no bank. Where the deployment serves several banks the edge
+  # migration refuses until this says what they are: adopt (they are tenantId's; only with one bank) or
+  # set-aside (kept with no bank for audit, never read; final). Empty: decide only where that's unambiguous.
+  legacyRows: ""
   # true: decide on the edge's own rules without asking the core (skips mule, consortium and scam checks).
   rulesOnly: false
   resources:
