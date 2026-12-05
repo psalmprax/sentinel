@@ -373,10 +373,6 @@ jobs:
 
   federation-smoke:
     runs-on: ubuntu-latest
-    services:
-      nats:
-        image: nats:2.10-alpine
-        ports: ["14222:4222"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -384,7 +380,11 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r sentinel-ng-core/requirements.txt
+      - name: Install nats-server (started by the smoke with the federation users of infra/k8s/federation.yaml)
+        run: |
+          curl -sSL https://github.com/nats-io/nats-server/releases/download/v2.10.22/nats-server-v2.10.22-linux-amd64.tar.gz | tar xz
+          sudo mv nats-server-v2.10.22-linux-amd64/nats-server /usr/local/bin/
       - name: Federation exchange over real NATS
         env:
-          SMOKE_NATS_URL: nats://localhost:14222
+          SMOKE_NATS_SERVER_BIN: /usr/local/bin/nats-server
         run: python3 scripts/federation_smoke.py

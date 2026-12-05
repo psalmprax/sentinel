@@ -15,6 +15,7 @@ How to run SentinelNG safely in production: tenancy, credentials, state, availab
 | `NATS_USER`, `NATS_PASSWORD` (or `NATS_PASSWORD_FILE`) | the service's own user (`core`, `worker`, `edge`) | NATS refuses anonymous clients; each user may use only its subjects |
 | `EDGE_LEGACY_ROWS` | `adopt` or `set-aside`, for the edge migration (`sentinel-go migrate`) when upgrading an edge with a bank to 2.10.3; Helm `edge.legacyRows` | What happens to the edge's rows written before 2.10.3, whose bank is unknown; set-aside is final (docs/CHANGELOG.md 2.10.3) |
 | `EDGE_MIGRATION_LOCK_TIMEOUT` | `30s` (default) | How long `sentinel-go migrate` waits for the edge's table locks before giving up |
+| `FEDERATION_NATS_URL`, `FEDERATION_BANK_CODE`, `FEDERATION_NATS_USER`, `FEDERATION_NATS_PASSWORD` (or `_FILE`), `FEDERATION_NATS_CA_FILE` | unset unless the bank joins a federation | The bank's own connection to the shared federation NATS (docs/FEDERATION.md); its own events stay on `NATS_URL` |
 | `EDGE_TENANT_ID` | the bank the edge serves | Required once any API key belongs to a bank; the edge refuses to start without it |
 | `SCORER_MULE_ACCOUNTS`, `SCORER_BLACKLISTED_LOCATIONS` | usually empty | Use block and watch lists instead |
 | `LOG_REDACTION` | `true` (default) | Masks card numbers, BVN, phones and emails in logs |

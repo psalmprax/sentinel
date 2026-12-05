@@ -6,7 +6,8 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ## [2.10.3] - 2026-12-05
 
-Edges of several banks can share one database; Dependabot targets stage.
+Edges of several banks can share one database; the federation NATS signs in each bank; Dependabot targets
+stage.
 
 ### Upgrade notes (read before deploying)
 1. **Back up the database, and stop the edge before its migration.** An edge older than 2.10.3 can't run on
@@ -47,6 +48,10 @@ Edges of several banks can share one database; Dependabot targets stage.
 4. **The edge's tables are locked exclusively for the whole migration;** its duration grows with their size
    and hasn't been measured. The migration gives up after `EDGE_MIGRATION_LOCK_TIMEOUT` (default `30s`) if it
    can't get the locks, rather than stall payments behind them.
+5. **Federation (only if you run the shared federation NATS).** Each bank now connects to it with
+   `FEDERATION_NATS_URL`, `FEDERATION_BANK_CODE`, `FEDERATION_NATS_USER` and `FEDERATION_NATS_PASSWORD`; its
+   `NATS_URL` points at its own NATS. The cluster needs `nats-federation-tls` and `federation-nats-users` (one
+   password per bank, plus `aggregator`). See docs/FEDERATION.md.
 
 ### Fixed
 - An edge's ledger, customer baselines and merchant volumes were keyed by payment ID, account number and
@@ -58,6 +63,16 @@ Edges of several banks can share one database; Dependabot targets stage.
 - Two first payments of the same new customer at once could lose one baseline update: each created the
   profile from nothing. The profile is now created if missing and then locked, so payments update it one
   after another.
+- The federation NATS accepted anyone, without TLS, and the example deployment put each bank's own event bus
+  on it, so every bank's alerts were readable by the others. Banks now keep their own NATS and reach the
+  federation through a separate connection (`FEDERATION_NATS_URL`) as their own user. On the shared cluster
+  each bank may receive only its own queries, alerts, case referrals and replies (`_INBOX_<bank>`); TLS is on,
+  and a network policy admits only the banks' cores and the aggregator, which may only read alerts. The
+  federation smoke now runs a real nats-server with these users.
+- The federation service had no broker in the running app (alerts weren't published and queries reported
+  the federation unavailable); it now uses the federation connection when one is configured. A federation
+  message that can't be sent is logged, never queued for the bank's own NATS.
+- `start.sh` quotes every `NATS_<NAME>_PASSWORD`, not only the core's, worker's and edge's.
 
 ### Changed
 - Dependency updates: nginx 1.31, golang 1.27 (edge build image), the Go module group, vite 8.4.1 and the

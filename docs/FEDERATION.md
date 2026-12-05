@@ -61,8 +61,31 @@ Formal investigation referrals between banks.
 |-------|---------|
 | `federation.alerts.broadcast` | Alerts to all banks |
 | `federation.alerts.{bank_code}` | Alerts to specific bank |
-| `federation.query` | Cross-bank account queries |
+| `federation.query.{bank_code}` | Cross-bank account queries (request-reply) |
 | `federation.cases.{bank_code}` | Case referral notifications |
+| `_INBOX_{bank_code}.>` | Replies to a bank's queries |
+
+### Connecting a bank
+
+The federation NATS is separate from each bank's own NATS: a bank's own events never travel on it. A bank's
+core connects with:
+
+| Setting | Value |
+|---|---|
+| `FEDERATION_NATS_URL` | `tls://nats-federation.default.svc:4222` (TLS is required in production) |
+| `FEDERATION_BANK_CODE` | the bank's code, as in its subjects and inbox (2-32 letters, digits, `-`, `_`) |
+| `FEDERATION_NATS_USER`, `FEDERATION_NATS_PASSWORD` (or `_FILE`) | the bank's own user on the federation NATS |
+| `FEDERATION_NATS_CA_FILE` | the federation cluster's CA |
+
+On the federation NATS (`nats-federation-config` in `infra/k8s/federation.yaml`) each bank has one user. It may
+publish queries, alerts and case referrals to any bank, but subscribe only to its own queries, alerts, case
+referrals and replies (`_INBOX_{bank_code}`), and answer the queries it receives. To add a bank, copy the
+`zenith` block, change the code, and add its password to the `federation-nats-users` Secret and the
+`nats-federation` Deployment. `scripts/federation_smoke.py` checks these permissions against a real
+nats-server: a bank can't take another bank's queries or read another bank's replies.
+
+Messages also carry an HMAC signature under `FEDERATION_SHARED_KEY`. That key is shared by every bank, so it
+proves a message came from a member of the federation, not which one.
 
 ---
 
@@ -122,6 +145,7 @@ This creates:
 
 - Each bank authenticates with its own API key
 - Bank API keys are hashed (SHA-256) before storage
-- NATS connections use TLS in production
+- NATS connections use TLS in production; on the federation NATS each bank signs in as its own user and can
+  read only its own queries, alerts, case referrals and replies
 - NetworkPolicies enforce pod-level isolation between bank namespaces
 - Federation database stores only shared intelligence, not raw transactions
