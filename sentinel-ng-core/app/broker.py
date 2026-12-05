@@ -27,10 +27,13 @@ def redact_url(url: str) -> str:
 
 
 class SentinelBroker:
-    def __init__(self):
+    def __init__(self, *, url=None, user=None, password=None, ca_file=None, jetstream=None, inbox_prefix=None,
+                 client_name=None, outbox=True):
+        """The bank's own NATS from NATS_* settings; the keyword arguments configure another connection
+        (federation_broker() for the inter-bank cluster)."""
         self.logger = logging.getLogger("sentinel.broker")
-        
-        raw_url = os.getenv("NATS_URL", "nats://nats:4222")
+
+        raw_url = url if url is not None else os.getenv("NATS_URL", "nats://nats:4222")
         # Validation: Ensure it's a valid NATS URL and not an accidental API key
         if not raw_url.startswith(("nats://", "tls://")) or (os.getenv("ENV", "development").lower() == "production" and not raw_url.startswith("tls://")):
             self.logger.warning(f"Invalid NATS_URL detected for {os.getenv('ENV', 'development')}: '{redact_url(raw_url)}'.")
@@ -40,14 +43,21 @@ class SentinelBroker:
             
         # Client credentials (the server refuses anonymous clients): NATS_USER and NATS_PASSWORD, or a
         # user:password in NATS_URL. Logged URLs never carry the password.
-        self.nats_user = os.getenv("NATS_USER", "").strip() or None
-        self.nats_password = os.getenv("NATS_PASSWORD", "") or None
+        self.nats_user = (user if user is not None else os.getenv("NATS_USER", "")).strip() or None
+        self.nats_password = (password if password is not None else os.getenv("NATS_PASSWORD", "")) or None
+        self.ca_file = (ca_file if ca_file is not None else os.getenv("NATS_CA_FILE", "")).strip()
+        # Replies to this client's requests arrive under this prefix (a bank may read only its own)
+        self.inbox_prefix = inbox_prefix
+        # Undeliverable events wait in the bank's outbox for its own NATS; another connection must not use it
+        self.outbox = outbox
+        self.client_name = client_name or os.getenv("NATS_CLIENT_NAME", "sentinel-ng-core")
         self.nats_where = redact_url(self.nats_url)
         self.nc = None
         self.js = None
         # Durable delivery: with NATS_JETSTREAM=true events are stored in a stream and the worker
         # consumes them with acknowledgements, so a worker restart or crash loses nothing.
-        self.jetstream_enabled = os.getenv("NATS_JETSTREAM", "false").lower() == "true"
+        self.jetstream_enabled = (jetstream if jetstream is not None
+                                  else os.getenv("NATS_JETSTREAM", "false").lower() == "true")
         self.stream_name = os.getenv("NATS_STREAM", "SENTINEL")
         self._flush_lock = None  # created lazily inside the running event loop
         self.stats = {"published": 0, "published_durable": 0, "dropped": 0, "redelivered": 0,
@@ -69,7 +79,7 @@ class SentinelBroker:
         if not NATS_AVAILABLE:
             raise RuntimeError("nats-py is not installed")
         tls = None
-        ca = os.getenv("NATS_CA_FILE", "").strip()
+        ca = self.ca_file
         if ca and self.nats_url.startswith("tls://"):
             import ssl
 
@@ -80,7 +90,8 @@ class SentinelBroker:
                 tls=tls,
                 user=self.nats_user,
                 password=self.nats_password,
-                name=os.getenv("NATS_CLIENT_NAME", "sentinel-ng-core"),
+                name=self.client_name,
+                **({"inbox_prefix": self.inbox_prefix} if self.inbox_prefix else {}),
                 connect_timeout=2,
                 reconnect_time_wait=2,
                 max_reconnect_attempts=-1,
@@ -175,7 +186,10 @@ class SentinelBroker:
             # and keep the event in the outbox, which the connector delivers once NATS is back.
             if self._connect_task is None or self._connect_task.done():
                 self._connect_task = asyncio.create_task(self.connect())
-            self._spool(subject, data, "not connected")
+            if self.outbox:
+                self._spool(subject, data, "not connected")
+            else:
+                self.logger.warning("NATS at %s not connected; %s not sent", self.nats_where, subject)
             return
 
         await self._send(subject, data)
@@ -210,7 +224,7 @@ class SentinelBroker:
                 return True
             except Exception as e:
                 self.logger.error(f"Failed to publish event: {str(e)}")
-        if spool_on_failure:
+        if spool_on_failure and self.outbox:
             self._spool(subject, data, "publish failed")
         return False
 
@@ -368,3 +382,30 @@ class SentinelBroker:
     async def publish_broadcast_alert(self, alert_data: dict):
         """Publish alert to all federation participants."""
         await self.publish_event("federation.alerts.broadcast", alert_data)
+
+
+_federation_broker = None
+
+
+def federation_broker():
+    """The connection to the inter-bank federation NATS (FEDERATION_NATS_URL), or None when this deployment
+    takes no part in federation. It is separate from the bank's own NATS, so the bank's events never reach
+    the shared cluster. The bank signs in as its own user (FEDERATION_NATS_USER / FEDERATION_NATS_PASSWORD),
+    and replies to its queries arrive under _INBOX_<FEDERATION_BANK_CODE>, which only it may read."""
+    global _federation_broker
+    url = os.getenv("FEDERATION_NATS_URL", "").strip()
+    if not url:
+        return None
+    if _federation_broker is None:
+        bank = os.getenv("FEDERATION_BANK_CODE", "").strip()
+        _federation_broker = SentinelBroker(
+            url=url,
+            user=os.getenv("FEDERATION_NATS_USER", ""),
+            password=os.getenv("FEDERATION_NATS_PASSWORD", ""),
+            ca_file=os.getenv("FEDERATION_NATS_CA_FILE", ""),
+            jetstream=False,   # request-reply and fan-out only; no stream on the shared cluster
+            inbox_prefix=f"_INBOX_{bank}" if bank else None,
+            client_name=f"sentinel-federation-{bank or 'unnamed'}",
+            outbox=False,      # the alert or case is already in the database; never sent on the bank's NATS
+        )
+    return _federation_broker
