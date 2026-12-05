@@ -1000,13 +1000,20 @@ async def investigate_transaction(
     else:
         if session.get(Transaction, txn_id) is not None:
             raise HTTPException(status_code=409, detail="TRANSACTION_NOT_SCORED: run POST /v1/score before investigating")
+        if score is None and not flags:
+            # Nothing stored that this caller may see, and nothing supplied: there is no evidence to describe,
+            # so say so rather than write a verdict ("fits the baseline") about a payment we know nothing about
+            raise HTTPException(status_code=404, detail="TRANSACTION_NOT_FOUND: no scored payment with this ID is "
+                                "visible to this key; pass score and flags for an ad-hoc narrative")
         score, flags = score or 0.0, flags or ""
     flag_list = [f for f in flags.split(",") if f]
 
     narrative = await investigator.generate_narrative(txn_id, score, flag_list)
 
     if not session.get(Transaction, txn_id):
-        # Unknown transaction: return the narrative without persisting (FK integrity).
+        # Unknown transaction: return the narrative without persisting (FK integrity), saying what it rests on.
+        narrative = ("No stored record of this payment: this narrative is based only on the score and flags "
+                     "supplied with the request. " + narrative)
         return InvestigationReport(transaction_id=txn_id, narrative=narrative,
                                    liability_assignment="DETERMINED_BY_AI", status="COMPLETED")
 

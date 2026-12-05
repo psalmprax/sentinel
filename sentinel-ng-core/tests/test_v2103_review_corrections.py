@@ -115,3 +115,31 @@ def test_the_promotion_minimum_is_not_a_handful():
     source = (ROOT / "sentinel-ng-core/app/model_registry.py").read_text()
     default = int(re.search(r'os\.getenv\("MODEL_MIN_TEST_FRAUD", "(\d+)"\)', source).group(1))
     assert default >= 30
+
+
+# ── Found by the walkthrough: no verdict without evidence ───────────────────
+
+
+def test_an_invisible_or_unknown_payment_gets_no_invented_verdict():
+    import uuid
+
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from tests.test_platform_v24 import MASTER, txn
+
+    client = TestClient(app)
+
+    def bank_key(bank):
+        return {"X-Sentinel-Key": client.post("/v1/admin/api-keys/", headers=MASTER, params={
+            "name": f"adm-{bank}", "scopes": "admin,score,read,write", "tenant_id": bank}).json()["key"]}
+
+    a, b = bank_key(f"BKA-{uuid.uuid4().hex[:6]}"), bank_key(f"BKB-{uuid.uuid4().hex[:6]}")
+    body = txn()
+    assert client.post("/v1/score", json=body, headers=a).status_code == 200
+    assert client.get(f"/v1/investigate/{body['transaction_id']}", headers=a).status_code == 200
+    other = client.get(f"/v1/investigate/{body['transaction_id']}", headers=b)
+    assert other.status_code == 404, other.text          # not "no anomalies, fits the baseline"
+    assert client.get("/v1/investigate/NEVER_SEEN_1", headers=MASTER).status_code == 404
+    adhoc = client.get("/v1/investigate/NEVER_SEEN_2?score=70&flags=MULE_ACCOUNT", headers=MASTER)
+    assert adhoc.status_code == 200 and adhoc.json()["narrative"].startswith("No stored record")
