@@ -454,6 +454,106 @@ def population_stability_index(reference: Sequence[float], current: Sequence[flo
             "bins": bins, "reference_rows": len(ref), "current_rows": len(cur)}
 
 
+def strategic_feature_drift(session: Session, *, reference_days: int = 90,
+                            current_days: int = 7, limit: int = 5000) -> Dict[str, object]:
+    """On-demand per-bank drift report for the feature family used by cohort novelty.
+
+    Reference and current data are queried through the caller's tenant-scoped session.
+    Drift is an operational warning, never a payment decision or an automatic model reset.
+    """
+    from collections import Counter
+    from datetime import timedelta
+    from .clock import now
+    from .models import Transaction, reporting_amount
+
+    reference_days = max(7, min(365, int(reference_days)))
+    current_days = max(1, min(30, int(current_days)))
+    limit = max(100, min(20_000, int(limit)))
+    current_start = (now() - timedelta(days=current_days)).isoformat()
+    reference_start = (now() - timedelta(days=reference_days + current_days)).isoformat()
+
+    reference_rows = session.exec(
+        select(reporting_amount(), Transaction.timestamp, Transaction.channel)
+        .where(Transaction.scored_at >= reference_start, Transaction.scored_at < current_start)
+        .order_by(Transaction.scored_at.desc()).limit(limit)
+    ).all()
+    current_rows = session.exec(
+        select(reporting_amount(), Transaction.timestamp, Transaction.channel)
+        .where(Transaction.scored_at >= current_start)
+        .order_by(Transaction.scored_at.desc()).limit(limit)
+    ).all()
+
+    if len(reference_rows) < 30 or len(current_rows) < 30:
+        return {
+            "status": "INSUFFICIENT_HISTORY",
+            "source": "tenant_scoped_strategic_novelty_features",
+            "reference_window_days": reference_days,
+            "current_window_days": current_days,
+            "reference_rows": len(reference_rows),
+            "current_rows": len(current_rows),
+            "minimum_rows_per_window": 30,
+            "features": [],
+        }
+
+    channel_counts = Counter(str(channel or "").strip().lower()
+                             for _, _, channel in reference_rows)
+    reference_size = len(reference_rows)
+
+    def vectorize(rows):
+        vectors = {
+            "log_amount": [],
+            "hour_sin": [],
+            "hour_cos": [],
+            "channel_rarity": [],
+        }
+        for amount, timestamp, channel in rows:
+            try:
+                stamp = datetime.fromisoformat(str(timestamp or "").replace("Z", "+00:00"))
+                hour = stamp.hour + stamp.minute / 60.0
+            except (TypeError, ValueError, OverflowError):
+                hour = 12.0
+            channel_key = str(channel or "").strip().lower()
+            vectors["log_amount"].append(math.log1p(max(0.0, float(amount or 0.0))))
+            vectors["hour_sin"].append(math.sin(2.0 * math.pi * hour / 24.0))
+            vectors["hour_cos"].append(math.cos(2.0 * math.pi * hour / 24.0))
+            vectors["channel_rarity"].append(
+                math.log((reference_size + 1.0) / (channel_counts.get(channel_key, 0) + 1.0))
+            )
+        return vectors
+
+    reference_vectors = vectorize(reference_rows)
+    current_vectors = vectorize(current_rows)
+    features = {
+        name: population_stability_index(reference_vectors[name], current_vectors[name])
+        for name in reference_vectors
+    }
+    available = [item for item in features.values() if item.get("available")]
+    statuses = {item.get("status") for item in available}
+    if not available:
+        status = "INSUFFICIENT_HISTORY"
+    elif "HIGH_DRIFT" in statuses:
+        status = "HIGH_DRIFT"
+    elif "WARNING" in statuses:
+        status = "WARNING"
+    elif len(available) == len(features):
+        status = "STABLE"
+    else:
+        status = "PARTIAL"
+    return {
+        "status": status,
+        "source": "tenant_scoped_strategic_novelty_features",
+        "reference_window_days": reference_days,
+        "current_window_days": current_days,
+        "reference_rows": len(reference_rows),
+        "current_rows": len(current_rows),
+        "features": [
+            {"feature": name, **details}
+            for name, details in sorted(features.items())
+        ],
+        "policy": "DRIFT_IS_ADVISORY_ONLY",
+    }
+
+
 def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
                         alert_budget: Optional[int] = None) -> Dict[str, object]:
     """Evaluate rankings and calibration on a frozen labelled holdout.
