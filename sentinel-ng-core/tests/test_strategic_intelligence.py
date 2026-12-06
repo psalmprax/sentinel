@@ -133,6 +133,20 @@ def test_temporal_graph_counts_distinct_counterparties_and_deduplicates():
     assert graph.add("bank-a", "payer-4", "hub", 1008, "tx-4") == []
 
 
+def test_temporal_graph_counterparty_thresholds_are_configurable():
+    graph = TemporalFraudGraph(fan_in_threshold=3, fan_out_threshold=4)
+    incoming = []
+    for i in range(3):
+        incoming += graph.add("bank-a", f"payer-{i}", "hub", 2000 + i, f"in-{i}")
+    assert any(signal.code == "TEMPORAL_FAN_IN" for signal in incoming)
+    outbound = []
+    for i in range(3):
+        outbound += graph.add("bank-a", "origin", f"payee-{i}", 3000 + i, f"out-{i}")
+    assert not any(signal.code == "TEMPORAL_FAN_OUT" for signal in outbound)
+    outbound += graph.add("bank-a", "origin", "payee-3", 3004, "out-3")
+    assert any(signal.code == "TEMPORAL_FAN_OUT" for signal in outbound)
+
+
 def test_temporal_graph_detects_rapid_pass_through_and_tenant_isolation():
     graph = TemporalFraudGraph()
     graph.add("bank-a", "origin", "intermediate", 1000, "incoming")
