@@ -471,7 +471,9 @@ sentinel/
 The repository contains development fixtures and optional provider adapters. It is not a production certification; use `anti_hullicination.md` and the deployment runbook as the release gate.
 
 
-Strategic detector modes, consortium key rotation, privacy boundaries and the real-holdout release gate are described in [docs/STRATEGIC_FRAUD_INTELLIGENCE.md](docs/STRATEGIC_FRAUD_INTELLIGENCE.md).\n\nWhat has been verified, and how, is in [docs/CHANGELOG.md](docs/CHANGELOG.md) for each release. Detection quality
+Strategic detector modes, consortium key rotation, privacy boundaries and the real-holdout release gate are described in [docs/STRATEGIC_FRAUD_INTELLIGENCE.md](docs/STRATEGIC_FRAUD_INTELLIGENCE.md).
+
+What has been verified, and how, is in [docs/CHANGELOG.md](docs/CHANGELOG.md) for each release. Detection quality
 has not yet been measured on a bank's own history: [docs/BENCHMARK.md](docs/BENCHMARK.md) describes how.
 
 ---
