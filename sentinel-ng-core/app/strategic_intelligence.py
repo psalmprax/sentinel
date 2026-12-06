@@ -255,10 +255,7 @@ def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float
         u = (secrets.randbelow(2**53) + 0.5) / 2**53 - 0.5
     scale = sensitivity / (max(2, int(min_cohort)) * eps)
     noise = -scale * math.copysign(math.log1p(-2 * abs(u)), u)
-    size_band = ("20-49" if len(clean) < 50 else
-                 "50-99" if len(clean) < 100 else
-                 "100-249" if len(clean) < 250 else "250+")
-    return {"released": True, "cohort_size_band": size_band, "epsilon": eps,
+    return {"released": True, "epsilon": eps,
             "noisy_mean": round(min(1.0, max(0.0, mean + noise)), 6),
             "mechanism": "LAPLACE_MEAN"}
 
@@ -324,19 +321,19 @@ def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
         PrivacyBudgetAccount.tenant_id == tenant_id,
         PrivacyBudgetAccount.period == period).with_for_update()).first()
     if account is None:
-        values = {"tenant_id": tenant_id, "period": period, "epsilon_spent": 0.0,
-                  "max_epsilon": cap, "updated_at": datetime.now(timezone.utc).isoformat()}
+        account_values = {"tenant_id": tenant_id, "period": period, "epsilon_spent": 0.0,
+                          "max_epsilon": cap, "updated_at": datetime.now(timezone.utc).isoformat()}
         dialect = session.get_bind().dialect.name
         if dialect == "postgresql":
             from sqlalchemy.dialects.postgresql import insert as dialect_insert
-            session.execute(dialect_insert(PrivacyBudgetAccount).values(**values).on_conflict_do_nothing(
+            session.execute(dialect_insert(PrivacyBudgetAccount).values(**account_values).on_conflict_do_nothing(
                 index_elements=["tenant_id", "period"]))
         elif dialect == "sqlite":
             from sqlalchemy.dialects.sqlite import insert as dialect_insert
             session.execute(dialect_insert(PrivacyBudgetAccount).values(**values).on_conflict_do_nothing(
                 index_elements=["tenant_id", "period"]))
         else:
-            session.add(PrivacyBudgetAccount(**values))
+            session.add(PrivacyBudgetAccount(**account_values))
             session.flush()
         account = session.exec(select(PrivacyBudgetAccount).where(
             PrivacyBudgetAccount.tenant_id == tenant_id,
