@@ -31,7 +31,8 @@ from .models import AccountProfile, AccountStatus, Action, RiskAssessment, RiskL
 from .scorers import Scorer
 from .session_intel import SESSION_REASON_TEXT, customer_warning, latest as latest_session_signals, session_reasons
 from .tenancy import by_account  # noqa: E402
-from .strategic_intelligence import RobustNoveltyDetector, TemporalFraudGraph, device_consistency
+from .strategic_intelligence import (RobustNoveltyDetector, TemporalFraudGraph, device_consistency,
+                                      detect_coached_payment_sequence)
 
 logger = logging.getLogger("sentinel.decisioning")
 
@@ -122,6 +123,7 @@ REASON_TEXT = {
     "RECIPROCAL_TRANSFER": "Persistent transaction graph shows a recent reciprocal transfer cycle",
     "TEMPORAL_RAPID_PASS_THROUGH": "Recent graph activity shows funds arriving and being sent onward quickly",
     "TEMPORAL_CLOSED_CYCLE": "Recent directed transfers close a three-account circulation cycle",
+    "SESSION_ATTACK_SEQUENCE": "Verified session telemetry shows a pressured new-beneficiary payment sequence",
 }
 
 # Codes raised outside this module (scorers, onboarding, card and voice checks), for coverage reports.
@@ -843,6 +845,7 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
     novelty_mode = detector_mode("strategic_novelty")
     device_mode = detector_mode("strategic_device")
     graph_mode = detector_mode("strategic_graph")
+    sequence_mode = detector_mode("strategic_sequence")
     tenant = current_tenant()
     # A missing tenant context is the supported single-bank deployment, not an unavailable signal.
     tenant_key = str(tenant or "__single_tenant__")
@@ -994,6 +997,30 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                     ))
     except Exception as exc:
         logger.warning("Device intelligence unavailable; abstaining: %s", exc)
+
+    # Ordered session flow: event offsets are client supplied, so require a verifier-issued
+    # attestation, a tightly bounded schema and a second pressure/coaching signal.
+    try:
+        if sequence_mode != "off":
+            sequence_evidence = detect_coached_payment_sequence(signals or {})
+            if sequence_evidence:
+                sequence_corroborators = sorted({
+                    "SCAM_COACHING_PATTERN", "DICTATED_PAYEE_DETAILS",
+                    "HESITATION_ON_PAYMENT", "REMOTE_ACCESS_TOOL", "SCREEN_BEING_SHARED",
+                }.intersection(existing_reason_codes))
+                points = 8 if sequence_mode == "score" and sequence_corroborators else 0
+                sequence_evidence["corroborating_reason_codes"] = sequence_corroborators
+                sequence_evidence["corroborated"] = bool(sequence_corroborators)
+                out.append(_reason(
+                    "SESSION_ATTACK_SEQUENCE", points,
+                    related=sequence_corroborators,
+                    detail="Verifier-backed event ordering shows a new beneficiary was added, "
+                           "details entered, authentication completed and payment submitted "
+                           "within five minutes, alongside independent pressure/coaching evidence.",
+                    evidence=sequence_evidence,
+                ))
+    except Exception as exc:
+        logger.warning("Session sequence detector unavailable; abstaining: %s", exc)
 
     # Query only the sender/receiver neighbourhood relevant to this payment. The former
     # full-graph replay rebuilt counters by rescanning every accumulated edge and could
