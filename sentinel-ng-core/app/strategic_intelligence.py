@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import json
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import UniqueConstraint, update
 from sqlmodel import Field, Session, SQLModel, select
 
 
@@ -278,14 +278,23 @@ def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
     if not result.get("released"):
         session.rollback()
         return result
-    account.epsilon_spent += eps
-    account.max_epsilon = cap
-    account.updated_at = datetime.now(timezone.utc).isoformat()
+    # Atomic conditional update prevents concurrent requests from overspending even on
+    # databases where SELECT ... FOR UPDATE is advisory or unsupported.
+    updated = session.exec(update(PrivacyBudgetAccount).where(
+        PrivacyBudgetAccount.id == account.id,
+        PrivacyBudgetAccount.epsilon_spent + eps <= cap + 1e-12,
+    ).values(
+        epsilon_spent=PrivacyBudgetAccount.epsilon_spent + eps,
+        max_epsilon=cap,
+        updated_at=datetime.now(timezone.utc).isoformat(),
+    ))
+    if updated.rowcount != 1:
+        session.rollback()
+        raise PrivacyBudgetExceeded(f"Monthly privacy budget exhausted for tenant {tenant_id}")
     release = PrivacyBudgetRelease(tenant_id=tenant_id, release_id=release_id,
                                    period=period, epsilon=eps,
                                    result_json=json.dumps(result, sort_keys=True),
                                    created_at=datetime.now(timezone.utc).isoformat())
-    session.add(account)
     session.add(release)
     session.commit()
     return result
