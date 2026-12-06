@@ -16,6 +16,9 @@ from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+import json
+from sqlalchemy import UniqueConstraint
+from sqlmodel import Field, Session, SQLModel, select
 
 
 def _finite(value) -> Optional[float]:
@@ -167,7 +170,7 @@ def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float
     """
     clean = [min(max(v, 0.0), 1.0) for raw in values if (v := _finite(raw)) is not None]
     if len(clean) < max(2, int(min_cohort)):
-        return {"released": False, "reason": "K_ANONYMITY_SUPPRESSION", "count": len(clean)}
+        return {"released": False, "reason": "K_ANONYMITY_SUPPRESSION", "minimum_cohort": max(2, int(min_cohort))}
     eps = float(epsilon)
     if not math.isfinite(eps) or eps <= 0 or eps > 10:
         raise ValueError("epsilon must be finite and in (0, 10]")
@@ -185,6 +188,97 @@ def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float
     return {"released": True, "count": len(clean), "epsilon": eps,
             "noisy_mean": round(min(1.0, max(0.0, mean + noise)), 6),
             "mechanism": "LAPLACE_MEAN"}
+
+
+class PrivacyBudgetAccount(SQLModel, table=True):
+    """Per-bank monthly differential-privacy budget; values are never shared between banks."""
+    __tablename__ = "privacy_budget_account"
+    __table_args__ = (UniqueConstraint("tenant_id", "period", name="uq_privacy_budget_tenant_period"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tenant_id: str = Field(index=True, max_length=64)
+    period: str = Field(index=True, max_length=7)
+    epsilon_spent: float = 0.0
+    max_epsilon: float = 2.0
+    updated_at: str = ""
+
+
+class PrivacyBudgetRelease(SQLModel, table=True):
+    """Idempotency and audit record for each released aggregate."""
+    __tablename__ = "privacy_budget_release"
+    __table_args__ = (UniqueConstraint("tenant_id", "release_id", name="uq_privacy_release_tenant_id"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tenant_id: str = Field(index=True, max_length=64)
+    release_id: str = Field(index=True, max_length=128)
+    period: str = Field(index=True, max_length=7)
+    epsilon: float
+    result_json: str = "{}"
+    created_at: str = ""
+
+
+class PrivacyBudgetExceeded(RuntimeError):
+    pass
+
+
+def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
+                             values: Sequence[float], *, epsilon: float,
+                             max_monthly_epsilon: float = 2.0, min_cohort: int = 20) -> Dict[str, object]:
+    """Release one DP aggregate only after atomically charging the tenant's monthly budget.
+
+    The exact cohort count is never returned. Repeating a release ID returns the stored
+    result without spending budget again. Callers must supply the authenticated tenant ID.
+    """
+    from datetime import datetime, timezone
+
+    if not tenant_id or not release_id or len(release_id) > 128:
+        raise ValueError("tenant_id and a release_id (1..128 chars) are required")
+    eps = float(epsilon)
+    cap = float(max_monthly_epsilon)
+    if not math.isfinite(eps) or eps <= 0 or eps > 10:
+        raise ValueError("epsilon must be finite and in (0, 10]")
+    if not math.isfinite(cap) or cap <= 0 or cap > 20:
+        raise ValueError("max_monthly_epsilon must be finite and in (0, 20]")
+    period = datetime.now(timezone.utc).strftime("%Y-%m")
+    existing = session.exec(select(PrivacyBudgetRelease).where(
+        PrivacyBudgetRelease.tenant_id == tenant_id,
+        PrivacyBudgetRelease.release_id == release_id)).first()
+    if existing:
+        if abs(existing.epsilon - eps) > 1e-12:
+            raise ValueError("release_id was already used with a different epsilon")
+        return {**json.loads(existing.result_json), "replayed": True}
+
+    # Lock the bank-period row so concurrent releases cannot overspend its budget.
+    account = session.exec(select(PrivacyBudgetAccount).where(
+        PrivacyBudgetAccount.tenant_id == tenant_id,
+        PrivacyBudgetAccount.period == period).with_for_update()).first()
+    if account is None:
+        account = PrivacyBudgetAccount(tenant_id=tenant_id, period=period,
+                                      epsilon_spent=0.0, max_epsilon=cap,
+                                      updated_at=datetime.now(timezone.utc).isoformat())
+        session.add(account)
+        session.flush()
+    if account.max_epsilon != cap and account.epsilon_spent > 0:
+        cap = min(cap, account.max_epsilon)
+    if account.epsilon_spent + eps > cap + 1e-12:
+        session.rollback()
+        raise PrivacyBudgetExceeded(f"Monthly privacy budget exhausted for tenant {tenant_id}")
+    clean = [min(max(v, 0.0), 1.0) for raw in values if (v := _finite(raw)) is not None]
+    result = privacy_preserving_cohort_release(clean, epsilon=eps, min_cohort=min_cohort)
+    if not result.get("released"):
+        session.rollback()
+        return result
+    account.epsilon_spent += eps
+    account.max_epsilon = cap
+    account.updated_at = datetime.now(timezone.utc).isoformat()
+    release = PrivacyBudgetRelease(tenant_id=tenant_id, release_id=release_id,
+                                   period=period, epsilon=eps,
+                                   result_json=json.dumps(result, sort_keys=True),
+                                   created_at=datetime.now(timezone.utc).isoformat())
+    session.add(account)
+    session.add(release)
+    session.commit()
+    return result
+
+
 
 
 def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
