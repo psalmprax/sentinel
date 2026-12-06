@@ -450,7 +450,7 @@ func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
 	if err := tx.Raw(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, t.table).Row().Scan(&createSQL); err != nil {
 		return err
 	}
-	unsupported := regexp.MustCompile(`(?i)\b(CHECK\s*\\(|COLLATE\b|FOREIGN\s+KEY\b|REFERENCES\b|GENERATED\s+ALWAYS\b)`)
+	unsupported := regexp.MustCompile(`(?i)\b(CHECK\s*\(|COLLATE\b|FOREIGN\s+KEY\b|REFERENCES\b|GENERATED\s+ALWAYS\b)`)
 	if unsupported.MatchString(createSQL) {
 		return fmt.Errorf("contains CHECK, COLLATE, foreign-key or generated-column constraints the migration cannot preserve safely; migrate it by hand")
 	}
