@@ -70,6 +70,20 @@ class IntegrityVerdict(BaseModel):
     detail: Optional[str] = PField(None, max_length=200)
 
 
+class SessionEvent(BaseModel):
+    """One typed, privacy-minimal interaction event measured from session start.
+
+    Only the event type and monotonic elapsed offset are accepted; no field contents,
+    coordinates, absolute timestamps or free-form strings are stored.
+    """
+    name: str = PField(pattern=(
+        "^(PAYMENT_SCREEN_OPENED|BENEFICIARY_ADDED|BENEFICIARY_DETAILS_ENTERED|"
+        "AUTHENTICATION_STARTED|AUTHENTICATION_FAILED|AUTHENTICATION_PASSED|"
+        "APP_HIDDEN|APP_RESUMED|PAYMENT_SUBMITTED)$"
+    ))
+    elapsed_ms: int = PField(ge=0, le=86_400_000)
+
+
 class Signals(BaseModel):
     """Everything is optional: send what your platform can observe."""
     integrity: Optional[IntegrityVerdict] = None
@@ -101,11 +115,20 @@ class Signals(BaseModel):
     payee_added_this_session: Optional[bool] = None
     longest_pause_ms: Optional[int] = PField(None, ge=0, le=86_400_000)   # longest gap between inputs
     beneficiary_typing: Optional[TypingRhythm] = None                    # rhythm on the account-number field
+    event_sequence: List[SessionEvent] = PField(default_factory=list, max_length=64)
 
     @field_validator("remote_access_apps", "pasted_fields")
     @classmethod
     def _short_strings(cls, values: List[str]) -> List[str]:
         return [str(v)[:64] for v in values]
+
+    @field_validator("event_sequence")
+    @classmethod
+    def _monotonic_event_sequence(cls, values: List[SessionEvent]) -> List[SessionEvent]:
+        if any(values[i].elapsed_ms > values[i + 1].elapsed_ms for i in range(len(values) - 1)):
+            raise ValueError("event_sequence elapsed_ms values must be nondecreasing")
+        return values
+
 
 
 class SessionSignalsIn(BaseModel):

@@ -44,9 +44,11 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -110,6 +112,16 @@ class ConsortiumAggregate(SQLModel, table=True):
     received_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
+class ConsortiumFeedReceipt(SQLModel, table=True):
+    """Persistent monotonic receipt cursor used to reject replayed and stale signed feeds."""
+    __tablename__ = "consortiumfeedreceipt"
+    reporter: str = Field(primary_key=True, max_length=32)
+    feed_id: str = Field(max_length=128)
+    generated_at: str = ""
+    body_digest: str = Field(max_length=64)
+    received_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -143,6 +155,33 @@ class ConsortiumService:
         return os.getenv("CONSORTIUM_KEY", "")
 
     @property
+    def key_id(self) -> str:
+        return os.getenv("CONSORTIUM_KEY_ID", "legacy")[:32] or "legacy"
+
+    @property
+    def keys(self) -> Dict[str, str]:
+        """Active and explicitly retained previous consortium HMAC keys.
+
+        All participating banks must coordinate key IDs and material. Old keys remain
+        available for lookup while peers converge; never remove one before the migration
+        window and full-feed reconciliation have completed.
+        """
+        active = self.key
+        result = {self.key_id: active} if active else {}
+        raw = os.getenv("CONSORTIUM_PREVIOUS_KEYS", "")
+        if raw:
+            try:
+                previous = json.loads(raw)
+                if isinstance(previous, dict):
+                    for key_id, secret in previous.items():
+                        key_id, secret = str(key_id)[:32], str(secret)
+                        if key_id and secret and key_id not in result:
+                            result[key_id] = secret
+            except (TypeError, ValueError):
+                logger.error("CONSORTIUM_PREVIOUS_KEYS must be a JSON object of key IDs to secrets")
+        return result
+
+    @property
     def signing_secret(self) -> str:
         return os.getenv("CONSORTIUM_SIGNING_SECRET", "")
 
@@ -162,14 +201,21 @@ class ConsortiumService:
         return bool(self.member_id and self.key)
 
     # ── hashing ──
-    def indicator(self, entity_type: str, value: str) -> Optional[str]:
-        """Keyed one-way hash of a normalised identifier; None when not configured."""
-        if not self.key or not value:
-            return None
+    def indicators(self, entity_type: str, value: str) -> List[Tuple[str, str]]:
+        """Return keyed hashes for active and retained keys to support coordinated rotation."""
+        if not value:
+            return []
         norm = normalise(entity_type, value)
         if not norm:
-            return None
-        return hmac.new(self.key.encode(), f"{entity_type}:{norm}".encode(), hashlib.sha256).hexdigest()
+            return []
+        payload = f"{entity_type}:{norm}".encode()
+        return [(key_id, hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest())
+                for key_id, secret in self.keys.items()]
+
+    def indicator(self, entity_type: str, value: str) -> Optional[str]:
+        """Return the active-key hash for compatibility with existing callers."""
+        variants = self.indicators(entity_type, value)
+        return variants[0][1] if variants else None
 
     # ── lookup (hot path) ──
     def invalidate(self) -> None:
@@ -247,8 +293,15 @@ class ConsortiumService:
             return []
         hits = []
         for entity_type, value, role in parties:
-            ind = self.indicator(entity_type, value) if value else None
-            reports = snap.get(ind) if ind else None
+            variants = self.indicators(entity_type, value) if value else []
+            merged: Dict[Tuple[str, str], Dict[str, Any]] = {}
+            for _, ind in variants:
+                for report in snap.get(ind, []):
+                    identity = (report["reporter"], report["category"])
+                    prior = merged.get(identity)
+                    if prior is None or report["reported_at"] > prior["reported_at"]:
+                        merged[identity] = report
+            reports = list(merged.values())
             if not reports:
                 continue
             hits.append({
@@ -275,9 +328,9 @@ class ConsortiumService:
         if since:
             q = q.where(InvestigationReport.resolved_at >= since)
         for receiver, resolved_at in session.exec(q).all():
-            ind = self.indicator("account", receiver)
-            if ind:
-                out[(ind, "mule")] = {"indicator": ind, "entity_type": "account", "category": "mule",
+            for key_id, ind in self.indicators("account", receiver):
+                out[(ind, "mule")] = {"indicator": ind, "key_id": key_id,
+                                      "entity_type": "account", "category": "mule",
                                       "confidence": 0.9, "reported_at": resolved_at or _now().isoformat(),
                                       "expires_at": expires}
 
@@ -288,11 +341,10 @@ class ConsortiumService:
         for entry in session.exec(q2).all():
             if entry.entity_type not in SHAREABLE_TYPES or (entry.source or "").startswith("consortium"):
                 continue
-            ind = self.indicator(entry.entity_type, entry.value)
             category = {"account": "mule", "device": "fraud_device", "phone": "fraud_phone"}[entry.entity_type]
-            if ind:
+            for key_id, ind in self.indicators(entry.entity_type, entry.value):
                 out.setdefault((ind, category), {
-                    "indicator": ind, "entity_type": entry.entity_type, "category": category,
+                    "indicator": ind, "key_id": key_id, "entity_type": entry.entity_type, "category": category,
                     "confidence": 0.7, "reported_at": entry.created_at, "expires_at": entry.expires_at or expires})
         retracted = {(d.indicator, d.category) for d in session.exec(select(ConsortiumDispute).where(
             ConsortiumDispute.direction == "incoming", ConsortiumDispute.status == "retracted")).all()}
@@ -308,13 +360,11 @@ class ConsortiumService:
                 select(Transaction.receiver_id).join(
                     InvestigationReport, InvestigationReport.transaction_id == Transaction.transaction_id)
                 .where(InvestigationReport.status == "REVERSED_BY_ANALYST")).all():
-            ind = self.indicator("account", receiver)
-            if ind:
+            for _, ind in self.indicators("account", receiver):
                 values[ind] = ("account", receiver)
         for entry in session.exec(select(ListEntry).where(ListEntry.list_type == ListType.BLOCK.value)).all():
             if entry.entity_type in SHAREABLE_TYPES:
-                ind = self.indicator(entry.entity_type, entry.value)
-                if ind:
+                for _, ind in self.indicators(entry.entity_type, entry.value):
                     values.setdefault(ind, (entry.entity_type, entry.value))
         return values
 
@@ -335,11 +385,18 @@ class ConsortiumService:
             from datetime import timezone
             period = _now().strftime("%Y-%m")
             release_id = f"confirmed-fraud-risk-score:{period}"
+            # One bounded contribution per receiving account, not per payment. This
+            # limits repeated-transaction domination and defines the DP unit as an
+            # account-level cohort contribution.
+            from .models import Transaction
             scores = session.exec(
-                select(RiskAssessment.risk_score)
+                select(func.avg(RiskAssessment.risk_score))
                 .join(InvestigationReport, InvestigationReport.transaction_id == RiskAssessment.transaction_id)
+                .join(Transaction, Transaction.transaction_id == RiskAssessment.transaction_id)
                 .where(InvestigationReport.status == "REVERSED_BY_ANALYST")
-                .order_by(RiskAssessment.id.desc()).limit(2000)
+                .group_by(Transaction.receiver_id)
+                .order_by(Transaction.receiver_id)
+                .limit(2000)
             ).all()
             tenant_id = current_tenant() or self.member_id
             aggregate = budgeted_privacy_release(
@@ -363,6 +420,7 @@ class ConsortiumService:
         body = {
             "member": self.member_id,
             "generated_at": _now().isoformat(),
+            "feed_id": uuid.uuid4().hex,
             "since": since,
             "full": not since,
             "indicators": self.own_indicators(session, since),
@@ -379,28 +437,131 @@ class ConsortiumService:
             raise PermissionError(f"Unknown consortium member '{member}'")
         if member == self.member_id:
             raise PermissionError("Refusing to ingest this bank's own feed")
-        if not verify_signature(body, signature, str(peer.get("secret", ""))):
+        accepted_secrets = [str(peer.get("secret", ""))]
+        previous_secrets = peer.get("previous_secrets") or []
+        if isinstance(previous_secrets, list):
+            accepted_secrets.extend(str(secret) for secret in previous_secrets if secret)
+        if not any(verify_signature(body, signature, secret) for secret in accepted_secrets if secret):
             raise PermissionError(f"Signature check failed for member '{member}'")
+
+        generated_raw = str(body.get("generated_at") or "")
+        try:
+            parsed_generated_at = datetime.fromisoformat(generated_raw.replace("Z", "+00:00"))
+            if parsed_generated_at.tzinfo is None or parsed_generated_at.utcoffset() is None:
+                raise ValueError("timezone offset is required")
+            generated_at = parsed_generated_at.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            raise PermissionError("Signed consortium feed has no valid timezone-aware generated_at timestamp")
+        now = _now()
+        if generated_at > now + timedelta(minutes=5):
+            raise PermissionError("Signed consortium feed timestamp is too far in the future")
+        max_age_seconds = max(60, int(os.getenv("CONSORTIUM_MAX_FEED_AGE_SECONDS", "86400")))
+        if (now - generated_at).total_seconds() > max_age_seconds:
+            raise PermissionError("Signed consortium feed is older than the permitted freshness window")
+        feed_id = str(body.get("feed_id") or hashlib.sha256(canonical(body)).hexdigest()[:32])
+        if not feed_id or len(feed_id) > 128:
+            raise PermissionError("Signed consortium feed has an invalid feed_id")
+        if "full" in body and not isinstance(body.get("full"), bool):
+            raise PermissionError("Consortium feed full flag must be boolean")
+        max_items = max(100, min(100_000, int(os.getenv("CONSORTIUM_FEED_MAX_ITEMS", "50000"))))
+        for field in ("indicators", "retracted"):
+            values = body.get(field, [])
+            if not isinstance(values, list) or len(values) > max_items:
+                raise PermissionError(f"Consortium feed {field} must be a list of at most {max_items} items")
+            if any(not isinstance(item, dict) for item in values):
+                raise PermissionError(f"Consortium feed {field} contains a non-object item")
+        aggregates_payload = body.get("privacy_aggregates", [])
+        if (not isinstance(aggregates_payload, list) or len(aggregates_payload) > 100
+                or any(not isinstance(item, dict) for item in aggregates_payload)):
+            raise PermissionError("Consortium feed privacy_aggregates must be a list of at most 100 objects")
+
+        body_digest = hashlib.sha256(canonical(body)).hexdigest()
+        receipt_values = {
+            "reporter": member, "feed_id": feed_id,
+            "generated_at": generated_at.isoformat(), "body_digest": body_digest,
+            "received_at": _now().isoformat(),
+        }
+        dialect = session.get_bind().dialect.name
+        receipt_created = False
+        if dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+            inserted = session.execute(
+                dialect_insert(ConsortiumFeedReceipt).values(**receipt_values)
+                .on_conflict_do_nothing(index_elements=["reporter"])
+            )
+            receipt_created = inserted.rowcount == 1
+        elif dialect == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+            inserted = session.execute(
+                dialect_insert(ConsortiumFeedReceipt).values(**receipt_values)
+                .on_conflict_do_nothing(index_elements=["reporter"])
+            )
+            receipt_created = inserted.rowcount == 1
+        else:
+            existing = session.exec(select(ConsortiumFeedReceipt).where(
+                ConsortiumFeedReceipt.reporter == member).with_for_update()).first()
+            if existing is None:
+                session.add(ConsortiumFeedReceipt(**receipt_values))
+                session.flush()
+                receipt_created = True
+
+        # Lock/read after insert-if-absent. Concurrent first feeds therefore converge on
+        # one receipt row; concurrent updates serialize and the later timestamp wins.
+        receipt = session.exec(select(ConsortiumFeedReceipt).where(
+            ConsortiumFeedReceipt.reporter == member).with_for_update()).first()
+        if receipt is None:
+            session.rollback()
+            raise RuntimeError("Unable to initialise consortium feed receipt")
+        if not receipt_created:
+            if receipt.feed_id == feed_id and receipt.body_digest == body_digest:
+                session.rollback()
+                return {"member": member, "replayed": True, "added": 0, "updated": 0,
+                        "skipped": 0, "removed": 0}
+            try:
+                last_generated = datetime.fromisoformat(
+                    receipt.generated_at.replace("Z", "+00:00"))
+                if last_generated.tzinfo is None or last_generated.utcoffset() is None:
+                    raise ValueError("stored feed timestamp has no timezone")
+                last_generated = last_generated.astimezone(timezone.utc)
+            except (TypeError, ValueError):
+                last_generated = datetime.min.replace(tzinfo=timezone.utc)
+            if generated_at <= last_generated:
+                raise PermissionError("Rejected stale or replayed consortium feed")
+            receipt.feed_id = feed_id
+            receipt.generated_at = generated_at.isoformat()
+            receipt.body_digest = body_digest
+            receipt.received_at = _now().isoformat()
+        session.add(receipt)
 
         added = updated = skipped = removed = 0
         current = set()
         for item in body.get("indicators") or []:
             ind = str(item.get("indicator", ""))
             category = str(item.get("category", ""))
-            if len(ind) != 64 or any(c not in "0123456789abcdef" for c in ind) or category not in CATEGORIES:
+            entity_type = str(item.get("entity_type", "account"))
+            if (len(ind) != 64 or any(c not in "0123456789abcdef" for c in ind)
+                    or category not in CATEGORIES or entity_type not in SHAREABLE_TYPES):
                 skipped += 1
                 continue
+            try:
+                conf = float(item.get("confidence", 0.8) or 0.8)
+            except (TypeError, ValueError):
+                skipped += 1
+                continue
+            if not math.isfinite(conf):
+                skipped += 1
+                continue
+            conf = max(0.0, min(1.0, conf))
             row = session.exec(select(ConsortiumIndicator).where(
                 ConsortiumIndicator.indicator == ind, ConsortiumIndicator.reporter == member,
                 ConsortiumIndicator.category == category)).first()
             current.add((ind, category))
-            conf = max(0.0, min(1.0, float(item.get("confidence", 0.8) or 0.8)))
             if row:
                 row.confidence, row.reported_at = conf, str(item.get("reported_at") or row.reported_at)
                 row.expires_at = item.get("expires_at") or row.expires_at
                 updated += 1
             else:
-                row = ConsortiumIndicator(indicator=ind, entity_type=str(item.get("entity_type", "account"))[:16],
+                row = ConsortiumIndicator(indicator=ind, entity_type=entity_type,
                                           category=category, reporter=member, confidence=conf,
                                           reported_at=str(item.get("reported_at") or _now().isoformat()),
                                           expires_at=item.get("expires_at"))
@@ -427,7 +588,12 @@ class ConsortiumService:
                 ConsortiumAggregate.release_id == release_id,
                 ConsortiumAggregate.metric == metric)).first()
             if aggregate:
-                aggregate.value, aggregate.epsilon = value, epsilon
+                # A release ID is an idempotency key. A peer may resend the same
+                # aggregate, but it may not silently change its value or epsilon.
+                if (abs(aggregate.value - value) > 1e-9
+                        or abs(aggregate.epsilon - epsilon) > 1e-12):
+                    aggregate_skipped += 1
+                    continue
                 aggregate.received_at = _now().isoformat()
                 aggregate_updated += 1
             else:

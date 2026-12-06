@@ -106,7 +106,9 @@ def _strict_models():
     from .access_risk import AccessEvent
     from .insider_risk import StaffEvent, StaffProfile
     from .media_verification import MediaVerification
-    from .strategic_intelligence import PrivacyBudgetAccount, PrivacyBudgetRelease
+    from .strategic_intelligence import (
+        PrivacyBudgetAccount, PrivacyBudgetRelease, StrategicEvidenceRecord,
+    )
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
             DeviceBinding, PaymentPreference, SessionSignal,
@@ -114,7 +116,7 @@ def _strict_models():
             GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun, OnboardingRecord, RecallRequest, ScamReport,
             IncumbentDecision, PilotOutcome, Webhook, RecoveryHold, CustomerProfileRecord,
             ChargebackRecord, AccessEvent, StaffEvent, StaffProfile, MediaVerification,
-            PrivacyBudgetAccount, PrivacyBudgetRelease]
+            PrivacyBudgetAccount, PrivacyBudgetRelease, StrategicEvidenceRecord]
 
 
 def _shared_models():

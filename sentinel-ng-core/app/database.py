@@ -75,7 +75,12 @@ def schema_lock():
 
 
 def init_db() -> None:
-    """Create all tables registered on the SQLModel metadata."""
+    """Prepare legacy ledgers, then create all tables registered on SQLModel metadata."""
+    # Do this before create_all: otherwise a newly renamed model table could be
+    # created beside an older published table and split the DP budget ledger.
+    from .migrations import prepare_legacy_tables
+
+    prepare_legacy_tables(engine)
     SQLModel.metadata.create_all(engine)
 
 
