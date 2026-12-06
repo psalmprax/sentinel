@@ -962,6 +962,10 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             fan_in_threshold=int(rules.get("strategic_graph_fan_in_threshold", 5)),
             fan_out_threshold=int(rules.get("strategic_graph_fan_out_threshold", 5)),
         )
+        graph_truncated = len(relevant_edges) >= edge_limit
+        if graph_truncated:
+            logger.warning("Strategic graph neighbourhood reached edge cap (%s); motifs may be incomplete",
+                           edge_limit)
         graph.add_many(tenant_key, relevant_edges)
         # Use server observation time for the candidate event; client timestamps can be
         # stale or out of order and must not extend or reorder the intelligence window.
@@ -981,7 +985,8 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                                evidence={"detector": "temporal_graph_v1", "motif": signal.code,
                                          "distinct_counterparties_or_edges": signal.count,
                                          "window_seconds": signal.window_seconds,
-                                         "history_edge_cap": edge_limit}))
+                                         "history_edge_cap": edge_limit,
+                                         "history_truncated": graph_truncated}))
     except StopIteration:
         pass
     except Exception as exc:
