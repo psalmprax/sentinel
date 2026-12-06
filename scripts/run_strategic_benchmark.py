@@ -56,7 +56,7 @@ def main():
         parser.error(f"dataset has {len(records)} records; minimum is {args.minimum_records}")
     synthetic = bool(payload.get("synthetic", False))
     frozen_manifest = (
-        not synthetic
+        payload.get("synthetic") is False
         and payload.get("frozen_holdout") is True
         and payload.get("temporal_holdout") is True
         and bool(payload.get("data_provenance"))
