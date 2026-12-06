@@ -4,6 +4,7 @@ import pytest
 from sqlmodel import SQLModel, Session, create_engine, select
 from sqlalchemy.exc import IntegrityError
 from app.graph_store import GraphEdge
+from app.consortium import ConsortiumService
 
 from app.strategic_intelligence import (
     RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
@@ -141,6 +142,25 @@ def test_privacy_budget_table_names_match_migration_contract():
     assert PrivacyBudgetAccount.__tablename__ == "privacy_budget_account"
     assert PrivacyBudgetRelease.__tablename__ == "privacy_budget_release"
 
+
+def test_benchmark_reports_ranking_and_calibration_metrics():
+    result = adversarial_metrics([1, 0, 1, 0], [0.9, 0.8, 0.7, 0.1], alert_budget=2)
+    assert result["average_precision"] == pytest.approx(5 / 6)
+    assert result["roc_auc"] == pytest.approx(0.75)
+    assert result["brier_score"] == pytest.approx(0.1875)
+    assert 0 <= result["expected_calibration_error_10_bins"] <= 1
+
+
+def test_consortium_hmac_rotation_keeps_active_and_previous_keys(monkeypatch):
+    monkeypatch.setenv("CONSORTIUM_MEMBER_ID", "bank-a")
+    monkeypatch.setenv("CONSORTIUM_KEY_ID", "key-2026")
+    monkeypatch.setenv("CONSORTIUM_KEY", "active-shared-secret")
+    monkeypatch.setenv("CONSORTIUM_PREVIOUS_KEYS", '{"key-2025":"previous-shared-secret"}')
+    service = ConsortiumService()
+    variants = service.indicators("account", "1234567890")
+    assert [key_id for key_id, _ in variants] == ["key-2026", "key-2025"]
+    assert service.indicator("account", "1234567890") == variants[0][1]
+    assert len({digest for _, digest in variants}) == 2
 
 def test_persistent_graph_transaction_ids_are_unique_per_bank_not_globally():
     engine = create_engine("sqlite://")
