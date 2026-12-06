@@ -402,25 +402,84 @@ def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
 
 def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
                         alert_budget: Optional[int] = None) -> Dict[str, object]:
-    """Evaluate attacks on a frozen labelled holdout at an explicit alert budget."""
+    """Evaluate rankings and calibration on a frozen labelled holdout.
+
+    Scores may be probabilities in [0, 1] or risk points in [0, 100]. Alert-budget
+    metrics remain threshold-independent; calibration metrics normalise risk points.
+    """
     if len(labels) != len(scores) or not labels:
         raise ValueError("labels and scores must be non-empty and equal length")
     if any(y not in (0, 1) for y in labels):
         raise ValueError("labels must be binary")
-    clean_scores = [_finite(s) for s in scores]
-    if any(s is None for s in clean_scores):
+    clean_scores = [_finite(score) for score in scores]
+    if any(score is None for score in clean_scores):
         raise ValueError("scores must be finite numbers")
     k = len(labels) if alert_budget is None else int(alert_budget)
     if k < 0 or k > len(labels):
         raise ValueError("alert_budget must be between zero and dataset size")
+
     order = sorted(range(len(labels)), key=lambda i: (-clean_scores[i], i))
     alerted = set(order[:k])
-    tp = sum(1 for i, y in enumerate(labels) if y and i in alerted)
+    tp = sum(1 for i, label in enumerate(labels) if label and i in alerted)
     fp = k - tp
     positives = sum(labels)
-    return {"n": len(labels), "alerts": k, "true_positives": tp, "false_positives": fp,
-            "false_negatives": positives - tp,
-            "precision": tp / k if k else None,
-            "recall": tp / positives if positives else None,
-            "false_positive_rate": fp / (len(labels) - positives) if len(labels) > positives else None,
-            "alert_budget": k}
+    negatives = len(labels) - positives
+
+    # Average precision is computed by score-tie groups, avoiding arbitrary ordering
+    # within equal-score records.
+    groups: Dict[float, List[int]] = defaultdict(list)
+    for label, score in zip(labels, clean_scores):
+        groups[float(score)].append(int(label))
+    cumulative_tp = cumulative_fp = 0
+    average_precision = 0.0
+    for score in sorted(groups, reverse=True):
+        group = groups[score]
+        group_tp = sum(group)
+        group_fp = len(group) - group_tp
+        cumulative_tp += group_tp
+        cumulative_fp += group_fp
+        if positives:
+            average_precision += (group_tp / positives) * (
+                cumulative_tp / max(1, cumulative_tp + cumulative_fp)
+            )
+
+    roc_auc = None
+    if positives and negatives:
+        ascending = sorted((float(score), int(label)) for score, label in zip(clean_scores, labels))
+        positive_rank_sum = 0.0
+        index = 0
+        while index < len(ascending):
+            end = index + 1
+            while end < len(ascending) and ascending[end][0] == ascending[index][0]:
+                end += 1
+            average_rank = ((index + 1) + end) / 2.0
+            positive_rank_sum += average_rank * sum(label for _, label in ascending[index:end])
+            index = end
+        roc_auc = (positive_rank_sum - positives * (positives + 1) / 2.0) / (positives * negatives)
+
+    probability_scores = [min(1.0, max(0.0, float(score) / 100.0
+                                      if max(clean_scores) > 1.0 else float(score)))
+                         for score in clean_scores]
+    brier = sum((probability_scores[i] - labels[i]) ** 2 for i in range(len(labels))) / len(labels)
+    bins = [[] for _ in range(10)]
+    for probability, label in zip(probability_scores, labels):
+        bins[min(9, int(probability * 10))].append((probability, label))
+    ece = sum(
+        len(bucket) / len(labels) *
+        abs(sum(p for p, _ in bucket) / len(bucket) - sum(y for _, y in bucket) / len(bucket))
+        for bucket in bins if bucket
+    )
+
+    return {
+        "n": len(labels), "alerts": k, "true_positives": tp, "false_positives": fp,
+        "false_negatives": positives - tp,
+        "precision": tp / k if k else None,
+        "recall": tp / positives if positives else None,
+        "false_positive_rate": fp / negatives if negatives else None,
+        "alert_budget": k,
+        "average_precision": average_precision if positives else None,
+        "roc_auc": roc_auc,
+        "brier_score": brier,
+        "expected_calibration_error_10_bins": ece,
+    }
+
