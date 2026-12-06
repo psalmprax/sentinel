@@ -545,6 +545,23 @@ class TestCompliance:
 
 
 class TestWarningFatigue:
+    def test_specific_scam_narrative_warns_even_if_approved(self):
+        from app.session_intel import customer_warning
+
+        warning = customer_warning([{"code": "SCAM_NARRATIVE:INVESTMENT", "points": 20}], "APPROVE")
+        assert warning and warning["code"] == "SCAM_TYPE:INVESTMENT"
+        assert warning["severity"] == "caution"
+        assert "Guaranteed or very high returns" in warning["message"]
+
+    def test_mild_behavioural_deviation_does_not_warn_on_approval(self):
+        from app.session_intel import customer_warning
+
+        reasons = [
+            {"code": "AMOUNT_SPIKE_VS_PROFILE", "points": 20},
+            {"code": "FIRST_TIME_BENEFICIARY", "points": 10},
+        ]
+        assert customer_warning(reasons, "APPROVE") is None
+
     def test_caution_warning_not_shown_on_approved_payment(self):
         client.put("/v1/admin/rules/review_threshold_score", params={"new_value": "40"}, headers=MASTER)
         history("CALM", n=5)
