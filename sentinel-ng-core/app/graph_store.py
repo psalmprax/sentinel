@@ -29,8 +29,12 @@ class GraphEdge(SQLModel, table=True):
     """A persisted directed transaction edge (sender → receiver)."""
     __tablename__ = "graph_edge"
     # Transaction IDs are unique within a bank, not globally across all banks.
-    __table_args__ = (Index("uq_graph_edge_tenant_transaction",
-                            text("coalesce(tenant_id, '')"), "transaction_id", unique=True),)
+    __table_args__ = (
+        Index("uq_graph_edge_tenant_transaction",
+              text("coalesce(tenant_id, '')"), "transaction_id", unique=True),
+        Index("ix_graph_edge_tenant_receiver_created", "tenant_id", "receiver", "created_at"),
+        Index("ix_graph_edge_tenant_sender_created", "tenant_id", "sender", "created_at"),
+    )
 
     id: Optional[int] = Field(default=None, primary_key=True)
     transaction_id: str = Field(index=True)
@@ -63,13 +67,18 @@ class GraphStore:
     ) -> bool:
         try:
             from .database import engine
+            from .tenancy import current_tenant
             from sqlmodel import Session
+            tenant_id = current_tenant()
             with Session(engine) as session:
-                existing = session.exec(
-                    select(GraphEdge).where(GraphEdge.transaction_id == transaction_id)
-                ).first()
+                statement = select(GraphEdge).where(GraphEdge.transaction_id == transaction_id)
+                if tenant_id is None:
+                    statement = statement.where(GraphEdge.tenant_id.is_(None))
+                else:
+                    statement = statement.where(GraphEdge.tenant_id == tenant_id)
+                existing = session.exec(statement).first()
                 if existing:
-                    return True  # idempotent (score retries re-ingest)
+                    return True  # idempotent within the same tenant (score retries re-ingest)
                 session.add(GraphEdge(
                     transaction_id=transaction_id,
                     sender=sender,
@@ -77,6 +86,7 @@ class GraphStore:
                     amount=float(amount),
                     channel=channel or "",
                     timestamp=timestamp or "",
+                    tenant_id=tenant_id,
                 ))
                 session.commit()
             return True
