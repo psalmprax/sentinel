@@ -186,7 +186,10 @@ def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float
         u = secrets.randbelow(2**53) / 2**53 - 0.5
     scale = sensitivity / (max(2, int(min_cohort)) * eps)
     noise = -scale * math.copysign(math.log1p(-2 * abs(u)), u)
-    return {"released": True, "count": len(clean), "epsilon": eps,
+    size_band = ("20-49" if len(clean) < 50 else
+                 "50-99" if len(clean) < 100 else
+                 "100-249" if len(clean) < 250 else "250+")
+    return {"released": True, "cohort_size_band": size_band, "epsilon": eps,
             "noisy_mean": round(min(1.0, max(0.0, mean + noise)), 6),
             "mechanism": "LAPLACE_MEAN"}
 
