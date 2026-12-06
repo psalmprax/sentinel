@@ -70,15 +70,9 @@ def upgrade() -> None:
     op.create_index("ix_graph_edge_transaction_id", "graph_edge", ["transaction_id"], unique=False)
     op.create_index("uq_graph_edge_tenant_transaction", "graph_edge",
                     [sa.text("coalesce(tenant_id, '')"), "transaction_id"], unique=True)
-    op.create_index("ix_graph_edge_tenant_receiver_created", "graph_edge",
-                    ["tenant_id", "receiver", "created_at"])
-    op.create_index("ix_graph_edge_tenant_sender_created", "graph_edge",
-                    ["tenant_id", "sender", "created_at"])
 
 
 def downgrade() -> None:
-    op.drop_index("ix_graph_edge_tenant_receiver_created", table_name="graph_edge")
-    op.drop_index("ix_graph_edge_tenant_sender_created", table_name="graph_edge")
     op.drop_index("uq_graph_edge_tenant_transaction", table_name="graph_edge")
     op.drop_index("ix_graph_edge_transaction_id", table_name="graph_edge")
     op.create_index("ix_graph_edge_transaction_id", "graph_edge", ["transaction_id"], unique=True)
