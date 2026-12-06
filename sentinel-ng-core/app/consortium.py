@@ -44,6 +44,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -460,6 +461,20 @@ class ConsortiumService:
         feed_id = str(body.get("feed_id") or hashlib.sha256(canonical(body)).hexdigest()[:32])
         if not feed_id or len(feed_id) > 128:
             raise PermissionError("Signed consortium feed has an invalid feed_id")
+        if "full" in body and not isinstance(body.get("full"), bool):
+            raise PermissionError("Consortium feed full flag must be boolean")
+        max_items = max(100, min(100_000, int(os.getenv("CONSORTIUM_FEED_MAX_ITEMS", "50000"))))
+        for field in ("indicators", "retracted"):
+            values = body.get(field, [])
+            if not isinstance(values, list) or len(values) > max_items:
+                raise PermissionError(f"Consortium feed {field} must be a list of at most {max_items} items")
+            if any(not isinstance(item, dict) for item in values):
+                raise PermissionError(f"Consortium feed {field} contains a non-object item")
+        aggregates_payload = body.get("privacy_aggregates", [])
+        if (not isinstance(aggregates_payload, list) or len(aggregates_payload) > 100
+                or any(not isinstance(item, dict) for item in aggregates_payload)):
+            raise PermissionError("Consortium feed privacy_aggregates must be a list of at most 100 objects")
+
         body_digest = hashlib.sha256(canonical(body)).hexdigest()
         receipt_values = {
             "reporter": member, "feed_id": feed_id,
@@ -522,20 +537,30 @@ class ConsortiumService:
         for item in body.get("indicators") or []:
             ind = str(item.get("indicator", ""))
             category = str(item.get("category", ""))
-            if len(ind) != 64 or any(c not in "0123456789abcdef" for c in ind) or category not in CATEGORIES:
+            entity_type = str(item.get("entity_type", "account"))
+            if (len(ind) != 64 or any(c not in "0123456789abcdef" for c in ind)
+                    or category not in CATEGORIES or entity_type not in SHAREABLE_TYPES):
                 skipped += 1
                 continue
+            try:
+                conf = float(item.get("confidence", 0.8) or 0.8)
+            except (TypeError, ValueError):
+                skipped += 1
+                continue
+            if not math.isfinite(conf):
+                skipped += 1
+                continue
+            conf = max(0.0, min(1.0, conf))
             row = session.exec(select(ConsortiumIndicator).where(
                 ConsortiumIndicator.indicator == ind, ConsortiumIndicator.reporter == member,
                 ConsortiumIndicator.category == category)).first()
             current.add((ind, category))
-            conf = max(0.0, min(1.0, float(item.get("confidence", 0.8) or 0.8)))
             if row:
                 row.confidence, row.reported_at = conf, str(item.get("reported_at") or row.reported_at)
                 row.expires_at = item.get("expires_at") or row.expires_at
                 updated += 1
             else:
-                row = ConsortiumIndicator(indicator=ind, entity_type=str(item.get("entity_type", "account"))[:16],
+                row = ConsortiumIndicator(indicator=ind, entity_type=entity_type,
                                           category=category, reporter=member, confidence=conf,
                                           reported_at=str(item.get("reported_at") or _now().isoformat()),
                                           expires_at=item.get("expires_at"))
@@ -562,7 +587,12 @@ class ConsortiumService:
                 ConsortiumAggregate.release_id == release_id,
                 ConsortiumAggregate.metric == metric)).first()
             if aggregate:
-                aggregate.value, aggregate.epsilon = value, epsilon
+                # A release ID is an idempotency key. A peer may resend the same
+                # aggregate, but it may not silently change its value or epsilon.
+                if (abs(aggregate.value - value) > 1e-9
+                        or abs(aggregate.epsilon - epsilon) > 1e-12):
+                    aggregate_skipped += 1
+                    continue
                 aggregate.received_at = _now().isoformat()
                 aggregate_updated += 1
             else:
