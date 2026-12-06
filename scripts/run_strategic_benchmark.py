@@ -58,11 +58,17 @@ def bootstrap_delta_intervals(records, fraction: float, replicates: int = 1000,
     """Paired, case-resampled percentile intervals for candidate-minus-baseline metrics."""
     if replicates < 100:
         raise ValueError("bootstrap replicates must be at least 100")
+    if not records:
+        raise ValueError("records must be non-empty")
     if not 0 < fraction <= 1:
         raise ValueError("fraction must be in (0, 1]")
     rng = random.Random(seed)
     n = len(records)
-    deltas = {"precision": [], "recall": [], "average_precision": []}
+    deltas = {
+        "precision": [], "recall": [], "false_positive_rate": [],
+        "average_precision": [], "roc_auc": [], "brier_score": [],
+        "expected_calibration_error_10_bins": [],
+    }
     for _ in range(replicates):
         sample = [records[rng.randrange(n)] for _ in range(n)]
         labels = [int(row["label"]) for row in sample]
