@@ -774,12 +774,23 @@ def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, A
 # ─────────────────────────────── Pipeline ───────────────────────────────
 
 def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Dict[str, Any],
-                                 signals: Optional[Dict[str, Any]], inflow: bool) -> List[Dict[str, Any]]:
+                                 signals: Optional[Dict[str, Any]], inflow: bool,
+                                 rules: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Tenant-scoped, abstention-first novelty, device and persistent temporal-graph signals."""
     from .clock import now
     from .tenancy import current_tenant
 
     out: List[Dict[str, Any]] = []
+    rules = rules or {}
+    # New strategic detectors default to shadow-only. A bank must explicitly opt a
+    # detector into score mode after calibration and approval.
+    def detector_mode(name: str) -> str:
+        value = str(rules.get(f"{name}_mode", "shadow")).lower()
+        return value if value in {"off", "shadow", "score"} else "shadow"
+
+    novelty_mode = detector_mode("strategic_novelty")
+    device_mode = detector_mode("strategic_device")
+    graph_mode = detector_mode("strategic_graph")
     tenant = current_tenant()
     # A missing tenant context is the supported single-bank deployment, not an unavailable signal.
     tenant_key = str(tenant or "__single_tenant__")
@@ -831,8 +842,9 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                     "hour_cos": math.cos(2.0 * math.pi * hour / 24.0),
                     "channel_rarity": channel_rarity}
         novelty = detector.score(current_features(txn.amount, txn.timestamp, txn.channel))
-        if novelty.available and novelty.unusual_features and novelty.score >= 80:
-            out.append(_reason("UNSUPERVISED_COHORT_NOVELTY", 8,
+        if novelty_mode != "off" and novelty.available and novelty.unusual_features and novelty.score >= 80:
+            points = 8 if novelty_mode == "score" else 0
+            out.append(_reason("UNSUPERVISED_COHORT_NOVELTY", points,
                                detail="Unusual transaction features versus the bank's prior 90-day cohort "
                                       f"({', '.join(novelty.unusual_features)}; novelty {novelty.score:.0f}/100). "
                                       "Requires corroboration; not a standalone fraud verdict."))
@@ -841,7 +853,7 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
 
     # Device/session evidence is sourced from the bank's own app and the bank-keyed device identifier.
     try:
-        if not inflow:
+        if not inflow and device_mode != "off":
             integrity = (signals or {}).get("integrity") or {}
             if not isinstance(integrity, dict):
                 integrity = {}
@@ -865,6 +877,8 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             device = device_consistency(device_signals, profile.get("devices", set()), shared)
             if device.reasons:
                 points = min(18, max(4, round(device.score * 0.20)))
+                if device_mode == "shadow":
+                    points = 0
                 out.append(_reason("DEVICE_BEHAVIOUR_RISK", points,
                                    related=list(device.reasons),
                                    detail="Device/session integrity and reuse signals: " + ", ".join(device.reasons)))
@@ -880,6 +894,8 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                 )
                 if behavioural.get("available") and behavioural.get("risk_score", 0) >= 40:
                     points = min(12, max(5, round(behavioural["risk_score"] * 0.12)))
+                    if device_mode == "shadow":
+                        points = 0
                     out.append(_reason(
                         "BEHAVIOURAL_BIOMETRIC_ANOMALY", points,
                         related=behavioural.get("flags", []),
@@ -893,6 +909,8 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
     # full-graph replay rebuilt counters by rescanning every accumulated edge and could
     # approach O(E^2) on every score. These indexed, bounded queries feed an O(E) builder.
     try:
+        if graph_mode == "off":
+            raise StopIteration
         from .graph_store import GraphEdge
         edge_limit = max(100, min(20_000, int(__import__("os").getenv(
             "STRATEGIC_GRAPH_EDGE_LIMIT", "5000"))))
@@ -916,9 +934,13 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                                   now().timestamp(), txn.transaction_id)
         for signal in graph_signals:
             points = 12 if signal.code == "RECIPROCAL_TRANSFER" else 8
+            if graph_mode == "shadow":
+                points = 0
             out.append(_reason(signal.code, points,
                                detail=f"Recent transaction neighbourhood found {signal.code.lower()} "
                                       f"({signal.count} distinct linked counterparties/edges)."))
+    except StopIteration:
+        pass
     except Exception as exc:
         logger.warning("Persistent temporal graph analysis unavailable; abstaining: %s", exc)
     return out
@@ -1078,7 +1100,7 @@ class DecisionEngine:
 
         # 7c. Independent discovery, device intelligence and persistent temporal graph motifs.
         if rules.get("strategic_intelligence_enabled", True):
-            reasons.extend(_strategic_discovery_reasons(session, txn, profile, signals, inflow))
+            reasons.extend(_strategic_discovery_reasons(session, txn, profile, signals, inflow, rules))
 
         score = max(0.0, min(100.0, sum(r["points"] for r in reasons)))
 
