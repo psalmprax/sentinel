@@ -261,12 +261,10 @@ async def drift_status(session: Session = Depends(get_session)):
 
 
 @admin_router.get("/drift/strategic")
-async def strategic_drift_status(session: Session = Depends(get_session)):
+def strategic_drift_status(session: Session = Depends(get_session)):
     """Tenant-scoped drift of amount, cyclic time and channel-rarity features used by novelty."""
-    from fastapi.concurrency import run_in_threadpool
-
     from .strategic_intelligence import strategic_feature_drift
-    return await run_in_threadpool(strategic_feature_drift, session)
+    return strategic_feature_drift(session)
 
 
 @admin_router.post("/drift/reset-window")
