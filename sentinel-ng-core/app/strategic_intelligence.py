@@ -148,6 +148,10 @@ class TemporalFraudGraph:
         self._tx_ids = set()
         self._recent_inbound: Dict[Tuple[str, str, str], deque] = defaultdict(deque)
 
+    @property
+    def edge_count(self) -> int:
+        return len(self._edges)
+
     def _remove_oldest(self) -> None:
         tenant, sender, receiver, timestamp, txid = self._edges.popleft()
         if txid:
