@@ -16,7 +16,8 @@ def test_novelty_requires_sufficient_reference_and_detects_new_pattern():
     detector = RobustNoveltyDetector(min_rows=10).fit([{"amount": 10 + i % 3, "velocity": 2} for i in range(20)])
     assert detector.score({"amount": 10, "velocity": 2}).unusual_features == ()
     result = detector.score({"amount": 500, "velocity": 2})
-    assert result.available and result.unusual_features == ("amount",)\n    assert result.score >= 80
+    assert result.available and result.unusual_features == ("amount",)
+    assert result.score >= 80
     unavailable = RobustNoveltyDetector(min_rows=10).fit([{"amount": 1}] * 4).score({"amount": 999})
     assert not unavailable.available and unavailable.reason == "INSUFFICIENT_REFERENCE_HISTORY"
 
@@ -112,6 +113,33 @@ def test_frozen_adversarial_fixture_compares_models_at_equal_alert_budget():
     candidate = adversarial_metrics(labels, [r["candidate_score"] for r in records], alert_budget=budget)
     assert candidate["true_positives"] > baseline["true_positives"]
     assert candidate["alerts"] == baseline["alerts"] == budget
+
+def test_temporal_graph_counts_distinct_counterparties_and_deduplicates():
+    graph = TemporalFraudGraph()
+    signals = []
+    for i in range(4):
+        signals += graph.add("bank-a", f"payer-{i}", "hub", 1000 + i, f"tx-{i}")
+    # Repeated transactions by one payer cannot satisfy the five-payer motif.
+    signals += graph.add("bank-a", "payer-0", "hub", 1005, "tx-repeat-1")
+    signals += graph.add("bank-a", "payer-0", "hub", 1006, "tx-repeat-2")
+    assert not any(signal.code == "TEMPORAL_FAN_IN" for signal in signals)
+    signals += graph.add("bank-a", "payer-4", "hub", 1007, "tx-4")
+    assert any(signal.code == "TEMPORAL_FAN_IN" for signal in signals)
+    # Retries do not create duplicate edges or counterparties.
+    assert graph.add("bank-a", "payer-4", "hub", 1008, "tx-4") == []
+
+
+def test_temporal_graph_detects_rapid_pass_through_and_tenant_isolation():
+    graph = TemporalFraudGraph()
+    graph.add("bank-a", "origin", "intermediate", 1000, "incoming")
+    result = graph.add("bank-a", "intermediate", "destination", 1100, "outgoing")
+    assert any(signal.code == "RAPID_PASS_THROUGH" for signal in result)
+    assert not graph.add("bank-b", "origin", "intermediate", 1200, "same-local-id")
+
+
+def test_privacy_budget_table_names_match_migration_contract():
+    assert PrivacyBudgetAccount.__tablename__ == "privacy_budget_account"
+    assert PrivacyBudgetRelease.__tablename__ == "privacy_budget_release"
 
 
 def test_persistent_graph_transaction_ids_are_unique_per_bank_not_globally():
