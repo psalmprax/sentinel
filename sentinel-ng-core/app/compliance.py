@@ -101,9 +101,11 @@ def retention_policy() -> Dict[str, Any]:
         "media_verification_days": int(os.getenv("MEDIA_VERIFICATION_RETENTION_DAYS", "180")),
         # Identifier links not seen again in this long; this also clears hashes made with a retired pepper
         "entity_links_days": int(os.getenv("ENTITY_LINK_RETENTION_DAYS", "730")),
+        "discovery_evidence_days": int(os.getenv("STRATEGIC_INTEL_EVIDENCE_RETENTION_DAYS", "180")),
         "legal_hold": ["confirmed fraud (reversed investigations, approved disputes)",
                        "open investigations", "open disputes"],
-        "never_purged": ["audit log (hash-chained evidence)"],
+        "never_purged": ["audit log (hash-chained evidence)",
+                         "privacy release ledger (signed aggregate releases without direct identifiers)"],
     }
 
 
@@ -146,11 +148,19 @@ def run_retention(session: Session, dry_run: bool = True, days: int = None, sign
 
     links_cutoff = (now - timedelta(days=policy["entity_links_days"])).isoformat()
     links = session.exec(select(EntityLink).where(EntityLink.last_seen < links_cutoff)).all()
+    from .strategic_intelligence import DiscoveryEvidence, DiscoveryPattern, PeerPatternRelease
+
+    discovery_cutoff = (now - timedelta(days=policy["discovery_evidence_days"])).isoformat()
+    discovery_evidence = session.exec(select(DiscoveryEvidence).where(
+        DiscoveryEvidence.observed_at < discovery_cutoff)).all()
+    expired_peer_releases = session.exec(select(PeerPatternRelease).where(
+        PeerPatternRelease.expires_at < now.isoformat())).all()
 
     result = {"dry_run": dry_run, "cutoff": cutoff, "signal_cutoff": signal_cutoff,
               "transactions": len(purge), "on_legal_hold": len(old_ids & held), "session_signals": len(signals),
               "access_events": len(access), "staff_events": len(staff), "media_verifications": len(media),
-              "entity_links": len(links)}
+              "entity_links": len(links), "strategic_discovery_evidence": len(discovery_evidence),
+              "expired_peer_pattern_releases": len(expired_peer_releases)}
     if dry_run:
         return result
 
@@ -165,8 +175,34 @@ def run_retention(session: Session, dry_run: bool = True, days: int = None, sign
         for row in session.exec(select(Transaction).where(Transaction.transaction_id.in_(chunk))).all():
             session.delete(row)
         session.commit()
-    for row in [*signals, *access, *staff, *media, *links]:
+    for row in [*signals, *access, *staff, *media, *links, *discovery_evidence, *expired_peer_releases]:
         session.delete(row)
+    session.flush()
+
+    # Recompute aggregate support after pseudonymous contributor evidence expires. Retire
+    # stale patterns rather than leaving a candidate status whose evidence has been erased.
+    min_accounts = max(5, int(os.getenv("STRATEGIC_INTEL_PATTERN_MIN_ACCOUNTS", "5")))
+    min_days = max(2, int(os.getenv("STRATEGIC_INTEL_PATTERN_MIN_DAYS", "2")))
+    for pattern in session.exec(select(DiscoveryPattern)).all():
+        evidence_tenant = (DiscoveryEvidence.tenant_id.is_(None) if pattern.tenant_id is None
+                           else DiscoveryEvidence.tenant_id == pattern.tenant_id)
+        evidence_rows = session.exec(select(DiscoveryEvidence.observed_at).where(
+            DiscoveryEvidence.pattern_key == pattern.pattern_key, evidence_tenant)).all()
+        distinct_tokens = session.exec(select(DiscoveryEvidence.account_token).where(
+            DiscoveryEvidence.pattern_key == pattern.pattern_key, evidence_tenant)).all()
+        observed_days = session.exec(select(DiscoveryEvidence.observed_day).where(
+            DiscoveryEvidence.pattern_key == pattern.pattern_key, evidence_tenant)).all()
+        if not evidence_rows:
+            session.delete(pattern)
+            continue
+        pattern.observations = len(evidence_rows)
+        pattern.distinct_accounts = len(set(distinct_tokens))
+        pattern.active_days = len(set(observed_days))
+        pattern.first_seen = min(str(value) for value in evidence_rows)
+        pattern.last_seen = max(str(value) for value in evidence_rows)
+        pattern.status = "CANDIDATE" if (pattern.distinct_accounts >= min_accounts
+                                         and pattern.active_days >= min_days) else "OBSERVED"
+        session.add(pattern)
     session.commit()
     logger.info("Retention purge removed %d transactions and %d session signal batches", len(purge), len(signals))
     return result

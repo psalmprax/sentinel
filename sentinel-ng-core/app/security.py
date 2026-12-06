@@ -325,7 +325,8 @@ ADMIN_PREFIXES = (
 ADMIN_ALWAYS_PREFIXES = ("/v1/admin/api-keys", "/v1/admin/compliance/subject", "/v1/oauth/clients",
                          "/v1/admin/regulatory/export",
                          # Leads about named employees and their linked accounts: admins only, even to read.
-                         "/v1/insider-score", "/v1/insider-leads", "/v1/staff/")
+                         "/v1/insider-score", "/v1/insider-leads", "/v1/staff/",
+                         "/v1/admin/intelligence")
 
 
 def required_scope(method: str, path: str) -> Optional[str]:

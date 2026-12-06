@@ -69,12 +69,14 @@ from .lists_routes import router as lists_router  # noqa: E402
 from .intel_routes import (  # noqa: E402
     channel_router, compliance_router, consortium_router, integrations_router, session_router,
 )
+from .strategic_intelligence import router as strategic_intelligence_router  # noqa: E402
 from .model_routes import router as model_router  # noqa: E402
 from .config import APP_VERSION, ConfigurationError, assert_production_startup  # noqa: E402
 # Register every table with the metadata before init_db() runs create_all.
 from . import compliance, consortium, model_registry, payment_controls, session_intel  # noqa: E402,F401
 from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
 from . import shadow_replay  # noqa: E402,F401
+from . import strategic_intelligence  # noqa: E402,F401  (registers discovery and federation tables)
 from . import customer_profiles, funds_tracer, fx, sanctions, webhooks  # noqa: E402,F401  (filing profiles, recovery holds, rates, sanctions lists, webhooks)
 from .oauth2 import oauth2_service  # noqa: E402
 from .graph_store import graph_store as _graph_store  # noqa: E402
@@ -471,6 +473,7 @@ app.include_router(cases_router)
 app.include_router(audit_router)
 app.include_router(lists_router)
 app.include_router(session_router)
+app.include_router(strategic_intelligence_router)
 app.include_router(consortium_router)
 app.include_router(model_router)
 app.include_router(integrations_router)

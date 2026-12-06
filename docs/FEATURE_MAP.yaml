@@ -312,6 +312,82 @@ features:
       the unrun Go tests against PostgreSQL. The Helm stop hook has never run against a cluster, and no test
       upgrades a database with rows from 2.10.2.
 
+  - id: independent_pattern_discovery
+    name: Discover recurring anomalous behaviour combinations from prior account history
+    who: analyst
+    maturity: implemented
+    code: [sentinel-ng-core/app/strategic_intelligence.py, sentinel-ng-core/app/decisioning.py, sentinel-ng-core/app/rules_engine.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_strategic_scoring_is_opt_in_until_bank_calibration
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_novelty_abstains_until_minimum_history
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_novelty_uses_only_prior_account_history_and_robust_amount_deviation
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_discovery_pseudonymises_accounts_and_promotes_only_after_k_accounts_and_days
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_discovery_does_not_store_account_evidence_without_hmac_key
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_discovery_records_at_most_one_contribution_per_account_pattern_day
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_assessment_emits_explainable_novel_pattern_reason
+    limits: >-
+      Requires STRATEGIC_INTEL_HMAC_KEY for persistent pseudonymous discovery evidence. The first release
+      aggregates a bounded feature vocabulary; the scoring rule is opt-in by default until candidates and thresholds are calibrated on each bank's labelled traffic.
+
+  - id: behavioural_device_intelligence
+    name: Compare multiple app sessions and device reuse against tenant-local customer history
+    who: analyst
+    maturity: implemented
+    code: [sentinel-ng-core/app/strategic_intelligence.py, sentinel-ng-core/app/session_intel.py, sentinel-ng-core/app/decisioning.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_session_anomaly_requires_prior_sessions_and_multiple_metric_deviations
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_device_network_uses_sdk_session_device_id_when_transaction_has_none
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_shared_device_and_temporal_fan_in_are_detected_within_tenant
+    limits: >-
+      Requires at least eight distinct historical sessions or four accounts on a device. Shared devices are
+      legitimate in some contexts; the scoring rule is opt-in by default and reason weights need validation against labelled bank traffic.
+
+  - id: temporal_graph_discovery
+    name: Detect short-window fan-in, fan-out, pass-through and transfer-loop motifs
+    who: analyst
+    maturity: implemented
+    code: [sentinel-ng-core/app/strategic_intelligence.py, sentinel-ng-core/app/graph_store.py, sentinel-ng-core/app/decisioning.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_shared_device_and_temporal_fan_in_are_detected_within_tenant
+    limits: >-
+      Uses bounded tenant-local graph queries and trusted server-ingestion time. Motif thresholds are initial
+      heuristics, not calibrated fraud probabilities; the scoring rule is opt-in by default and no cross-bank raw graph is constructed.
+
+  - id: privacy_preserving_interbank_patterns
+    name: Exchange signed, k-suppressed and Laplace-noised aggregate pattern counts
+    who: operator
+    maturity: implemented
+    code: [sentinel-ng-core/app/strategic_intelligence.py, sentinel-ng-core/app/federation_psi.py, sentinel-ng-core/app/tenancy.py, sentinel-ng-core/app/compliance.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_daily_federation_export_is_idempotent_k_suppressed_and_signed
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_federation_ingest_verifies_peer_signature_and_rejects_replay
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_federated_pattern_signal_requires_two_independent_peers
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_cumulative_privacy_budget_blocks_repeated_daily_releases
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_federation_peer_schema_requires_privacy_metadata_and_rejects_extra_pattern_fields
+      - core_python: sentinel-ng-core/tests/test_strategic_intelligence.py::test_federation_admin_requires_platform_credential_and_admin_scope
+    limits: >-
+      Raw account and transaction identifiers are not exchanged. Each pseudonymous account contributes to at
+      most one pattern per release. This is not a formal end-to-end differential-privacy certification; candidate
+      selection and deployment configuration require independent privacy review and mutually authenticated TLS.
+
+  - id: adversarial_benchmarking
+    name: Stress-test fraud scoring under deterministic attacker adaptations at equal alert budget
+    who: operator
+    maturity: implemented
+    code: [sentinel-ng-core/app/adversarial_benchmark.py, sentinel-ng-core/scripts/adversarial_benchmark.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_adversarial_benchmark.py::test_freeze_dataset_creates_disjoint_chronological_holdout
+      - core_python: sentinel-ng-core/tests/test_adversarial_benchmark.py::test_attack_transformations_are_deterministic_and_do_not_mutate_source
+      - core_python: sentinel-ng-core/tests/test_adversarial_benchmark.py::test_amount_fragmentation_conserves_value_and_labels
+      - core_python: sentinel-ng-core/tests/test_adversarial_benchmark.py::test_fragmented_holdout_is_evaluated_once_per_original_payment
+      - core_python: sentinel-ng-core/tests/test_adversarial_benchmark.py::test_run_suite_is_reproducible_and_reports_every_scenario
+      - core_python: sentinel-ng-core/tests/test_adversarial_benchmark.py::test_invalid_scores_and_alert_budget_are_rejected
+      - core_python: sentinel-ng-core/tests/test_adversarial_benchmark.py::test_challenger_is_ranked_at_exact_incumbent_alert_budget
+      - core_python: sentinel-ng-core/tests/test_adversarial_benchmark.py::test_holdout_transformations_never_move_rows_back_into_training_or_embargo
+    limits: >-
+      Transformations are reproducible stress tests, not independent evidence of real-world rates. Each live
+      scenario needs a freshly reset, disposable environment and a frozen, labelled holdout dataset.
+
   - id: nibss_integration
     name: NIBSS BVN and NIP checks
     who: integrator
