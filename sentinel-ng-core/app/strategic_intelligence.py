@@ -760,18 +760,26 @@ def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
             index = end
         roc_auc = (positive_rank_sum - positives * (positives + 1) / 2.0) / (positives * negatives)
 
-    probability_scores = [min(1.0, max(0.0, float(score) / 100.0
-                                      if max(clean_scores) > 1.0 else float(score)))
-                         for score in clean_scores]
-    brier = sum((probability_scores[i] - labels[i]) ** 2 for i in range(len(labels))) / len(labels)
-    bins = [[] for _ in range(10)]
-    for probability, label in zip(probability_scores, labels):
-        bins[min(9, int(probability * 10))].append((probability, label))
-    ece = sum(
-        len(bucket) / len(labels) *
-        abs(sum(p for p, _ in bucket) / len(bucket) - sum(y for _, y in bucket) / len(bucket))
-        for bucket in bins if bucket
-    )
+    # A risk-point score is ordinal unless the producer explicitly calibrates it.
+    # Do not fabricate probability semantics by dividing an arbitrary 0-100 score.
+    is_probability_scale = all(0.0 <= float(score) <= 1.0 for score in clean_scores)
+    if is_probability_scale:
+        probability_scores = [float(score) for score in clean_scores]
+        brier = sum((probability_scores[i] - labels[i]) ** 2
+                    for i in range(len(labels))) / len(labels)
+        bins = [[] for _ in range(10)]
+        for probability, label in zip(probability_scores, labels):
+            bins[min(9, int(probability * 10))].append((probability, label))
+        ece = sum(
+            len(bucket) / len(labels) *
+            abs(sum(p for p, _ in bucket) / len(bucket) - sum(y for _, y in bucket) / len(bucket))
+            for bucket in bins if bucket
+        )
+        calibration_status = "PROBABILITY_SCALE"
+    else:
+        brier = None
+        ece = None
+        calibration_status = "UNAVAILABLE_NON_PROBABILITY_SCORES"
 
     return {
         "n": len(labels), "alerts": k, "true_positives": tp, "false_positives": fp,
@@ -784,5 +792,6 @@ def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
         "roc_auc": roc_auc,
         "brier_score": brier,
         "expected_calibration_error_10_bins": ece,
+        "calibration_status": calibration_status,
     }
 
