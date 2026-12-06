@@ -373,11 +373,17 @@ class ConsortiumService:
             from datetime import timezone
             period = _now().strftime("%Y-%m")
             release_id = f"confirmed-fraud-risk-score:{period}"
+            # One bounded contribution per receiving account, not per payment. This
+            # limits repeated-transaction domination and defines the DP unit as an
+            # account-level cohort contribution.
+            from .models import Transaction
             scores = session.exec(
-                select(RiskAssessment.risk_score)
+                select(func.avg(RiskAssessment.risk_score))
                 .join(InvestigationReport, InvestigationReport.transaction_id == RiskAssessment.transaction_id)
+                .join(Transaction, Transaction.transaction_id == RiskAssessment.transaction_id)
                 .where(InvestigationReport.status == "REVERSED_BY_ANALYST")
-                .order_by(RiskAssessment.id.desc()).limit(2000)
+                .group_by(Transaction.receiver_id)
+                .limit(2000)
             ).all()
             tenant_id = current_tenant() or self.member_id
             aggregate = budgeted_privacy_release(
