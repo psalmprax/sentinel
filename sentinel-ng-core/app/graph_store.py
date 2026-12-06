@@ -18,6 +18,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Set
 
+from sqlalchemy import Index, text
 from sqlmodel import Field, SQLModel, select
 
 logger = logging.getLogger("sentinel.graph_store")
@@ -27,9 +28,12 @@ logger = logging.getLogger("sentinel.graph_store")
 class GraphEdge(SQLModel, table=True):
     """A persisted directed transaction edge (sender → receiver)."""
     __tablename__ = "graph_edge"
+    # Transaction IDs are unique within a bank, not globally across all banks.
+    __table_args__ = (Index("uq_graph_edge_tenant_transaction",
+                            text("coalesce(tenant_id, '')"), "transaction_id", unique=True),)
 
     id: Optional[int] = Field(default=None, primary_key=True)
-    transaction_id: str = Field(unique=True, index=True)
+    transaction_id: str = Field(index=True)
     sender: str = Field(index=True)
     receiver: str = Field(index=True)
     amount: float
