@@ -330,7 +330,7 @@ def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
                 index_elements=["tenant_id", "period"]))
         elif dialect == "sqlite":
             from sqlalchemy.dialects.sqlite import insert as dialect_insert
-            session.execute(dialect_insert(PrivacyBudgetAccount).values(**values).on_conflict_do_nothing(
+            session.execute(dialect_insert(PrivacyBudgetAccount).values(**account_values).on_conflict_do_nothing(
                 index_elements=["tenant_id", "period"]))
         else:
             session.add(PrivacyBudgetAccount(**account_values))
