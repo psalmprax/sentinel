@@ -65,7 +65,7 @@ class RobustNoveltyDetector:
                     continue
                 center = statistics.median(values)
                 mad = statistics.median(abs(v - center) for v in values)
-                scale = max(1.4826 * mad, abs(center) * 1e-6, 1e-9)
+                scale = max(1.4826 * mad, abs(center) * 1e-3, 0.05)
                 self._stats[key] = (center, scale)
         return self
 
