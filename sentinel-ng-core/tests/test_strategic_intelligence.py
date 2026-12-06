@@ -102,7 +102,7 @@ def test_privacy_release_never_discloses_exact_cohort_size():
     result = privacy_preserving_cohort_release([0.2] * 37, epsilon=1)
     assert result["released"]
     assert "count" not in result
-    assert result["cohort_size_band"] == "20-49"
+    assert "cohort_size_band" not in result
 
 
 def test_frozen_adversarial_fixture_compares_models_at_equal_alert_budget():
