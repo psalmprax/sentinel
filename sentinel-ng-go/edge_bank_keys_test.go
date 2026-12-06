@@ -308,6 +308,15 @@ func checkMigration(t *testing.T, db *gorm.DB) {
 			t.Fatalf("%s: not adopted by bank-a", tbl.table)
 		}
 	}
+	for _, required := range []string{
+		"idx_risk_assessments_tenant_transaction",
+		"idx_edge_outbox_pending",
+		"idx_edge_rescore_pending",
+	} {
+		if !hasIndex(db, required) {
+			t.Fatalf("migration did not create required tenant-scoped index %s", required)
+		}
+	}
 	if !hasIndex(db, "custom_transactions_amount") {
 		t.Fatal("an index the models don't define was lost")
 	}
@@ -373,6 +382,55 @@ func postgresDB(t *testing.T) *gorm.DB {
 		}
 	})
 	return db
+}
+
+
+// Registry ownership is authoritative: a single registered bank cannot adopt unknown rows into a different bank.
+func TestLegacyAdoptionMustMatchTheRegisteredBankOnSQLite(t *testing.T) {
+	db := sqliteDB(t, "legacy-registered-bank")
+	legacyTables(t, db)
+	if err := db.Exec(`CREATE TABLE bank (id integer PRIMARY KEY, bank_code varchar(64) NOT NULL UNIQUE)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO bank (id, bank_code) VALUES (1, 'bank-a')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateEdgeTables(db, "bank-b", "adopt"); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("legacy rows registered to bank-a must not be assigned to bank-b: %v", err)
+	}
+	if states(t, db)["transactions"] != "legacy" {
+		t.Fatal("the schema changed after refusing adoption for a different registered bank")
+	}
+	if err := migrateEdgeTables(db, "bank-a", "adopt"); err != nil {
+		t.Fatalf("the registered bank should be able to make the explicit single-bank adoption: %v", err)
+	}
+}
+
+func TestSQLiteMigrationRefusesUniqueConstraintsWithoutDroppingThem(t *testing.T) {
+	db := sqliteDB(t, "legacy-unique")
+	legacyTables(t, db)
+	if err := db.Exec(`DROP TABLE risk_assessments`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TABLE risk_assessments (
+		id integer PRIMARY KEY AUTOINCREMENT,
+		created_at datetime, updated_at datetime, deleted_at datetime,
+		transaction_id varchar(128) UNIQUE, risk_score real, risk_level varchar(32)
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO risk_assessments (transaction_id, risk_score, risk_level) VALUES ('UNIQUE-1', 10, 'LOW')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateEdgeTables(db, "bank-a", "adopt"); err == nil || !strings.Contains(err.Error(), "UNIQUE") {
+		t.Fatalf("a table-level UNIQUE constraint must be refused, not silently discarded: %v", err)
+	}
+	if states(t, db)["transactions"] != "legacy" {
+		t.Fatal("the failed unique-constraint migration did not roll back earlier table rebuilds")
+	}
+	if err := db.Exec(`INSERT INTO risk_assessments (transaction_id) VALUES ('UNIQUE-1')`).Error; err == nil {
+		t.Fatal("the original UNIQUE constraint was lost")
+	}
 }
 
 func TestTablesFromBefore2103AreMigratedOnSQLite(t *testing.T) {
