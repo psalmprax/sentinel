@@ -846,6 +846,27 @@ async def score_transaction(request: Request, response: Response, payload: Trans
                 hold = _payment_hold_service.add_hold(session, txn, decision.score,
                                                       reason=",".join(r["code"] for r in decision.reasons[:5]))
             session.flush()
+            # Preserve structured detector evidence independently of the mutable
+            # assessment summary. These rows commit atomically with the decision.
+            from .strategic_intelligence import StrategicEvidenceRecord
+            evidence_rows = []
+            for reason_index, reason in enumerate(decision.reasons):
+                evidence = reason.get("evidence")
+                if not isinstance(evidence, dict) or not evidence:
+                    continue
+                evidence_rows.append(StrategicEvidenceRecord(
+                    assessment_id=assessment.id,
+                    transaction_id=txn_id,
+                    reason_index=reason_index,
+                    reason_code=str(reason.get("code") or "UNKNOWN")[:64],
+                    points=float(reason.get("points") or 0.0),
+                    detector_version=str(evidence.get("detector") or "unknown")[:64],
+                    evidence_json=json.dumps(evidence, sort_keys=True, ensure_ascii=False),
+                    recorded_at=txn.scored_at,
+                ))
+            if evidence_rows:
+                session.add_all(evidence_rows)
+                session.flush()
             hold_data = _payment_hold_service._to_dict(hold) if hold else None
         except IntegrityError:
             session.rollback()
