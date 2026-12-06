@@ -394,6 +394,7 @@ class ConsortiumService:
                 .join(Transaction, Transaction.transaction_id == RiskAssessment.transaction_id)
                 .where(InvestigationReport.status == "REVERSED_BY_ANALYST")
                 .group_by(Transaction.receiver_id)
+                .order_by(Transaction.receiver_id)
                 .limit(2000)
             ).all()
             tenant_id = current_tenant() or self.member_id
@@ -444,9 +445,12 @@ class ConsortiumService:
 
         generated_raw = str(body.get("generated_at") or "")
         try:
-            generated_at = datetime.fromisoformat(generated_raw.replace("Z", "+00:00")).astimezone(timezone.utc)
+            parsed_generated_at = datetime.fromisoformat(generated_raw.replace("Z", "+00:00"))
+            if parsed_generated_at.tzinfo is None or parsed_generated_at.utcoffset() is None:
+                raise ValueError("timezone offset is required")
+            generated_at = parsed_generated_at.astimezone(timezone.utc)
         except (TypeError, ValueError):
-            raise PermissionError("Signed consortium feed has no valid generated_at timestamp")
+            raise PermissionError("Signed consortium feed has no valid timezone-aware generated_at timestamp")
         now = _now()
         if generated_at > now + timedelta(minutes=5):
             raise PermissionError("Signed consortium feed timestamp is too far in the future")
@@ -457,15 +461,52 @@ class ConsortiumService:
         if not feed_id or len(feed_id) > 128:
             raise PermissionError("Signed consortium feed has an invalid feed_id")
         body_digest = hashlib.sha256(canonical(body)).hexdigest()
+        receipt_values = {
+            "reporter": member, "feed_id": feed_id,
+            "generated_at": generated_at.isoformat(), "body_digest": body_digest,
+            "received_at": _now().isoformat(),
+        }
+        dialect = session.get_bind().dialect.name
+        receipt_created = False
+        if dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+            inserted = session.execute(
+                dialect_insert(ConsortiumFeedReceipt).values(**receipt_values)
+                .on_conflict_do_nothing(index_elements=["reporter"])
+            )
+            receipt_created = inserted.rowcount == 1
+        elif dialect == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+            inserted = session.execute(
+                dialect_insert(ConsortiumFeedReceipt).values(**receipt_values)
+                .on_conflict_do_nothing(index_elements=["reporter"])
+            )
+            receipt_created = inserted.rowcount == 1
+        else:
+            existing = session.exec(select(ConsortiumFeedReceipt).where(
+                ConsortiumFeedReceipt.reporter == member).with_for_update()).first()
+            if existing is None:
+                session.add(ConsortiumFeedReceipt(**receipt_values))
+                session.flush()
+                receipt_created = True
+
+        # Lock/read after insert-if-absent. Concurrent first feeds therefore converge on
+        # one receipt row; concurrent updates serialize and the later timestamp wins.
         receipt = session.exec(select(ConsortiumFeedReceipt).where(
             ConsortiumFeedReceipt.reporter == member).with_for_update()).first()
-        if receipt:
+        if receipt is None:
+            session.rollback()
+            raise RuntimeError("Unable to initialise consortium feed receipt")
+        if not receipt_created:
             if receipt.feed_id == feed_id and receipt.body_digest == body_digest:
                 return {"member": member, "replayed": True, "added": 0, "updated": 0,
                         "skipped": 0, "removed": 0}
             try:
                 last_generated = datetime.fromisoformat(
-                    receipt.generated_at.replace("Z", "+00:00")).astimezone(timezone.utc)
+                    receipt.generated_at.replace("Z", "+00:00"))
+                if last_generated.tzinfo is None or last_generated.utcoffset() is None:
+                    raise ValueError("stored feed timestamp has no timezone")
+                last_generated = last_generated.astimezone(timezone.utc)
             except (TypeError, ValueError):
                 last_generated = datetime.min.replace(tzinfo=timezone.utc)
             if generated_at <= last_generated:
@@ -474,12 +515,7 @@ class ConsortiumService:
             receipt.generated_at = generated_at.isoformat()
             receipt.body_digest = body_digest
             receipt.received_at = _now().isoformat()
-            session.add(receipt)
-        else:
-            session.add(ConsortiumFeedReceipt(
-                reporter=member, feed_id=feed_id, generated_at=generated_at.isoformat(),
-                body_digest=body_digest, received_at=_now().isoformat(),
-            ))
+        session.add(receipt)
 
         added = updated = skipped = removed = 0
         current = set()
