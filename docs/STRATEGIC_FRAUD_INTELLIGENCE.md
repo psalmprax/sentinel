@@ -100,6 +100,21 @@ not a blanket privacy certification. A privacy review must define the privacy un
 adjacency relation, composition across all releases, retention, key management and
 whether the coarse cohort-size band is acceptable for the bank's threat model.
 
+## Drift operations
+
+The existing `GET /v1/admin/drift/status` continues to report champion-model feature
+drift. The strategic detector feature family has a separate pull-based report at
+`GET /v1/admin/drift/strategic`. It compares a prior 90-day reference window
+(excluding the latest seven days) with the latest seven-day serving window, using
+the same log-amount, cyclic-hour and channel-rarity feature definitions used by the
+novelty detector. Both windows require at least 30 rows; otherwise the endpoint
+returns `INSUFFICIENT_HISTORY`.
+
+This endpoint is tenant-scoped and advisory. It does not change detector thresholds,
+disable models, or alter payment decisions. It is an on-demand report; deployments
+must schedule collection/alerting through their monitoring system if continuous
+operational alerts are required.
+
 ## Evaluation dataset contract
 
 The default fixture is synthetic and is strictly a pipeline smoke test. Never use it
