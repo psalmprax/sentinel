@@ -812,6 +812,14 @@ def graph_motif_corroboration(code: str, existing_reason_codes: set[str]) -> Lis
     return sorted(required.intersection(existing_reason_codes))
 
 
+def graph_motif_score(code: str, mode: str, existing_reason_codes: set[str]) -> Tuple[int, List[str]]:
+    """Topology-only events are evidence leads; only independently corroborated motifs score."""
+    corroborators = graph_motif_corroboration(code, existing_reason_codes)
+    proposed = (12 if code in {"RECIPROCAL_TRANSFER", "TEMPORAL_CLOSED_CYCLE"}
+                else 6 if code == "TEMPORAL_RAPID_PASS_THROUGH" else 8)
+    return (proposed if mode == "score" and corroborators else 0), corroborators
+
+
 def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Dict[str, Any],
                                  signals: Optional[Dict[str, Any]], inflow: bool,
                                  rules: Optional[Dict[str, Any]] = None,
@@ -1008,13 +1016,11 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             if (signal.code == "TEMPORAL_RAPID_PASS_THROUGH"
                     and float(txn.amount or 0.0) < float(rules.get("pass_through_min_amount", 50_000))):
                 continue
-            corroborating_codes = graph_motif_corroboration(signal.code, existing_reason_codes)
-            points = (12 if signal.code in {"RECIPROCAL_TRANSFER", "TEMPORAL_CLOSED_CYCLE"}
-                      else 6 if signal.code == "TEMPORAL_RAPID_PASS_THROUGH" else 8)
             # Topology alone is only a lead. Shops, utilities and payroll hubs naturally
             # produce fan-in; even score mode requires a separate existing fraud signal.
-            if graph_mode == "shadow" or not corroborating_codes:
-                points = 0
+            points, corroborating_codes = graph_motif_score(
+                signal.code, graph_mode, existing_reason_codes
+            )
             out.append(_reason(signal.code, points,
                                detail=f"Recent transaction neighbourhood found {signal.code.lower()} "
                                       f"({signal.count} distinct linked counterparties/edges).",
