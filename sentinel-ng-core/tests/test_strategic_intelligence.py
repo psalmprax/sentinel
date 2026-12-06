@@ -448,6 +448,12 @@ def test_benchmark_reports_ranking_and_calibration_metrics():
     assert result["brier_score"] == pytest.approx(0.1875)
     assert 0 <= result["expected_calibration_error_10_bins"] <= 1
 
+    risk_points = adversarial_metrics([1, 0], [90, 10], alert_budget=1)
+    assert risk_points["average_precision"] == 1.0
+    assert risk_points["brier_score"] is None
+    assert risk_points["expected_calibration_error_10_bins"] is None
+    assert risk_points["calibration_status"] == "UNAVAILABLE_NON_PROBABILITY_SCORES"
+
 
 def test_consortium_hmac_rotation_keeps_active_and_previous_keys(monkeypatch):
     monkeypatch.setenv("CONSORTIUM_MEMBER_ID", "bank-a")
