@@ -105,6 +105,30 @@ def test_privacy_release_never_discloses_exact_cohort_size():
     assert "cohort_size_band" not in result
 
 
+def test_benchmark_bootstrap_intervals_are_paired_and_reproducible():
+    import importlib.util
+    benchmark_path = Path(__file__).parents[2] / "scripts" / "run_strategic_benchmark.py"
+    spec = importlib.util.spec_from_file_location("sentinel_strategic_benchmark", benchmark_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    records = [
+        {"label": label, "baseline_score": baseline, "candidate_score": candidate}
+        for label, baseline, candidate in [
+            (1, 0.9, 0.95), (0, 0.8, 0.2), (1, 0.7, 0.8),
+            (0, 0.4, 0.3), (1, 0.3, 0.7), (0, 0.1, 0.1),
+        ]
+    ]
+    first = module.bootstrap_delta_intervals(records, 0.33, replicates=100, seed=7)
+    second = module.bootstrap_delta_intervals(records, 0.33, replicates=100, seed=7)
+    assert first == second
+    assert first["method"] == "paired_case_bootstrap_percentile"
+    assert first["delta"]["precision"]["valid_replicates"] == 100
+    assert first["delta"]["precision"]["lower_95"] is not None
+    with pytest.raises(ValueError):
+        module.bootstrap_delta_intervals(records, 0.33, replicates=10)
+
+
 def test_synthetic_campaign_lab_covers_attacks_and_benign_negative_control():
     import importlib.util
     campaign_path = Path(__file__).parents[2] / "scripts" / "run_strategic_campaigns.py"
