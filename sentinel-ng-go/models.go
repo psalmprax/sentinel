@@ -12,7 +12,7 @@ import (
 
 // Transaction is the edge ledger of every transaction scored by this service.
 type Transaction struct {
-	TenantID          string    `json:"-" gorm:"primaryKey;size:64"`
+	TenantID          string    `json:"-" gorm:"primaryKey;not null;size:64"`
 	TransactionID     string    `json:"transaction_id" gorm:"primaryKey;size:128"`
 	Amount            float64   `json:"amount"`
 	Currency          string    `json:"currency" gorm:"size:8"`
@@ -32,7 +32,7 @@ type Transaction struct {
 
 // AccountProfile is the sender's behavioural baseline.
 type AccountProfile struct {
-	TenantID              string  `json:"-" gorm:"primaryKey;size:64"`
+	TenantID              string  `json:"-" gorm:"primaryKey;not null;size:64"`
 	AccountID             string  `json:"account_id" gorm:"primaryKey;size:128"`
 	Status                string  `json:"status"` // ACTIVE, FROZEN, UNDER_INVESTIGATION
 	TotalDepositVolume    float64 `json:"total_deposit_volume"`
@@ -45,7 +45,7 @@ type AccountProfile struct {
 
 // MerchantProfile tracks per-receiver daily volume.
 type MerchantProfile struct {
-	TenantID        string  `json:"-" gorm:"primaryKey;size:64"`
+	TenantID        string  `json:"-" gorm:"primaryKey;not null;size:64"`
 	MerchantID      string  `json:"merchant_id" gorm:"primaryKey;size:128"`
 	BusinessName    string  `json:"business_name"`
 	DailyVolume     float64 `json:"daily_volume"`
@@ -58,8 +58,8 @@ type MerchantProfile struct {
 // RiskAssessment is the edge scoring result.
 type RiskAssessment struct {
 	gorm.Model
-	TenantID          string  `json:"-" gorm:"size:64;not null;index"`
-	TransactionID     string  `json:"transaction_id" gorm:"index;size:128"`
+	TenantID          string  `json:"-" gorm:"size:64;not null;index:idx_risk_assessments_tenant_transaction,priority:1"`
+	TransactionID     string  `json:"transaction_id" gorm:"size:128;index:idx_risk_assessments_tenant_transaction,priority:2"`
 	RiskScore         float64 `json:"risk_score"`
 	RiskLevel         string  `json:"risk_level"`
 	RecommendedAction string  `json:"recommended_action"`
