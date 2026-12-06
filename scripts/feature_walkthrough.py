@@ -132,6 +132,8 @@ def _scam(w):
                 receiver_id=uid("PAYEE"))
     found = [c for c in codes(r) if "SCAM" in c or "INVESTMENT" in c]
     check(found, f"no scam reason among {sorted(codes(r))}")
+    check(r.get("customer_warning") and r["customer_warning"].get("scam_type") == "INVESTMENT",
+          "a specific guaranteed-return investment narrative must warn the customer even when the score is approved")
     return {"action": r["recommended_action"], "scam_reasons": found, "customer_warning": r.get("customer_warning")}
 
 
