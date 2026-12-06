@@ -400,6 +400,45 @@ def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
 
 
 
+def population_stability_index(reference: Sequence[float], current: Sequence[float],
+                               *, bins: int = 10, min_rows: int = 30) -> Dict[str, object]:
+    """Local feature-drift monitor; never shares raw values or uses drift as a fraud verdict."""
+    ref = [_finite(value) for value in reference]
+    cur = [_finite(value) for value in current]
+    ref = [value for value in ref if value is not None]
+    cur = [value for value in cur if value is not None]
+    if bins < 2:
+        raise ValueError("bins must be at least 2")
+    minimum = max(5, int(min_rows))
+    if len(ref) < minimum or len(cur) < minimum:
+        return {"available": False, "reason": "INSUFFICIENT_DRIFT_HISTORY",
+                "psi": None, "status": "UNRESOLVED"}
+    low, high = min(ref), max(ref)
+    if math.isclose(low, high):
+        width = max(abs(low) * 0.1, 0.05)
+        low, high = low - width, high + width
+    boundaries = [low + (high - low) * i / bins for i in range(1, bins)]
+
+    def distribution(values: Sequence[float]) -> List[float]:
+        counts = [0] * bins
+        for value in values:
+            bucket = sum(value > boundary for boundary in boundaries)
+            counts[min(bins - 1, bucket)] += 1
+        total = len(values)
+        return [count / total for count in counts]
+
+    expected = distribution(ref)
+    actual = distribution(cur)
+    smoothing = 1e-6
+    psi = sum(
+        (observed - baseline) * math.log((observed + smoothing) / (baseline + smoothing))
+        for baseline, observed in zip(expected, actual)
+    )
+    status = "HIGH_DRIFT" if psi >= 0.25 else "WARNING" if psi >= 0.10 else "STABLE"
+    return {"available": True, "psi": round(float(psi), 6), "status": status,
+            "bins": bins, "reference_rows": len(ref), "current_rows": len(cur)}
+
+
 def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
                         alert_budget: Optional[int] = None) -> Dict[str, object]:
     """Evaluate rankings and calibration on a frozen labelled holdout.
