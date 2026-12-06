@@ -229,6 +229,7 @@ BACKFILLS = {
 
 def run_migrations() -> None:
     """Add any missing columns listed in ``ADDITIVE_COLUMNS``."""
+    prepare_legacy_tables(engine)
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
 
