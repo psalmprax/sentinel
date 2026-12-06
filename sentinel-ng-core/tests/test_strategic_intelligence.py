@@ -10,11 +10,13 @@ from app.migrations import prepare_legacy_tables
 from app.consortium import (ConsortiumService, ConsortiumFeedReceipt, ConsortiumIndicator,
                             ConsortiumDispute, ConsortiumAggregate, sign)
 from app.rules_engine import defaults, parse_value, validate_cross_field
+from app.session_intel import SessionSignalsIn
 
 from app.strategic_intelligence import (
     RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
     device_consistency, privacy_preserving_cohort_release, budgeted_privacy_release,
     PrivacyBudgetAccount, PrivacyBudgetRelease, PrivacyBudgetExceeded, population_stability_index, strategic_feature_drift,
+    detect_coached_payment_sequence,
     StrategicEvidenceRecord, install_strategic_evidence_guard,
 )
 
@@ -190,6 +192,53 @@ def test_temporal_graph_detects_three_account_closed_cycle():
     assert any(signal.code == "TEMPORAL_CLOSED_CYCLE" for signal in result)
 
 
+def test_attested_payment_sequence_requires_order_and_pressure_cue():
+    event_sequence = [
+        {"name": "PAYMENT_SCREEN_OPENED", "elapsed_ms": 0},
+        {"name": "BENEFICIARY_ADDED", "elapsed_ms": 1000},
+        {"name": "BENEFICIARY_DETAILS_ENTERED", "elapsed_ms": 4000},
+        {"name": "AUTHENTICATION_STARTED", "elapsed_ms": 8000},
+        {"name": "AUTHENTICATION_PASSED", "elapsed_ms": 12000},
+        {"name": "PAYMENT_SUBMITTED", "elapsed_ms": 15000},
+    ]
+    payload = SessionSignalsIn(
+        session_id="session-sequence-1", account_id="account-1",
+        signals={
+            "integrity": {"verified": True, "provider": "play_integrity",
+                          "app_recognized": True, "device_integrity": True},
+            "on_call": True, "event_sequence": event_sequence,
+        },
+    )
+    finding = detect_coached_payment_sequence(payload.signals.model_dump())
+    assert finding is not None
+    assert finding["detector"] == "session_attack_sequence_v1"
+    assert finding["flow_elapsed_ms"] == 14000
+    assert finding["matched_events"] == [
+        "BENEFICIARY_ADDED", "BENEFICIARY_DETAILS_ENTERED",
+        "AUTHENTICATION_STARTED", "AUTHENTICATION_PASSED", "PAYMENT_SUBMITTED",
+    ]
+    assert finding["pressure_indicators"] == ["ON_CALL"]
+    # The same client event sequence is not trusted without a verifier-issued verdict.
+    unverified = payload.signals.model_dump()
+    unverified["integrity"]["verified"] = False
+    assert detect_coached_payment_sequence(unverified) is None
+    # An ordinary sequence without a pressure/coaching cue is not promoted.
+    unpressured = payload.signals.model_dump()
+    unpressured["on_call"] = False
+    assert detect_coached_payment_sequence(unpressured) is None
+
+
+def test_session_event_schema_rejects_out_of_order_offsets_and_unknown_event_names():
+    base = {"session_id": "session-sequence-2", "account_id": "account-2"}
+    with pytest.raises(ValueError):
+        SessionSignalsIn(**{**base, "signals": {"event_sequence": [
+            {"name": "PAYMENT_SUBMITTED", "elapsed_ms": 10},
+            {"name": "BENEFICIARY_ADDED", "elapsed_ms": 5},
+        ]}})
+    with pytest.raises(ValueError):
+        SessionSignalsIn(**{**base, "signals": {"event_sequence": [
+            {"name": "RAW_ACCOUNT_NUMBER_TYPED", "elapsed_ms": 10},
+        ]}})
 def test_graph_motifs_are_advisory_without_independent_corroboration():
     from app.decisioning import graph_motif_score
     # A legitimate high-volume shop has fan-in but no separate fraud evidence.
@@ -459,10 +508,13 @@ def test_shadow_first_detector_modes_are_seeded_and_validated():
     assert rules["strategic_novelty_mode"] == "shadow"
     assert rules["strategic_device_mode"] == "shadow"
     assert rules["strategic_graph_mode"] == "shadow"
+    assert rules["strategic_sequence_mode"] == "shadow"
     validate_cross_field(rules)
     assert parse_value("strategic_graph_mode", "score") == "score"
     with pytest.raises(ValueError):
         validate_cross_field({**rules, "strategic_graph_mode": "automatic"})
+    with pytest.raises(ValueError):
+        validate_cross_field({**rules, "strategic_sequence_mode": "automatic"})
 
 def test_consortium_feed_uses_previous_signing_key_and_rejects_replay(monkeypatch):
     engine = create_engine("sqlite://")
