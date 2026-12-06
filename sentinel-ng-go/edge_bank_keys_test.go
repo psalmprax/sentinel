@@ -433,6 +433,59 @@ func TestSQLiteMigrationRefusesUniqueConstraintsWithoutDroppingThem(t *testing.T
 	}
 }
 
+func TestSQLiteMigrationRefusesUnsupportedConstraints(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ddl  string
+		insert string
+		invalid string
+	}{
+		{
+			name: "check",
+			ddl: `CREATE TABLE merchant_profiles (
+				merchant_id varchar(128) PRIMARY KEY, daily_volume real CHECK(daily_volume >= 0),
+				volume_date varchar(16), volume_threshold real, status varchar(32)
+			)`,
+			insert: `INSERT INTO merchant_profiles (merchant_id, daily_volume, status) VALUES ('MER-OLD', 10, 'ACTIVE')`,
+			invalid: `INSERT INTO merchant_profiles (merchant_id, daily_volume) VALUES ('BAD', -1)`,
+		},
+		{
+			name: "foreign-key",
+			ddl: `CREATE TABLE merchant_profiles (
+				merchant_id varchar(128) PRIMARY KEY, daily_volume real, volume_date varchar(16),
+				volume_threshold real, status varchar(32),
+				FOREIGN KEY (merchant_id) REFERENCES transactions(transaction_id)
+			)`,
+			insert: `INSERT INTO merchant_profiles (merchant_id, daily_volume, status) VALUES ('MER-OLD', 10, 'ACTIVE')`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := sqliteDB(t, "legacy-constraint-"+tc.name)
+			legacyTables(t, db)
+			if err := db.Exec(`DROP TABLE merchant_profiles`).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec(tc.ddl).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec(tc.insert).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := migrateEdgeTables(db, "bank-a", "adopt"); err == nil {
+				t.Fatal("migration should refuse an unsupported SQLite constraint instead of dropping it")
+			}
+			if states(t, db)["transactions"] != "legacy" {
+				t.Fatal("the failed migration should roll back earlier table rebuilds")
+			}
+			if tc.invalid != "" {
+				if err := db.Exec(tc.invalid).Error; err == nil {
+					t.Fatal("the original CHECK constraint was lost")
+				}
+			}
+		})
+	}
+}
+
 func TestTablesFromBefore2103AreMigratedOnSQLite(t *testing.T) {
 	checkMigration(t, sqliteDB(t, "legacy"))
 }
