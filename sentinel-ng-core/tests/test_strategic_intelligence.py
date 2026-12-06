@@ -9,7 +9,7 @@ from app.consortium import ConsortiumService
 from app.strategic_intelligence import (
     RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
     device_consistency, privacy_preserving_cohort_release, budgeted_privacy_release,
-    PrivacyBudgetAccount, PrivacyBudgetRelease, PrivacyBudgetExceeded,
+    PrivacyBudgetAccount, PrivacyBudgetRelease, PrivacyBudgetExceeded, population_stability_index,
 )
 
 
@@ -161,6 +161,16 @@ def test_consortium_hmac_rotation_keeps_active_and_previous_keys(monkeypatch):
     assert [key_id for key_id, _ in variants] == ["key-2026", "key-2025"]
     assert service.indicator("account", "1234567890") == variants[0][1]
     assert len({digest for _, digest in variants}) == 2
+
+def test_population_stability_index_abstains_then_detects_material_drift():
+    insufficient = population_stability_index([1, 2, 3], [100, 101, 102])
+    assert not insufficient["available"]
+    reference = [float(i) for i in range(100)]
+    stable = population_stability_index(reference, reference)
+    shifted = population_stability_index(reference, [float(i + 1000) for i in range(100)])
+    assert stable["available"] and stable["status"] == "STABLE"
+    assert shifted["status"] == "HIGH_DRIFT"
+    assert shifted["psi"] > stable["psi"]
 
 def test_persistent_graph_transaction_ids_are_unique_per_bank_not_globally():
     engine = create_engine("sqlite://")
