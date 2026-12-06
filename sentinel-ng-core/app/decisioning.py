@@ -827,7 +827,9 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             channel_key = str(channel or "").strip().lower()
             channel_rarity = math.log((cohort_size + 1.0) / (channel_counts.get(channel_key, 0) + 1.0))
             return {"log_amount": math.log1p(max(0.0, float(amount or 0.0))),
-                    "hour_of_day": hour, "channel_rarity": channel_rarity}
+                    "hour_sin": math.sin(2.0 * math.pi * hour / 24.0),
+                    "hour_cos": math.cos(2.0 * math.pi * hour / 24.0),
+                    "channel_rarity": channel_rarity}
         novelty = detector.score(current_features(txn.amount, txn.timestamp, txn.channel))
         if novelty.available and novelty.unusual_features and novelty.score >= 80:
             out.append(_reason("UNSUPERVISED_COHORT_NOVELTY", 8,
@@ -848,11 +850,11 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                 "integrity_failed": (integrity.get("device_integrity") is False
                                      or (integrity.get("verified") is True
                                          and integrity.get("app_recognized") is False)),
-                "rooted": bool((signals or {}).get("rooted")),
-                "emulator": bool((signals or {}).get("emulator")),
-                "automation": bool((signals or {}).get("automation")),
-                "remote_access": bool((signals or {}).get("remote_access")),
-                "screen_sharing": bool((signals or {}).get("screen_sharing")),
+                "rooted": (signals or {}).get("rooted") is True,
+                "emulator": (signals or {}).get("emulator") is True,
+                "automation": (signals or {}).get("automation") is True,
+                "remote_access": (signals or {}).get("remote_access") is True,
+                "screen_sharing": (signals or {}).get("screen_sharing") is True,
             }
             shared = 1
             if device_signals["device_token"]:
@@ -887,30 +889,36 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
     except Exception as exc:
         logger.warning("Device intelligence unavailable; abstaining: %s", exc)
 
-    # Rebuild a bounded temporal view from persisted, tenant-filtered graph edges. This makes
-    # discovery consistent across workers/restarts; the current payment is added only in memory.
+    # Query only the sender/receiver neighbourhood relevant to this payment. The former
+    # full-graph replay rebuilt counters by rescanning every accumulated edge and could
+    # approach O(E^2) on every score. These indexed, bounded queries feed an O(E) builder.
     try:
-        from .graph_store import tenant_graph
-        graph = TemporalFraudGraph(max_edges=20_000, window_seconds=7 * 86400)
-        # tenant_graph is the persistent, tenant-scoped graph cache shared by all scoring paths.
-        analyzer, graph_meta = tenant_graph(session, days=7)
-        for edge in analyzer.edges:
-            try:
-                stamp = datetime.fromisoformat(str(edge.timestamp).replace("Z", "+00:00"))
-                ts = stamp.timestamp()
-            except (TypeError, ValueError, OverflowError):
-                continue
-            graph.add(tenant_key, edge.sender, edge.receiver, ts, edge.transaction_id)
-        try:
-            current_ts = datetime.fromisoformat(str(txn.timestamp).replace("Z", "+00:00")).timestamp()
-        except (TypeError, ValueError, OverflowError):
-            current_ts = now().timestamp()
-        graph_signals = graph.add(tenant_key, txn.sender_id, txn.receiver_id, current_ts, txn.transaction_id)
+        from .graph_store import GraphEdge
+        edge_limit = max(100, min(20_000, int(__import__("os").getenv(
+            "STRATEGIC_GRAPH_EDGE_LIMIT", "5000"))))
+        graph_cutoff = (now() - timedelta(days=7)).isoformat()
+        relevant_edges = session.exec(
+            select(GraphEdge).where(
+                GraphEdge.created_at >= graph_cutoff,
+                or_(
+                    GraphEdge.receiver == txn.receiver_id,
+                    GraphEdge.sender == txn.sender_id,
+                    GraphEdge.receiver == txn.sender_id,
+                    GraphEdge.sender == txn.receiver_id,
+                ),
+            ).order_by(GraphEdge.created_at.desc()).limit(edge_limit)
+        ).all()
+        graph = TemporalFraudGraph(max_edges=edge_limit, window_seconds=7 * 86400)
+        graph.add_many(tenant_key, relevant_edges)
+        # Use server observation time for the candidate event; client timestamps can be
+        # stale or out of order and must not extend or reorder the intelligence window.
+        graph_signals = graph.add(tenant_key, txn.sender_id, txn.receiver_id,
+                                  now().timestamp(), txn.transaction_id)
         for signal in graph_signals:
             points = 12 if signal.code == "RECIPROCAL_TRANSFER" else 8
             out.append(_reason(signal.code, points,
-                               detail=f"Persistent seven-day transaction graph found {signal.code.lower()} "
-                                      f"({signal.count} linked edges)."))
+                               detail=f"Recent transaction neighbourhood found {signal.code.lower()} "
+                                      f"({signal.count} distinct linked counterparties/edges)."))
     except Exception as exc:
         logger.warning("Persistent temporal graph analysis unavailable; abstaining: %s", exc)
     return out
