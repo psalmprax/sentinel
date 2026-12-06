@@ -16,11 +16,10 @@
 suites:
   core_python:
     command: cd sentinel-ng-core && pytest -q
-    last_run: {date: 2026-12-06, where: local, commit: eef35f4,
-               result: "940 passed, 7 skipped; the one failure was this record's own commit check"}
+    last_run: {date: 2026-12-06, where: local, commit: dec26f8, result: "948 passed, 7 skipped"}
   walkthrough:
     command: python scripts/feature_walkthrough.py --url <core> --key <admin key>
-    last_run: {date: 2026-12-06, where: "local, fresh core on SQLite (development mode)", commit: eef35f4,
+    last_run: {date: 2026-12-06, where: "local, fresh core on SQLite (development mode)", commit: dec26f8,
                result: "16/16 steps passed"}
   go_edge:
     command: cd sentinel-ng-go && go test ./...
