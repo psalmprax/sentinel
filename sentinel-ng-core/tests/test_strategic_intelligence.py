@@ -1,0 +1,134 @@
+import json
+from pathlib import Path
+import pytest
+from sqlmodel import SQLModel, Session, create_engine, select
+from sqlalchemy.exc import IntegrityError
+from app.graph_store import GraphEdge
+
+from app.strategic_intelligence import (
+    RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
+    device_consistency, privacy_preserving_cohort_release, budgeted_privacy_release,
+    PrivacyBudgetAccount, PrivacyBudgetRelease, PrivacyBudgetExceeded,
+)
+
+
+def test_novelty_requires_sufficient_reference_and_detects_new_pattern():
+    detector = RobustNoveltyDetector(min_rows=10).fit([{"amount": 10 + i % 3, "velocity": 2} for i in range(20)])
+    assert detector.score({"amount": 10, "velocity": 2}).unusual_features == ()
+    result = detector.score({"amount": 500, "velocity": 2})
+    assert result.available and result.unusual_features == ("amount",)\n    assert result.score >= 80
+    unavailable = RobustNoveltyDetector(min_rows=10).fit([{"amount": 1}] * 4).score({"amount": 999})
+    assert not unavailable.available and unavailable.reason == "INSUFFICIENT_REFERENCE_HISTORY"
+
+
+def test_device_intelligence_uses_multiple_independent_signals():
+    result = device_consistency({"device_token": "new", "integrity_failed": True, "remote_access": True},
+                               known_account_devices={"old"}, device_account_count=6)
+    assert result.score >= 60
+    assert {"ACCOUNT_DEVICE_CHANGE", "DEVICE_INTEGRITY_FAILED", "REMOTE_ACCESS_ACTIVE"} <= set(result.reasons)
+
+
+def test_temporal_graph_is_tenant_isolated_and_finds_fan_in():
+    graph = TemporalFraudGraph()
+    found = []
+    for i in range(5):
+        found += graph.add("bank-a", f"payer-{i}", "mule", 1000 + i)
+    assert any(x.code == "TEMPORAL_FAN_IN" for x in found)
+    assert not graph.add("bank-b", "payer-x", "mule", 1006)
+
+
+def test_privacy_release_suppresses_small_groups_and_bounds_noisy_mean():
+    assert not privacy_preserving_cohort_release([0.2] * 5, epsilon=1)["released"]
+    result = privacy_preserving_cohort_release([0.2] * 30, epsilon=1, secret=b"test-secret")
+    assert result["released"] and 0 <= result["noisy_mean"] <= 1
+    with pytest.raises(ValueError):
+        privacy_preserving_cohort_release([0.2] * 30, epsilon=0)
+
+
+def test_adversarial_metrics_at_fixed_alert_budget():
+    result = adversarial_metrics([1, 0, 1, 0], [0.9, 0.8, 0.7, 0.1], alert_budget=2)
+    assert result["alerts"] == 2
+    assert result["true_positives"] == 2
+    assert result["false_positives"] == 0
+    assert result["recall"] == 1.0
+
+
+def _privacy_db():
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine, tables=[
+        PrivacyBudgetAccount.__table__, PrivacyBudgetRelease.__table__,
+    ])
+    return engine
+
+
+def test_privacy_budget_is_tenant_scoped_and_release_idempotent():
+    engine = _privacy_db()
+    with Session(engine) as session:
+        first = budgeted_privacy_release(session, "bank-a", "release-1", [0.2] * 30, epsilon=0.5)
+        replay = budgeted_privacy_release(session, "bank-a", "release-1", [0.9] * 30, epsilon=0.5)
+        other_bank = budgeted_privacy_release(session, "bank-b", "release-1", [0.3] * 30, epsilon=0.5)
+        assert first["released"] and replay["replayed"]
+        assert replay["noisy_mean"] == first["noisy_mean"]
+        assert other_bank["released"]
+        spent_a = session.exec(select(PrivacyBudgetAccount).where(
+            PrivacyBudgetAccount.tenant_id == "bank-a")).one()
+        spent_b = session.exec(select(PrivacyBudgetAccount).where(
+            PrivacyBudgetAccount.tenant_id == "bank-b")).one()
+        assert spent_a.epsilon_spent == pytest.approx(0.5)
+        assert spent_b.epsilon_spent == pytest.approx(0.5)
+    engine.dispose()
+
+
+def test_privacy_budget_rejects_overspend_and_does_not_charge_suppressed_cohort():
+    engine = _privacy_db()
+    with Session(engine) as session:
+        suppressed = budgeted_privacy_release(session, "bank-a", "small", [0.1] * 5, epsilon=0.5)
+        assert not suppressed["released"]
+        assert session.exec(select(PrivacyBudgetAccount)).first() is None
+        budgeted_privacy_release(session, "bank-a", "r1", [0.2] * 30, epsilon=1.5)
+        with pytest.raises(PrivacyBudgetExceeded):
+            budgeted_privacy_release(session, "bank-a", "r2", [0.2] * 30, epsilon=0.75)
+        account = session.exec(select(PrivacyBudgetAccount)).one()
+        assert account.epsilon_spent == pytest.approx(1.5)
+    engine.dispose()
+
+
+def test_privacy_release_never_discloses_exact_cohort_size():
+    result = privacy_preserving_cohort_release([0.2] * 37, epsilon=1)
+    assert result["released"]
+    assert "count" not in result
+    assert result["cohort_size_band"] == "20-49"
+
+
+def test_frozen_adversarial_fixture_compares_models_at_equal_alert_budget():
+    fixture = Path(__file__).parent / "fixtures" / "strategic_fraud_holdout_v1.json"
+    payload = json.loads(fixture.read_text(encoding="utf-8"))
+    records = payload["records"]
+    assert payload["synthetic"] is True
+    assert len(records) == 24
+    labels = [r["label"] for r in records]
+    budget = 6
+    baseline = adversarial_metrics(labels, [r["baseline_score"] for r in records], alert_budget=budget)
+    candidate = adversarial_metrics(labels, [r["candidate_score"] for r in records], alert_budget=budget)
+    assert candidate["true_positives"] > baseline["true_positives"]
+    assert candidate["alerts"] == baseline["alerts"] == budget
+
+
+def test_persistent_graph_transaction_ids_are_unique_per_bank_not_globally():
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine, tables=[GraphEdge.__table__])
+    with Session(engine) as session:
+        session.add_all([
+            GraphEdge(transaction_id="same-local-id", sender="a1", receiver="b1", amount=10,
+                      tenant_id="bank-a", timestamp="2026-01-01T00:00:00+00:00"),
+            GraphEdge(transaction_id="same-local-id", sender="a2", receiver="b2", amount=20,
+                      tenant_id="bank-b", timestamp="2026-01-01T00:00:00+00:00"),
+        ])
+        session.commit()
+        assert len(session.exec(select(GraphEdge)).all()) == 2
+        session.add(GraphEdge(transaction_id="same-local-id", sender="a3", receiver="b3", amount=30,
+                              tenant_id="bank-a", timestamp="2026-01-01T00:00:00+00:00"))
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+    engine.dispose()

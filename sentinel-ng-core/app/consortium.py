@@ -97,6 +97,19 @@ class ConsortiumIndicator(SQLModel, table=True):
     received_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
+
+class ConsortiumAggregate(SQLModel, table=True):
+    """Differentially private cohort statistic received from a signed consortium peer."""
+    __table_args__ = (UniqueConstraint("reporter", "release_id", "metric", name="uq_consortium_aggregate_release"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    reporter: str = Field(index=True, max_length=32)
+    release_id: str = Field(index=True, max_length=128)
+    metric: str = Field(index=True, max_length=64)
+    value: float
+    epsilon: float
+    received_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -314,12 +327,46 @@ class ConsortiumService:
                          for d in session.exec(select(ConsortiumDispute).where(
                              ConsortiumDispute.direction == "incoming", ConsortiumDispute.status == "retracted",
                              ConsortiumDispute.resolved_at >= since)).all()]
+        privacy_aggregates = []
+        try:
+            from .models import InvestigationReport, RiskAssessment
+            from .strategic_intelligence import budgeted_privacy_release, PrivacyBudgetExceeded
+            from .tenancy import current_tenant
+            from datetime import timezone
+            period = _now().strftime("%Y-%m")
+            release_id = f"confirmed-fraud-risk-score:{period}"
+            scores = session.exec(
+                select(RiskAssessment.risk_score)
+                .join(InvestigationReport, InvestigationReport.transaction_id == RiskAssessment.transaction_id)
+                .where(InvestigationReport.status == "REVERSED_BY_ANALYST")
+                .order_by(RiskAssessment.id.desc()).limit(2000)
+            ).all()
+            tenant_id = current_tenant() or self.member_id
+            aggregate = budgeted_privacy_release(
+                session, tenant_id, release_id, [float(v) / 100.0 for v in scores],
+                epsilon=0.1, max_monthly_epsilon=2.0, min_cohort=20,
+            )
+            if aggregate.get("released"):
+                privacy_aggregates.append({
+                    "metric": "confirmed_fraud_risk_score_mean",
+                    "release_id": release_id,
+                    "value": aggregate["noisy_mean"],
+                    "epsilon": aggregate["epsilon"],
+                    "mechanism": aggregate["mechanism"],
+                })
+        except PrivacyBudgetExceeded as exc:
+            logger.warning("Consortium aggregate omitted: %s", exc)
+        except Exception as exc:
+            # Indicator sharing continues if there is not enough labelled data or the
+            # optional DP ledger is temporarily unavailable; no raw records are sent.
+            logger.warning("Privacy-preserving consortium aggregate unavailable: %s", exc)
         body = {
             "member": self.member_id,
             "generated_at": _now().isoformat(),
             "since": since,
             "full": not since,
             "indicators": self.own_indicators(session, since),
+            "privacy_aggregates": privacy_aggregates,
             "retracted": retracted,
         }
         return body, sign(body, self.signing_secret) if self.signing_secret else ""
@@ -359,6 +406,35 @@ class ConsortiumService:
                                           expires_at=item.get("expires_at"))
                 added += 1
             session.add(row)
+        aggregate_added = aggregate_updated = aggregate_skipped = 0
+        allowed_metrics = {"confirmed_fraud_risk_score_mean"}
+        for item in body.get("privacy_aggregates") or []:
+            metric = str(item.get("metric") or "")
+            release_id = str(item.get("release_id") or "")
+            try:
+                value = float(item.get("value"))
+                epsilon = float(item.get("epsilon"))
+            except (TypeError, ValueError):
+                aggregate_skipped += 1
+                continue
+            if (metric not in allowed_metrics or not release_id or len(release_id) > 128
+                    or not (0.0 <= value <= 1.0) or not (0.0 < epsilon <= 10.0)
+                    or item.get("mechanism") != "LAPLACE_MEAN"):
+                aggregate_skipped += 1
+                continue
+            aggregate = session.exec(select(ConsortiumAggregate).where(
+                ConsortiumAggregate.reporter == member,
+                ConsortiumAggregate.release_id == release_id,
+                ConsortiumAggregate.metric == metric)).first()
+            if aggregate:
+                aggregate.value, aggregate.epsilon = value, epsilon
+                aggregate.received_at = _now().isoformat()
+                aggregate_updated += 1
+            else:
+                aggregate = ConsortiumAggregate(reporter=member, release_id=release_id,
+                                                metric=metric, value=value, epsilon=epsilon)
+                aggregate_added += 1
+            session.add(aggregate)
         withdrawn = {(str(i.get("indicator", "")), str(i.get("category", ""))) for i in body.get("retracted") or []}
         if body.get("full") is True:
             # Everything the member no longer reports is withdrawn: cleared cases, lifted blocks
@@ -378,7 +454,9 @@ class ConsortiumService:
                 session.add(d)
         session.commit()
         self.invalidate()
-        result = {"member": member, "added": added, "updated": updated, "skipped": skipped, "removed": removed}
+        result = {"member": member, "added": added, "updated": updated, "skipped": skipped, "removed": removed,
+                   "privacy_aggregates_added": aggregate_added, "privacy_aggregates_updated": aggregate_updated,
+                   "privacy_aggregates_skipped": aggregate_skipped}
         self.peer_status[member] = {**self.peer_status.get(member, {}), "last_ingest": _now().isoformat(),
                                     "last_result": result, "last_error": None}
         return result
@@ -536,7 +614,12 @@ class ConsortiumService:
         for reporter, category, n in counts:
             if reporter != self.member_id:
                 received.setdefault(reporter, {})[category] = n
+        aggregate_rows = session.exec(select(ConsortiumAggregate).order_by(
+            ConsortiumAggregate.received_at.desc()).limit(100)).all()
         return {
+            "privacy_aggregates": [{"reporter": r.reporter, "metric": r.metric, "value": r.value,
+                                    "epsilon": r.epsilon, "release_id": r.release_id,
+                                    "received_at": r.received_at} for r in aggregate_rows],
             "configured": self.configured,
             "member_id": self.member_id or None,
             "signing": bool(self.signing_secret),

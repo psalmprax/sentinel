@@ -30,8 +30,12 @@ from .models import AccountProfile, AccountStatus, Action, RiskAssessment, RiskL
 from .scorers import Scorer
 from .session_intel import SESSION_REASON_TEXT, customer_warning, latest as latest_session_signals, session_reasons
 from .tenancy import by_account  # noqa: E402
+from .strategic_intelligence import RobustNoveltyDetector, TemporalFraudGraph, device_consistency
 
 logger = logging.getLogger("sentinel.decisioning")
+
+# Per-worker, per-bank one-minute model cache; source data remains in the tenant-scoped database.
+_STRATEGIC_NOVELTY_CACHE: Dict[str, Tuple[float, RobustNoveltyDetector, Dict[str, int], int]] = {}
 
 REASON_TEXT = {
     "HIGH_VALUE_TRANSACTION": "Amount is at or above the high-value threshold",
@@ -107,6 +111,12 @@ REASON_TEXT = {
     "DICTATED_PAYEE_DETAILS": "Account details typed as if read out by someone else",
     "HESITATION_ON_PAYMENT": "Long pause on the payment screen",
     "PAYEE_ADDED_IN_SESSION": "Payee added in the same session as the payment",
+    "UNSUPERVISED_COHORT_NOVELTY": "Transaction is an extreme outlier against the bank's historical cohort",
+    "DEVICE_BEHAVIOUR_RISK": "Device integrity, device reuse or session evidence is anomalous",
+    "BEHAVIOURAL_BIOMETRIC_ANOMALY": "Session timing differs from the customer's established behavioural baseline",
+    "TEMPORAL_FAN_IN": "Persistent transaction graph shows multiple recent payers converging on one account",
+    "TEMPORAL_FAN_OUT": "Persistent transaction graph shows one account rapidly dispersing funds",
+    "RECIPROCAL_TRANSFER": "Persistent transaction graph shows a recent reciprocal transfer cycle",
 }
 
 # Codes raised outside this module (scorers, onboarding, card and voice checks), for coverage reports.
@@ -763,6 +773,150 @@ def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, A
 
 # ─────────────────────────────── Pipeline ───────────────────────────────
 
+def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Dict[str, Any],
+                                 signals: Optional[Dict[str, Any]], inflow: bool) -> List[Dict[str, Any]]:
+    """Tenant-scoped, abstention-first novelty, device and persistent temporal-graph signals."""
+    from .clock import now
+    from .tenancy import current_tenant
+
+    out: List[Dict[str, Any]] = []
+    tenant = current_tenant()
+    # A missing tenant context is the supported single-bank deployment, not an unavailable signal.
+    tenant_key = str(tenant or "__single_tenant__")
+
+    # Discover cohort-level outliers without labels. Use only prior scored transactions;
+    # do not let the candidate transaction contaminate its own reference distribution.
+    try:
+        from .models import Transaction, reporting_amount
+        cutoff = (now() - timedelta(days=90)).isoformat()
+        import time
+        from collections import Counter
+        global _STRATEGIC_NOVELTY_CACHE
+        cache = _STRATEGIC_NOVELTY_CACHE.get(tenant_key)
+        if cache is None or time.monotonic() - cache[0] > 60:
+            rows = session.exec(
+                select(reporting_amount(), Transaction.timestamp, Transaction.channel)
+                .where(Transaction.scored_at >= cutoff)
+                .order_by(Transaction.scored_at.desc()).limit(5000)
+            ).all()
+            channel_counts = Counter(str(ch or "").strip().lower() for _, _, ch in rows)
+            cohort_size = len(rows)
+            def features(amount: float, timestamp: Optional[str], channel: Optional[str]) -> Dict[str, float]:
+                try:
+                    stamp = datetime.fromisoformat(str(timestamp or "").replace("Z", "+00:00"))
+                    hour = stamp.hour + stamp.minute / 60.0
+                except (TypeError, ValueError):
+                    hour = 12.0
+                channel_key = str(channel or "").strip().lower()
+                channel_rarity = math.log((cohort_size + 1.0) / (channel_counts.get(channel_key, 0) + 1.0))
+                return {"log_amount": math.log1p(max(0.0, float(amount or 0.0))),
+                        "hour_of_day": hour, "channel_rarity": channel_rarity}
+            history = [features(a, ts, ch) for a, ts, ch in rows]
+            detector = RobustNoveltyDetector(min_rows=30, z_threshold=4.5).fit(history)
+            _STRATEGIC_NOVELTY_CACHE[tenant_key] = (
+                time.monotonic(), detector, dict(channel_counts), cohort_size
+            )
+        else:
+            detector, channel_counts, cohort_size = cache[1], cache[2], cache[3]
+        def current_features(amount: float, timestamp: Optional[str], channel: Optional[str]) -> Dict[str, float]:
+            try:
+                stamp = datetime.fromisoformat(str(timestamp or "").replace("Z", "+00:00"))
+                hour = stamp.hour + stamp.minute / 60.0
+            except (TypeError, ValueError):
+                hour = 12.0
+            channel_key = str(channel or "").strip().lower()
+            channel_rarity = math.log((cohort_size + 1.0) / (channel_counts.get(channel_key, 0) + 1.0))
+            return {"log_amount": math.log1p(max(0.0, float(amount or 0.0))),
+                    "hour_of_day": hour, "channel_rarity": channel_rarity}
+        novelty = detector.score(current_features(txn.amount, txn.timestamp, txn.channel))
+        if novelty.available and novelty.unusual_features and novelty.score >= 80:
+            out.append(_reason("UNSUPERVISED_COHORT_NOVELTY", 8,
+                               detail="Unusual transaction features versus the bank's prior 90-day cohort "
+                                      f"({', '.join(novelty.unusual_features)}; novelty {novelty.score:.0f}/100). "
+                                      "Requires corroboration; not a standalone fraud verdict."))
+    except Exception as exc:
+        logger.warning("Cohort novelty unavailable; abstaining: %s", exc)
+
+    # Device/session evidence is sourced from the bank's own app and the bank-keyed device identifier.
+    try:
+        if not inflow:
+            integrity = (signals or {}).get("integrity") or {}
+            if not isinstance(integrity, dict):
+                integrity = {}
+            device_signals = {
+                "device_token": getattr(txn, "device_fingerprint", None) or (signals or {}).get("_device_id"),
+                "integrity_failed": (integrity.get("device_integrity") is False
+                                     or (integrity.get("verified") is True
+                                         and integrity.get("app_recognized") is False)),
+                "rooted": bool((signals or {}).get("rooted")),
+                "emulator": bool((signals or {}).get("emulator")),
+                "automation": bool((signals or {}).get("automation")),
+                "remote_access": bool((signals or {}).get("remote_access")),
+                "screen_sharing": bool((signals or {}).get("screen_sharing")),
+            }
+            shared = 1
+            if device_signals["device_token"]:
+                shared = int(session.exec(
+                    select(func.count(func.distinct(Transaction.sender_id)))
+                    .where(Transaction.device_fingerprint == device_signals["device_token"])
+                ).one() or 1)
+            device = device_consistency(device_signals, profile.get("devices", set()), shared)
+            if device.reasons:
+                points = min(18, max(4, round(device.score * 0.20)))
+                out.append(_reason("DEVICE_BEHAVIOUR_RISK", points,
+                                   related=list(device.reasons),
+                                   detail="Device/session integrity and reuse signals: " + ", ".join(device.reasons)))
+
+            # Reuse the bank's existing multi-session behavioural baseline. Session SDK sends
+            # timing summaries; raw keystrokes or pointer paths are never collected here.
+            typing = (signals or {}).get("typing") or {}
+            if isinstance(typing, dict) and typing.get("mean_interval_ms") is not None:
+                from .behavioral_biometrics import behavioral_biometrics
+                behavioural = behavioral_biometrics.analyze(
+                    txn.sender_id,
+                    {"keystroke_flight_ms": [typing["mean_interval_ms"]]},
+                )
+                if behavioural.get("available") and behavioural.get("risk_score", 0) >= 40:
+                    points = min(12, max(5, round(behavioural["risk_score"] * 0.12)))
+                    out.append(_reason(
+                        "BEHAVIOURAL_BIOMETRIC_ANOMALY", points,
+                        related=behavioural.get("flags", []),
+                        detail="Session timing deviates from the customer's established multi-session "
+                               f"behavioural baseline (risk {behavioural['risk_score']:.1f}/100).",
+                    ))
+    except Exception as exc:
+        logger.warning("Device intelligence unavailable; abstaining: %s", exc)
+
+    # Rebuild a bounded temporal view from persisted, tenant-filtered graph edges. This makes
+    # discovery consistent across workers/restarts; the current payment is added only in memory.
+    try:
+        from .graph_store import tenant_graph
+        graph = TemporalFraudGraph(max_edges=20_000, window_seconds=7 * 86400)
+        # tenant_graph is the persistent, tenant-scoped graph cache shared by all scoring paths.
+        analyzer, graph_meta = tenant_graph(session, days=7)
+        for edge in analyzer.edges:
+            try:
+                stamp = datetime.fromisoformat(str(edge.timestamp).replace("Z", "+00:00"))
+                ts = stamp.timestamp()
+            except (TypeError, ValueError, OverflowError):
+                continue
+            graph.add(tenant_key, edge.sender, edge.receiver, ts, edge.transaction_id)
+        try:
+            current_ts = datetime.fromisoformat(str(txn.timestamp).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError, OverflowError):
+            current_ts = now().timestamp()
+        graph_signals = graph.add(tenant_key, txn.sender_id, txn.receiver_id, current_ts, txn.transaction_id)
+        for signal in graph_signals:
+            points = 12 if signal.code == "RECIPROCAL_TRANSFER" else 8
+            out.append(_reason(signal.code, points,
+                               detail=f"Persistent seven-day transaction graph found {signal.code.lower()} "
+                                      f"({signal.count} linked edges)."))
+    except Exception as exc:
+        logger.warning("Persistent temporal graph analysis unavailable; abstaining: %s", exc)
+    return out
+
+
+
 class DecisionEngine:
     def __init__(self, scorer: Optional[Scorer] = None):
         self.scorer = scorer or Scorer()
@@ -913,6 +1067,10 @@ class DecisionEngine:
             if getattr(txn, "session_id", None):
                 signals = latest_session_signals(session, txn.session_id, txn.sender_id)
             reasons.extend(session_reasons(signals, {r["code"] for r in reasons}, _reason, rules, txn.channel))
+
+        # 7c. Independent discovery, device intelligence and persistent temporal graph motifs.
+        if rules.get("strategic_intelligence_enabled", True):
+            reasons.extend(_strategic_discovery_reasons(session, txn, profile, signals, inflow))
 
         score = max(0.0, min(100.0, sum(r["points"] for r in reasons)))
 
