@@ -260,6 +260,37 @@ async def drift_status(session: Session = Depends(get_session)):
     return await run_in_threadpool(drift_monitor.status, session)
 
 
+@admin_router.get("/strategic-evidence/{transaction_id}")
+def strategic_evidence_for_transaction(
+    transaction_id: str,
+    limit: int = Query(100, ge=1, le=500),
+    session: Session = Depends(get_session),
+):
+    """Retrieve immutable, tenant-scoped structured evidence for one scored payment."""
+    import json
+
+    from .strategic_intelligence import StrategicEvidenceRecord
+    rows = session.exec(
+        select(StrategicEvidenceRecord)
+        .where(StrategicEvidenceRecord.transaction_id == transaction_id)
+        .order_by(StrategicEvidenceRecord.assessment_id.desc(),
+                  StrategicEvidenceRecord.reason_index)
+        .limit(limit)
+    ).all()
+    return {
+        "transaction_id": transaction_id,
+        "evidence": [{
+            "assessment_id": row.assessment_id,
+            "reason_index": row.reason_index,
+            "reason_code": row.reason_code,
+            "points": row.points,
+            "detector_version": row.detector_version,
+            "recorded_at": row.recorded_at,
+            "evidence": json.loads(row.evidence_json),
+        } for row in rows],
+    }
+
+
 @admin_router.get("/drift/strategic")
 def strategic_drift_status(session: Session = Depends(get_session)):
     """Tenant-scoped drift of amount, cyclic time and channel-rarity features used by novelty."""
