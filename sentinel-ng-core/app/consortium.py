@@ -47,6 +47,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -107,6 +108,16 @@ class ConsortiumAggregate(SQLModel, table=True):
     metric: str = Field(index=True, max_length=64)
     value: float
     epsilon: float
+    received_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class ConsortiumFeedReceipt(SQLModel, table=True):
+    """Persistent monotonic receipt cursor used to reject replayed and stale signed feeds."""
+    __tablename__ = "consortiumfeedreceipt"
+    reporter: str = Field(primary_key=True, max_length=32)
+    feed_id: str = Field(max_length=128)
+    generated_at: str = ""
+    body_digest: str = Field(max_length=64)
     received_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
@@ -407,6 +418,7 @@ class ConsortiumService:
         body = {
             "member": self.member_id,
             "generated_at": _now().isoformat(),
+            "feed_id": uuid.uuid4().hex,
             "since": since,
             "full": not since,
             "indicators": self.own_indicators(session, since),
@@ -423,8 +435,47 @@ class ConsortiumService:
             raise PermissionError(f"Unknown consortium member '{member}'")
         if member == self.member_id:
             raise PermissionError("Refusing to ingest this bank's own feed")
-        if not verify_signature(body, signature, str(peer.get("secret", ""))):
+        accepted_secrets = [str(peer.get("secret", ""))]
+        previous_secrets = peer.get("previous_secrets") or []
+        if isinstance(previous_secrets, list):
+            accepted_secrets.extend(str(secret) for secret in previous_secrets if secret)
+        if not any(verify_signature(body, signature, secret) for secret in accepted_secrets if secret):
             raise PermissionError(f"Signature check failed for member '{member}'")
+
+        generated_raw = str(body.get("generated_at") or "")
+        try:
+            generated_at = datetime.fromisoformat(generated_raw.replace("Z", "+00:00")).astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            raise PermissionError("Signed consortium feed has no valid generated_at timestamp")
+        if generated_at > _now() + timedelta(minutes=5):
+            raise PermissionError("Signed consortium feed timestamp is too far in the future")
+        feed_id = str(body.get("feed_id") or hashlib.sha256(canonical(body)).hexdigest()[:32])
+        if not feed_id or len(feed_id) > 128:
+            raise PermissionError("Signed consortium feed has an invalid feed_id")
+        body_digest = hashlib.sha256(canonical(body)).hexdigest()
+        receipt = session.exec(select(ConsortiumFeedReceipt).where(
+            ConsortiumFeedReceipt.reporter == member).with_for_update()).first()
+        if receipt:
+            if receipt.feed_id == feed_id and receipt.body_digest == body_digest:
+                return {"member": member, "replayed": True, "added": 0, "updated": 0,
+                        "skipped": 0, "removed": 0}
+            try:
+                last_generated = datetime.fromisoformat(
+                    receipt.generated_at.replace("Z", "+00:00")).astimezone(timezone.utc)
+            except (TypeError, ValueError):
+                last_generated = datetime.min.replace(tzinfo=timezone.utc)
+            if generated_at <= last_generated:
+                raise PermissionError("Rejected stale or replayed consortium feed")
+            receipt.feed_id = feed_id
+            receipt.generated_at = generated_at.isoformat()
+            receipt.body_digest = body_digest
+            receipt.received_at = _now().isoformat()
+            session.add(receipt)
+        else:
+            session.add(ConsortiumFeedReceipt(
+                reporter=member, feed_id=feed_id, generated_at=generated_at.isoformat(),
+                body_digest=body_digest, received_at=_now().isoformat(),
+            ))
 
         added = updated = skipped = removed = 0
         current = set()
