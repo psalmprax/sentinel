@@ -5,6 +5,7 @@ import pytest
 from sqlmodel import SQLModel, Session, create_engine, select
 from sqlalchemy.exc import IntegrityError
 from app.graph_store import GraphEdge
+from app.migrations import prepare_legacy_tables
 from app.consortium import (ConsortiumService, ConsortiumFeedReceipt, ConsortiumIndicator,
                             ConsortiumDispute, ConsortiumAggregate, sign)
 from app.rules_engine import defaults, parse_value, validate_cross_field
@@ -241,6 +242,116 @@ def test_temporal_graph_detects_rapid_pass_through_and_tenant_isolation():
     result = graph.add("bank-a", "intermediate", "destination", 1100, "outgoing")
     assert any(signal.code == "TEMPORAL_RAPID_PASS_THROUGH" for signal in result)
     assert not graph.add("bank-b", "origin", "intermediate", 1200, "same-local-id")
+
+
+
+def _create_legacy_privacy_tables(engine, *, include_new=False):
+    with engine.begin() as conn:
+        for name in ("privacybudgetaccount", "privacy_budget_account"):
+            if name == "privacy_budget_account" and not include_new:
+                continue
+            conn.exec_driver_sql(
+                f'CREATE TABLE "{name}" ('
+                'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'tenant_id VARCHAR(64) NOT NULL, period VARCHAR(7) NOT NULL, '
+                'epsilon_spent FLOAT NOT NULL DEFAULT 0, max_epsilon FLOAT NOT NULL DEFAULT 2, '
+                'updated_at VARCHAR NOT NULL DEFAULT "", '
+                'CONSTRAINT uq_privacy_budget_tenant_period UNIQUE (tenant_id, period))'
+            )
+        for name in ("privacybudgetrelease", "privacy_budget_release"):
+            if name == "privacy_budget_release" and not include_new:
+                continue
+            conn.exec_driver_sql(
+                f'CREATE TABLE "{name}" ('
+                'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'tenant_id VARCHAR(64) NOT NULL, release_id VARCHAR(128) NOT NULL, '
+                'period VARCHAR(7) NOT NULL, epsilon FLOAT NOT NULL, '
+                'result_json TEXT NOT NULL DEFAULT "{}", created_at VARCHAR NOT NULL DEFAULT "", '
+                'CONSTRAINT uq_privacy_release_tenant_id UNIQUE (tenant_id, release_id))'
+            )
+
+
+def test_auto_schema_preparation_renames_legacy_privacy_tables_and_indexes():
+    from sqlalchemy import inspect
+    engine = create_engine("sqlite://")
+    _create_legacy_privacy_tables(engine)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO privacybudgetaccount (tenant_id, period, epsilon_spent, max_epsilon, updated_at) "
+            "VALUES ('bank-a', '2026-12', 0.5, 2.0, '2026-12-01T00:00:00+00:00')"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO privacybudgetrelease (tenant_id, release_id, period, epsilon, result_json, created_at) "
+            "VALUES ('bank-a', 'release-1', '2026-12', 0.1, '{\"noisy_mean\":0.2}', '2026-12-01')"
+        )
+        conn.exec_driver_sql(
+            "CREATE INDEX ix_privacybudgetaccount_tenant_id ON privacybudgetaccount (tenant_id)"
+        )
+    prepare_legacy_tables(engine)
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    assert "privacy_budget_account" in tables and "privacybudgetaccount" not in tables
+    assert "privacy_budget_release" in tables and "privacybudgetrelease" not in tables
+    index_names = {item["name"] for item in inspector.get_indexes("privacy_budget_account")}
+    assert "ix_privacy_budget_account_tenant_id" in index_names
+    with engine.connect() as conn:
+        account = conn.exec_driver_sql(
+            "SELECT epsilon_spent FROM privacy_budget_account WHERE tenant_id='bank-a'"
+        ).scalar_one()
+        release_count = conn.exec_driver_sql("SELECT COUNT(*) FROM privacy_budget_release").scalar_one()
+    assert account == pytest.approx(0.5)
+    assert release_count == 1
+    engine.dispose()
+
+
+def test_auto_schema_preparation_merges_dual_privacy_ledgers_without_resetting_budget():
+    from sqlalchemy import inspect
+    engine = create_engine("sqlite://")
+    _create_legacy_privacy_tables(engine, include_new=True)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO privacybudgetaccount (tenant_id, period, epsilon_spent, max_epsilon, updated_at) "
+            "VALUES ('bank-a', '2026-12', 0.4, 2.0, '2026-12-01')"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO privacy_budget_account (tenant_id, period, epsilon_spent, max_epsilon, updated_at) "
+            "VALUES ('bank-a', '2026-12', 0.3, 1.5, '2026-12-02')"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO privacybudgetaccount (tenant_id, period, epsilon_spent, max_epsilon, updated_at) "
+            "VALUES ('bank-b', '2026-12', 0.2, 2.0, '2026-12-01')"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO privacybudgetrelease (tenant_id, release_id, period, epsilon, result_json, created_at) "
+            "VALUES ('bank-a', 'release-1', '2026-12', 0.1, '{\"noisy_mean\":0.2}', '2026-12-01')"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO privacy_budget_release (tenant_id, release_id, period, epsilon, result_json, created_at) "
+            "VALUES ('bank-a', 'release-1', '2026-12', 0.1, '{\"noisy_mean\":0.2}', '2026-12-01')"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO privacybudgetrelease (tenant_id, release_id, period, epsilon, result_json, created_at) "
+            "VALUES ('bank-b', 'release-2', '2026-12', 0.1, '{\"noisy_mean\":0.3}', '2026-12-02')"
+        )
+    prepare_legacy_tables(engine)
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    assert "privacybudgetaccount" not in tables
+    assert "privacybudgetrelease" not in tables
+    with engine.connect() as conn:
+        bank_a_spent = conn.exec_driver_sql(
+            "SELECT epsilon_spent, max_epsilon FROM privacy_budget_account "
+            "WHERE tenant_id='bank-a' AND period='2026-12'"
+        ).one()
+        bank_b_spent = conn.exec_driver_sql(
+            "SELECT epsilon_spent FROM privacy_budget_account WHERE tenant_id='bank-b'"
+        ).scalar_one()
+        releases = conn.exec_driver_sql("SELECT COUNT(*) FROM privacy_budget_release").scalar_one()
+    assert bank_a_spent[0] == pytest.approx(0.7)
+    assert bank_a_spent[1] == pytest.approx(1.5)
+    assert bank_b_spent == pytest.approx(0.2)
+    assert releases == 2
+    engine.dispose()
 
 
 def test_privacy_budget_table_names_match_migration_contract():
