@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 from pathlib import Path
 import sys
 from datetime import datetime, timezone
@@ -39,6 +40,60 @@ def evaluate(records, score_key: str, fraction: float):
     return {"score_source": score_key, "overall": overall, "by_scenario": by_scenario}
 
 
+def _percentile(values, probability: float):
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * probability
+    low = int(math.floor(position))
+    high = int(math.ceil(position))
+    if low == high:
+        return float(ordered[low])
+    weight = position - low
+    return float(ordered[low] * (1.0 - weight) + ordered[high] * weight)
+
+
+def bootstrap_delta_intervals(records, fraction: float, replicates: int = 1000,
+                              seed: int = 42):
+    """Paired, case-resampled percentile intervals for candidate-minus-baseline metrics."""
+    if replicates < 100:
+        raise ValueError("bootstrap replicates must be at least 100")
+    if not 0 < fraction <= 1:
+        raise ValueError("fraction must be in (0, 1]")
+    rng = random.Random(seed)
+    n = len(records)
+    deltas = {"precision": [], "recall": [], "average_precision": []}
+    for _ in range(replicates):
+        sample = [records[rng.randrange(n)] for _ in range(n)]
+        labels = [int(row["label"]) for row in sample]
+        budget = min(n, max(1, math.ceil(n * fraction)))
+        baseline = adversarial_metrics(labels, [float(row["baseline_score"]) for row in sample],
+                                        alert_budget=budget)
+        candidate = adversarial_metrics(labels, [float(row["candidate_score"]) for row in sample],
+                                         alert_budget=budget)
+        for metric in deltas:
+            left, right = baseline.get(metric), candidate.get(metric)
+            # Recall and AP are undefined when a resample contains no positives; omit
+            # those replicates instead of silently turning undefined into zero.
+            if left is not None and right is not None:
+                deltas[metric].append(float(right) - float(left))
+
+    intervals = {}
+    for metric, samples in deltas.items():
+        intervals[metric] = {
+            "valid_replicates": len(samples),
+            "mean_delta": (sum(samples) / len(samples)) if samples else None,
+            "lower_95": _percentile(samples, 0.025),
+            "upper_95": _percentile(samples, 0.975),
+        }
+    return {
+        "method": "paired_case_bootstrap_percentile",
+        "replicates_requested": replicates,
+        "seed": seed,
+        "delta": intervals,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, default=ROOT / "sentinel-ng-core/tests/fixtures/strategic_fraud_holdout_v1.json")
@@ -47,6 +102,9 @@ def main():
     parser.add_argument("--require-frozen-holdout", action="store_true",
                         help="Require a non-synthetic, declared frozen temporal holdout and provenance manifest.")
     parser.add_argument("--minimum-records", type=int, default=1)
+    parser.add_argument("--bootstrap-replicates", type=int, default=1000,
+                        help="Paired bootstrap resamples for 95%% confidence intervals (minimum 100).")
+    parser.add_argument("--bootstrap-seed", type=int, default=42)
     args = parser.parse_args()
     payload = json.loads(args.input.read_text(encoding="utf-8"))
     records = payload.get("records")
@@ -54,6 +112,8 @@ def main():
         parser.error("input must contain a non-empty records array")
     if args.minimum_records < 1 or len(records) < args.minimum_records:
         parser.error(f"dataset has {len(records)} records; minimum is {args.minimum_records}")
+    if args.bootstrap_replicates < 100:
+        parser.error("--bootstrap-replicates must be at least 100")
     synthetic = bool(payload.get("synthetic", False))
     frozen_manifest = (
         payload.get("synthetic") is False
@@ -151,6 +211,9 @@ def main():
         "false_positives": result["candidate"]["overall"]["false_positives"]
                            - result["baseline"]["overall"]["false_positives"],
     }
+    result["bootstrap_95_ci"] = bootstrap_delta_intervals(
+        records, fraction, replicates=args.bootstrap_replicates, seed=args.bootstrap_seed
+    )
     rendered = json.dumps(result, indent=2, sort_keys=True)
     if args.output:
         args.output.write_text(rendered + "\n", encoding="utf-8")
