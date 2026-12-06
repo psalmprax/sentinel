@@ -1,0 +1,156 @@
+{{- /*
+Stop edges older than 2.10.3 before the edge migration (pre-upgrade only). A 2.10.2 edge can't run on the
+migrated schema: its profile upserts fail, and its updates by account number alone would overwrite every
+bank's row. edge.stopBeforeMigration: auto (stop only when the running edge's image is older than 2.10.3, or
+its version can't be read), true (always), false (never; you stop it yourself). The edge comes back with this
+release's replicas when the upgrade applies its Deployment.
+*/}}
+{{- if and .Values.migrations.enabled .Values.edge.enabled .Release.IsUpgrade }}
+{{- $fullname := include "sentinel.fullname" . }}
+{{- $edgeName := printf "%s-edge" $fullname }}
+{{- $mode := toString .Values.edge.stopBeforeMigration }}
+{{- $stop := eq $mode "true" }}
+{{- if eq $mode "auto" }}
+{{- $running := lookup "apps/v1" "Deployment" .Release.Namespace $edgeName }}
+{{- if $running }}
+{{- $tag := last (splitList ":" (index $running.spec.template.spec.containers 0).image) }}
+{{- if regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag }}
+{{- $stop = semverCompare "<2.10.3-0" (regexFind "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag) }}
+{{- else }}
+{{- $stop = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $stop }}
+{{- /* An edge with a bank on a database from before 2.10.3 has rows of unknown bank, and the migration refuses
+     until it is told what they are: refuse now, before the edge is stopped, not after. */}}
+{{- if and .Values.edge.tenantId (not .Values.edge.legacyRows) }}
+{{- fail "Upgrading an edge older than 2.10.3 with edge.tenantId set: set edge.legacyRows to adopt or set-aside first (either is harmless if the edge has no rows from before 2.10.3; docs/CHANGELOG.md 2.10.3). Nothing was changed." }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}-edge-stop
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}-edge-stop
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+- apiGroups: ["apps"]
+  resources: ["deployments", "deployments/scale"]
+  resourceNames: [{{ $edgeName | quote }}]
+  verbs: ["get", "patch", "update"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-edge-stop
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}-edge-stop
+subjects:
+- kind: ServiceAccount
+  name: {{ $fullname }}-edge-stop
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}-edge-stop
+  labels:
+    {{- include "sentinel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge-stop
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "sentinel.selector" (dict "root" . "component" "edge-stop") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $fullname }}-edge-stop
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Two steps without a shell (kubectl images are often distroless): scale to zero, then wait until the old
+      # edge's pods are gone
+      initContainers:
+      - name: scale-to-zero
+        image: {{ .Values.migrations.kubectlImage }}
+        command: ["kubectl", "scale", "deployment", {{ $edgeName | quote }}, "--replicas=0"]
+        env:
+        - name: HOME
+          value: /tmp
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {cpu: 200m, memory: 128Mi}
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      containers:
+      - name: wait-for-stop
+        image: {{ .Values.migrations.kubectlImage }}
+        command: ["kubectl", "wait", "--for=delete", "pod", "--timeout=300s",
+                  "-l", {{ printf "app.kubernetes.io/instance=%s,app.kubernetes.io/component=edge" .Release.Name | quote }}]
+        env:
+        - name: HOME
+          value: /tmp
+        securityContext:
+          {{- toYaml .Values.containerSecurityContext | nindent 10 }}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {cpu: 200m, memory: 128Mi}
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir: {}
+{{- end }}
+{{- end }}

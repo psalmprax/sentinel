@@ -19,7 +19,9 @@ import (
 func newTestApp(t *testing.T) *fiber.App {
 	t.Helper()
 	DB, _ = gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
-	DB.AutoMigrate(&Transaction{}, &RiskAssessment{}, &AccountProfile{}, &MerchantProfile{}, &EdgeOutbox{}, &EdgeRescore{})
+	if err := migrateEdgeTables(DB, "", ""); err != nil {
+		t.Fatal(err)
+	}
 	DB.Exec("DELETE FROM edge_outbox")
 	DB.Exec("DELETE FROM edge_rescore")
 	core = nil                                  // rules only unless a test points the edge at a core

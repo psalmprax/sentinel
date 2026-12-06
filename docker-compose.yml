@@ -52,6 +52,26 @@ services:
     restart: unless-stopped
     networks: [sentinel-mesh]
 
+  # The edge's schema (2.10.3: keyed by bank), before the edge starts; refuses, changing nothing, while rows
+  # from before 2.10.3 need EDGE_LEGACY_ROWS. Upgrading from an older edge: `docker compose stop sentinel-go`
+  # first (docs/CHANGELOG.md 2.10.3)
+  edge-migrate:
+    build:
+      context: ./sentinel-ng-go
+      dockerfile: Dockerfile
+    command: ["sentinel-go", "migrate"]
+    restart: "no"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      EDGE_TENANT_ID: ${EDGE_TENANT_ID:-}
+      EDGE_LEGACY_ROWS: ${EDGE_LEGACY_ROWS:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy   # the core owns the shared schema
+    networks: [sentinel-mesh]
+
   sentinel-go:
     build:
       context: ./sentinel-ng-go
@@ -77,6 +97,8 @@ services:
       CORE_SCORE_URL: ${CORE_SCORE_URL:-http://backend:8000/v1/score}
       CORE_API_KEY: ${CORE_API_KEY:?CORE_API_KEY must be set}
       EDGE_CORE_TIMEOUT_MS: ${EDGE_CORE_TIMEOUT_MS:-150}
+      # Held for review from this amount when the core doesn't answer ("off": never)
+      EDGE_FALLBACK_REVIEW_AMOUNT: ${EDGE_FALLBACK_REVIEW_AMOUNT:-500000}
       EDGE_RATE_LIMIT_PER_MINUTE: ${EDGE_RATE_LIMIT_PER_MINUTE:-600}
       # The gateway lives on the private compose network
       TRUSTED_PROXIES: 172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
@@ -89,6 +111,8 @@ services:
         condition: service_healthy
       backend:
         condition: service_healthy   # the core owns the shared schema
+      edge-migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8081/ready"]
       interval: 10s

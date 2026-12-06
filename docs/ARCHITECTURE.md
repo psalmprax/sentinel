@@ -21,7 +21,7 @@ If suspicious: Block or flag it → If clean: Let it through
 |-------|------------|--------------|
 | Frontend | Vite + Vanilla JS | Admin dashboard for analysts |
 | API Gateway | Python FastAPI | The "front door" that handles all requests |
-| High-Speed Processing | Go Language | Handles millions of transactions per second |
+| High-Speed Processing | Go Language | A fast edge in front of the core, with rules of its own if the core doesn't answer |
 | Message Queue | NATS + Kafka | Organizes transaction traffic |
 | Database | PostgreSQL | Stores transaction history securely |
 | Cache | Redis | Super-fast memory for instant checks |
@@ -335,12 +335,12 @@ Request ──▶ API Key Validation ──▶ Tenant Lookup ──▶ Authoriza
 | PostgreSQL | Read replicas |
 | Redis | Cluster mode |
 
-### Performance Targets
+### Performance targets (design goals, not measurements)
 
 | Metric | Target |
 |--------|--------|
 | P99 Latency | <100ms |
-| Throughput | 10,000 TPS |
+| Throughput | Set per bank from a load test on its hardware; measured figures are in [PERFORMANCE.md](PERFORMANCE.md) |
 | Availability | 99.9% |
 | Data Retention | 7 years |
 

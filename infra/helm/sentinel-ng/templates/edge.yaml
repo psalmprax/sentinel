@@ -49,6 +49,9 @@ spec:
         - name: CORE_SCORE_URL
           value: {{ printf "http://%s-backend:8000/v1/score" $fullname | quote }}
         {{- end }}
+        # Payments the edge decides without the core (core unavailable, or rules-only) are held from this amount
+        - name: EDGE_FALLBACK_REVIEW_AMOUNT
+          value: {{ required "edge.fallbackReviewAmount is required (an amount, or \"off\")" .Values.edge.fallbackReviewAmount | quote }}
         - name: EDGE_CORE_TIMEOUT_MS
           value: {{ .Values.edge.coreTimeoutMs | quote }}
         - name: EDGE_TENANT_ID

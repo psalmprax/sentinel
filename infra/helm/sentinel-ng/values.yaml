@@ -3,7 +3,7 @@
 
 image:
   registry: sentinel-registry.local     # images: backend, worker, go-ingestion, gateway, frontend
-  tag: "2.10.2"
+  tag: "2.10.3"
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
@@ -135,8 +135,20 @@ edge:
   coreTimeoutMs: 150
   # The bank this edge serves (multi-bank deployments run one edge per bank); empty: unscoped.
   tenantId: ""
+  # Rows the edge wrote before 2.10.3 belong to no bank. With tenantId set the edge migration refuses, changing
+  # nothing, until this says what they are: adopt (they are tenantId's; refused where the deployment serves
+  # several banks) or set-aside (kept with no bank for audit, never read; final). Without tenantId, in a
+  # single-bank deployment, the rows stay the deployment's.
+  legacyRows: ""
+  # Upgrading from an edge older than 2.10.3: stop it before the edge migration (it can't run on the migrated
+  # schema). auto: only when the running edge's image is older than 2.10.3 or unreadable; true; false (you
+  # stop it yourself). Payments to the edge are refused until the upgrade brings it back.
+  stopBeforeMigration: auto
   # true: decide on the edge's own rules without asking the core (skips mule, consortium and scam checks).
   rulesOnly: false
+  # When the core doesn't answer, payments from this amount are held for review rather than approved on the
+  # edge's rules alone; "off" never holds. Default: the core's degraded-mode default for Nigeria.
+  fallbackReviewAmount: "500000"
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: 500m, memory: 256Mi}
@@ -160,6 +172,9 @@ frontend:
 # alembic upgrade head before install and upgrade (database-direct-url).
 migrations:
   enabled: true
+  # Runs kubectl (on PATH; no shell needed) for edge.stopBeforeMigration. Pin an image your cluster can pull
+  # and that matches its minor version.
+  kubectlImage: registry.k8s.io/kubectl:v1.31.4
   activeDeadlineSeconds: 7200
   resources:
     requests: {cpu: 250m, memory: 256Mi}

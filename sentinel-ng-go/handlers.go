@@ -58,7 +58,8 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 	if core != nil {
 		// A retry of a payment the edge already decided gets that decision back, not a second one.
 		var decided int64
-		if DB.WithContext(ctx).Model(&Transaction{}).Where("transaction_id = ?", req.TransactionID).Count(&decided).Error == nil && decided > 0 {
+		if DB.WithContext(ctx).Model(&Transaction{}).Where("tenant_id = ? AND transaction_id = ?", edgeBank(), req.TransactionID).
+			Count(&decided).Error == nil && decided > 0 {
 			return replayScore(c, Transaction{TransactionID: req.TransactionID, SenderID: req.SenderID,
 				ReceiverID: req.ReceiverID, Amount: req.Amount}, started)
 		}
@@ -82,7 +83,9 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		ts = time.Now().UTC()
 	}
 
+	bank := edgeBank()
 	txn := Transaction{
+		TenantID:          bank,
 		TransactionID:     req.TransactionID,
 		Amount:            req.Amount,
 		Currency:          req.Currency,
@@ -120,20 +123,17 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Duplicate protection: a transaction is scored exactly once.
 		var existing int64
-		if err := tx.Model(&Transaction{}).Where("transaction_id = ?", txn.TransactionID).Count(&existing).Error; err != nil {
+		if err := tx.Model(&Transaction{}).Where("tenant_id = ? AND transaction_id = ?", bank, txn.TransactionID).Count(&existing).Error; err != nil {
 			return err
 		}
 		if existing > 0 {
 			return errDuplicate
 		}
 
-		// Sender profile (row-locked on PostgreSQL so concurrent updates don't race).
-		var profile AccountProfile
-		perr := forUpdate(tx).First(&profile, "account_id = ?", txn.SenderID).Error
-		if errors.Is(perr, gorm.ErrRecordNotFound) {
-			profile = AccountProfile{AccountID: txn.SenderID, Status: StatusActive}
-		} else if perr != nil {
-			return perr
+		// Sender and receiver profiles, locked for this payment (lockProfiles)
+		profile, merchant, err := lockProfiles(tx, bank, txn.SenderID, txn.ReceiverID, today)
+		if err != nil {
+			return err
 		}
 		if profile.LastKnownIMEI == "" {
 			profile.LastKnownIMEI = known.IMEI
@@ -149,20 +149,7 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 			effectiveStatus = StatusFrozen
 		}
 
-		// Receiver/merchant profile with a daily volume that resets each UTC day.
-		var merchant MerchantProfile
-		merr := forUpdate(tx).First(&merchant, "merchant_id = ?", txn.ReceiverID).Error
-		if errors.Is(merr, gorm.ErrRecordNotFound) {
-			merchant = MerchantProfile{
-				MerchantID:      txn.ReceiverID,
-				BusinessName:    "Merchant_" + txn.ReceiverID,
-				VolumeThreshold: 1_000_000,
-				Status:          StatusActive,
-				VolumeDate:      today,
-			}
-		} else if merr != nil {
-			return merr
-		}
+		// The merchant's daily volume resets each UTC day.
 		if merchant.VolumeDate != today {
 			merchant.DailyVolume = 0
 			merchant.VolumeDate = today
@@ -185,6 +172,12 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 		)
 		// Same CBN instant-payment controls as the core, so a payment can't avoid them by going via the edge.
 		ApplyPolicy(&result, PolicyBlocks(TxnFacts{Channel: txn.Channel, Amount: txn.Amount}, policy))
+		// Decided without the core: say so, and hold larger payments (EDGE_FALLBACK_REVIEW_AMOUNT)
+		if coreTried {
+			ApplyFallbackPolicy(&result, txn.Amount, txn.Currency, "CORE_UNAVAILABLE")
+		} else if core == nil && rulesOnly() {
+			ApplyFallbackPolicy(&result, txn.Amount, txn.Currency, "RULES_ONLY")
+		}
 
 		if err := tx.Create(&txn).Error; err != nil {
 			return err
@@ -208,14 +201,16 @@ func handleScoreTransaction(c *fiber.Ctx) error {
 			}
 		}
 		profile.LastActivity = txn.Timestamp.Format(time.RFC3339)
-		if err := tx.Save(&profile).Error; err != nil {
+		// Upserts on (bank, ID): Save would insert whenever the bank is "" (a zero primary key)
+		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&profile).Error; err != nil {
 			return err
 		}
-		if err := tx.Save(&merchant).Error; err != nil {
+		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&merchant).Error; err != nil {
 			return err
 		}
 
 		assessment = RiskAssessment{
+			TenantID:          bank,
 			TransactionID:     txn.TransactionID,
 			RiskScore:         result.Score,
 			RiskLevel:         result.Level,
@@ -294,20 +289,44 @@ func alertPayload(txn Transaction, a RiskAssessment) map[string]interface{} {
 	return p
 }
 
+// lockProfiles returns the sender's and receiver's profiles at this bank, locked until tx ends (row locks on
+// PostgreSQL). A missing profile is created first, without overwriting one another payment created meanwhile,
+// so concurrent payments of one customer update its baseline one after another and no update is lost. The
+// sender's row is always locked before the receiver's, in every payment, so they can't deadlock.
+func lockProfiles(tx *gorm.DB, bank, sender, receiver, today string) (AccountProfile, MerchantProfile, error) {
+	var profile AccountProfile
+	var merchant MerchantProfile
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&AccountProfile{
+		TenantID: bank, AccountID: sender, Status: StatusActive}).Error; err != nil {
+		return profile, merchant, err
+	}
+	if err := forUpdate(tx).First(&profile, "tenant_id = ? AND account_id = ?", bank, sender).Error; err != nil {
+		return profile, merchant, err
+	}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&MerchantProfile{
+		TenantID: bank, MerchantID: receiver, BusinessName: "Merchant_" + receiver, VolumeThreshold: 1_000_000,
+		Status: StatusActive, VolumeDate: today}).Error; err != nil {
+		return profile, merchant, err
+	}
+	err := forUpdate(tx).First(&merchant, "tenant_id = ? AND merchant_id = ?", bank, receiver).Error
+	return profile, merchant, err
+}
+
 // replayScore makes retries safe: the same transaction sent again (for example after a
 // timeout) gets the original decision rather than an error or a second scoring. A
 // different payment reusing the ID is a conflict.
 func replayScore(c *fiber.Ctx, req Transaction, started time.Time) error {
 	var stored Transaction
 	var a RiskAssessment
-	if err := DB.First(&stored, "transaction_id = ?", req.TransactionID).Error; err != nil {
+	bank := edgeBank()
+	if err := DB.First(&stored, "tenant_id = ? AND transaction_id = ?", bank, req.TransactionID).Error; err != nil {
 		return errorJSON(c, fiber.StatusConflict, "Transaction '"+req.TransactionID+"' has already been scored")
 	}
 	if stored.SenderID != req.SenderID || stored.ReceiverID != req.ReceiverID || stored.Amount != req.Amount {
 		return errorJSON(c, fiber.StatusConflict,
 			"Transaction '"+req.TransactionID+"' has already been scored with different details")
 	}
-	if err := DB.Where("transaction_id = ?", req.TransactionID).Order("id DESC").First(&a).Error; err != nil {
+	if err := DB.Where("tenant_id = ? AND transaction_id = ?", bank, req.TransactionID).Order("id DESC").First(&a).Error; err != nil {
 		return errorJSON(c, fiber.StatusConflict, "Transaction '"+req.TransactionID+"' exists without an assessment")
 	}
 	c.Set("Idempotent-Replayed", "true")

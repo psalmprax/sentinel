@@ -427,8 +427,9 @@ def customer_warning(reasons: List[Dict[str, Any]], action: str, language: Optio
                      ) -> Optional[Dict[str, Any]]:
     """The warning the bank's app should show before releasing the payment, if any.
 
-    Frozen payments don't get a warning (the customer is contacted by the bank instead), and
-    caution-level warnings are skipped for payments that would be approved anyway.
+    Frozen payments don't get a warning (the customer is contacted by the bank instead). Routine caution
+    prompts are suppressed on approvals, but a specific scam-family narrative can still warn the customer
+    even when its points alone are below the review threshold.
     """
     if action in ("FREEZE", "ACCOUNT_FREEZE"):
         return None
@@ -451,15 +452,20 @@ def customer_warning(reasons: List[Dict[str, Any]], action: str, language: Optio
                 out["sms_encoding"] = encoding(out["sms"])
                 out["ussd"] = ussd_text(out)
             return _with_scam_type(out, reasons)
-    # No template fits, but the signals name a scam: warn about that scam specifically.
-    if action != "APPROVE":
-        from .typologies import infer
+    # No template fits, but the signals name a scam: warn about that scam specifically. A narrative
+    # explicitly classified into a scam family is itself a high-value signal, even when its points alone
+    # are below the review threshold. Other typologies need stronger corroboration before an approval is
+    # interrupted, preserving the fatigue guard for generic behaviour anomalies.
+    from .typologies import infer
 
-        for typ in infer(reasons):
-            if typ.get("warning") and typ["confidence"] >= 0.4:
-                return {"code": f"SCAM_TYPE:{typ['code']}", "severity": "caution", "title": f"This may be: {typ['name']}",
-                        "message": typ["warning"], "confirm_label": "Continue", "cancel_label": "Cancel payment",
-                        "language": "en", "scam_type": typ["code"]}
+    for typ in infer(reasons):
+        matched = typ.get("matched", [])
+        explicit_narrative = any(code.startswith("SCAM_NARRATIVE:") for code in matched)
+        min_confidence = 0.35 if explicit_narrative else (0.55 if action == "APPROVE" else 0.4)
+        if typ.get("warning") and typ["confidence"] >= min_confidence:
+            return {"code": f"SCAM_TYPE:{typ['code']}", "severity": "caution", "title": f"This may be: {typ['name']}",
+                    "message": typ["warning"], "confirm_label": "Continue", "cancel_label": "Cancel payment",
+                    "language": "en", "scam_type": typ["code"]}
     return None
 
 

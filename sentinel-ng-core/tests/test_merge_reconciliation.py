@@ -208,7 +208,7 @@ def test_four_eyes_promotion_in_production(monkeypatch):
 
     with Session(engine) as session:
         mv = ModelVersion(version=f"v-{uuid.uuid4().hex[:6]}", status="candidate", algorithm="logreg",
-                          created_by="alice")
+                          created_by="alice", metrics='{"gate": {"passed": true}}')
         session.add(mv)
         session.commit()
         version = mv.version

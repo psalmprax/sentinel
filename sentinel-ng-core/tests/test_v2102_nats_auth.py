@@ -334,3 +334,99 @@ def test_each_service_may_use_only_its_subjects(nats_auth, monkeypatch):
         await core.disconnect()
 
     asyncio.run(scenario())
+
+
+# ── 2.10.3: the federation NATS ─────────────────────────────────────────────────────────────────────────
+
+
+def test_the_federation_nats_starts_through_the_same_password_quoting():
+    fed = _config_maps("infra/k8s/federation.yaml", "nats-federation-config")[0]["data"]
+    assert fed["start.sh"] == START.read_text()
+    for doc in yaml.safe_load_all((ROOT / "infra/k8s/federation.yaml").read_text()):
+        if doc and doc.get("kind") == "Deployment" and doc["metadata"]["name"] == "nats-federation":
+            container = doc["spec"]["template"]["spec"]["containers"][0]
+            assert container["command"] == ["/bin/sh", "/etc/nats/start.sh"]
+            assert "--tls" in container["args"] and "/etc/nats/nats.conf" in container["args"]
+
+
+def test_each_bank_reaches_the_federation_as_its_own_user_and_keeps_its_own_nats():
+    banks = {}
+    for doc in yaml.safe_load_all((ROOT / "infra/k8s/federation.yaml").read_text()):
+        if doc and doc.get("kind") == "Deployment" and doc["metadata"]["name"] in ("sentinel-zenith", "sentinel-gtb"):
+            env = {e["name"]: e.get("value") for e in doc["spec"]["template"]["spec"]["containers"][0]["env"]}
+            banks[doc["metadata"]["name"]] = env
+    assert set(banks) == {"sentinel-zenith", "sentinel-gtb"}
+    conf = _config_maps("infra/k8s/federation.yaml", "nats-federation-config")[0]["data"]["nats.conf"]
+    for env in banks.values():
+        code = env["FEDERATION_BANK_CODE"]
+        assert "nats-federation" not in env["NATS_URL"], "a bank's own events must not travel on the shared cluster"
+        assert env["FEDERATION_NATS_URL"].startswith("tls://") and env["FEDERATION_NATS_USER"] == code
+        assert f'{{user = "{code}"' in conf and f'"_INBOX_{code}.>"' in conf and f'"federation.query.{code}"' in conf
+
+
+def test_the_federation_connection_is_its_own(monkeypatch):
+    from app import broker as broker_module
+
+    monkeypatch.setattr(broker_module, "_federation_broker", None)
+    monkeypatch.delenv("FEDERATION_NATS_URL", raising=False)
+    assert broker_module.federation_broker() is None
+    monkeypatch.setenv("FEDERATION_NATS_URL", "tls://nats-federation:4222")
+    monkeypatch.setenv("FEDERATION_BANK_CODE", "zenith")
+    monkeypatch.setenv("FEDERATION_NATS_USER", "zenith")
+    monkeypatch.setenv("FEDERATION_NATS_PASSWORD", "fed-secret")
+    monkeypatch.setenv("NATS_USER", "core")
+    fed = broker_module.federation_broker()
+    assert (fed.nats_url, fed.nats_user, fed.nats_password) == ("tls://nats-federation:4222", "zenith", "fed-secret")
+    assert fed.inbox_prefix == "_INBOX_zenith" and fed.jetstream_enabled is False and fed.outbox is False
+    assert broker_module.federation_broker() is fed
+
+
+def test_an_unsent_federation_message_never_goes_to_the_banks_own_outbox(monkeypatch):
+    from sqlmodel import select
+
+    from app.broker import SentinelBroker
+    from app.models import EventOutbox
+
+    fed = SentinelBroker(url="nats://127.0.0.1:1", user="zenith", password="x", jetstream=False, outbox=False)
+    monkeypatch.setattr(fed, "connect", lambda: asyncio.sleep(0))
+    subject = f"federation.alerts.{uuid.uuid4().hex[:6]}"
+    asyncio.run(fed.publish_event(subject, {"alert_id": 1}))
+    with Session(engine) as s:
+        assert s.exec(select(EventOutbox).where(EventOutbox.subject == subject)).first() is None
+
+
+def test_federation_settings_are_checked_in_production(monkeypatch):
+    from app.config import ConfigurationError, validate_federation_config
+
+    monkeypatch.delenv("FEDERATION_NATS_URL", raising=False)
+    validate_federation_config()                        # no federation: nothing to check
+    monkeypatch.setenv("FEDERATION_NATS_URL", "nats://nats-federation:4222")
+    with pytest.raises(ConfigurationError, match="tls://"):
+        validate_federation_config()
+    monkeypatch.setenv("FEDERATION_NATS_URL", "tls://nats-federation:4222")
+    monkeypatch.delenv("FEDERATION_NATS_USER", raising=False)
+    monkeypatch.delenv("FEDERATION_NATS_PASSWORD", raising=False)
+    with pytest.raises(ConfigurationError, match="FEDERATION_NATS_USER"):
+        validate_federation_config()
+    monkeypatch.setenv("FEDERATION_NATS_USER", "zenith")
+    monkeypatch.setenv("FEDERATION_NATS_PASSWORD", "fed-secret")
+    monkeypatch.setenv("FEDERATION_BANK_CODE", "zen ith")
+    with pytest.raises(ConfigurationError, match="FEDERATION_BANK_CODE"):
+        validate_federation_config()
+    monkeypatch.setenv("FEDERATION_BANK_CODE", "zenith")
+    validate_federation_config()
+
+
+def test_federation_uses_its_own_connection_not_the_banks_nats(monkeypatch):
+    from app import broker as broker_module
+    from app.federation_service import FederationService
+
+    class Connected:
+        def is_connected(self):
+            return True
+
+    fed = Connected()
+    monkeypatch.setattr(broker_module, "federation_broker", lambda: fed)
+    assert asyncio.run(FederationService()._connected()) is fed
+    monkeypatch.setattr(broker_module, "federation_broker", lambda: None)
+    assert asyncio.run(FederationService()._connected()) is None

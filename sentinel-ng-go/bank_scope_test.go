@@ -180,6 +180,7 @@ func TestProductionNeedsNATSCredentials(t *testing.T) {
 	t.Setenv("EDGE_API_KEYS", "edge-key-000000000000000000000000000")
 	t.Setenv("EDGE_RULES_ONLY", "true")
 	t.Setenv("CORE_SCORE_URL", "")
+	t.Setenv("EDGE_FALLBACK_REVIEW_AMOUNT", "500000")
 	t.Setenv("DATABASE_URL", "postgres://u:p@db:5432/s?sslmode=verify-full")
 	t.Setenv("NATS_URL", "tls://nats:4222")
 	t.Setenv("REDIS_URL", "rediss://:p@redis:6379/0")

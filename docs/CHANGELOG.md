@@ -4,6 +4,112 @@ All notable changes to the SentinelNG fraud detection platform.
 
 ---
 
+## [2.10.3] - 2026-12-05
+
+Edges of several banks can share one database; the federation NATS signs in each bank; Dependabot targets
+stage.
+
+### Upgrade notes (read before deploying)
+1. **Back up the database, and stop the edge before its migration.** An edge older than 2.10.3 can't run on
+   the migrated schema: its writes fail, and its updates by account number alone would overwrite every
+   bank's row. Going back to an older edge after the migration needs the backup. Payments to the edge are
+   refused from the stop until the 2.10.3 edge is up.
+   - Helm: a pre-upgrade hook scales the edge to zero and waits for its pods to go when the running edge is
+     older than 2.10.3 (`edge.stopBeforeMigration: auto`; `true` or `false` to choose; the hook needs a
+     kubectl image, `migrations.kubectlImage`).
+   - Kubernetes manifests: `kubectl scale deployment sentinel-go --replicas=0` and wait (the steps are at the
+     top of `infra/k8s/edge-migrate-job.yaml`).
+   - Compose: `docker compose stop sentinel-go` before `docker compose up -d --build`.
+   - GitOps (Argo CD, Flux, `helm template`): the hook can't see the running edge and doesn't render. Scale
+     the edge to zero yourself before syncing.
+   - With `edge.tenantId` set, the chart refuses the upgrade, before stopping anything, until
+     `edge.legacyRows` is set.
+   - Don't `helm rollback` (or let `--atomic` roll back) to a release before 2.10.3 after the migration: the
+     old edge's payments fail, and its queues read every bank's rows. Restore the backup instead.
+2. **The edge's tables are migrated by a step of their own:** `sentinel-go migrate`
+   (`infra/k8s/edge-migrate-job.yaml` after `migrate-job.yaml`; the chart's pre-upgrade hook after the core's;
+   the `edge-migrate` service in Compose). It connects directly, not through PgBouncer. In production the edge
+   never changes its schema and refuses to start until this ran; in development it migrates itself at
+   start-up. `transactions`, `account_profiles` and `merchant_profiles` get a bank column and (bank, ID)
+   primary keys; `risk_assessments`, `edge_outbox` and `edge_rescore` get a bank column. Rows already there
+   are marked as written before 2.10.3 (`__legacy__`): their bank is unknown, so no edge reads them until
+   decided. New rows must name their bank.
+3. **The decision about those rows comes first.** The migration is one transaction: if the decision is
+   missing or not allowed it stops before changing anything, and a failure part-way changes nothing either.
+   - **Without `EDGE_TENANT_ID`, where no API key belongs to a bank:** the rows stay the deployment's,
+     automatically.
+   - **With `EDGE_TENANT_ID`:** set `EDGE_LEGACY_ROWS` (Helm: `edge.legacyRows`) for the migration, even in a
+     single-bank deployment: `adopt` if this database held only that bank's edge data, or `set-aside` to keep
+     them unread (this edge's own baselines restart; the core's are unaffected). Set-aside is final: a later
+     `adopt` is ignored. Pending rescores and alerts among set-aside rows are not sent, so let the queues
+     drain before stopping the old edge (`outbox_backlog` and `rescore_backlog` at 0 on `/ready`). The
+     decision is recorded in `edge_migration_log`.
+   - `adopt` is refused where API keys belong to more than one bank, or more than one bank is registered. That
+     check can't see banks whose edges shared the database without a core key (rules-only edges, or edges on
+     the master key): `adopt` is your statement that the rows are this bank's.
+   - A row whose key the bank already has is left with the marker and reported, never overwritten.
+   - A table whose primary key has any other shape stops the migration rather than being guessed at. On
+     SQLite (development) the rebuild keeps columns, indexes and data but not CHECK, foreign-key or column
+     constraints, and refuses tables with triggers.
+4. **The edge's tables are locked exclusively for the whole migration;** its duration grows with their size
+   and hasn't been measured. Payments wait behind the lock while it is requested, up to
+   `EDGE_MIGRATION_LOCK_TIMEOUT` (default `30s`), after which the migration gives up. On later upgrades, with
+   nothing to migrate, it takes no locks.
+5. **The edge needs `EDGE_FALLBACK_REVIEW_AMOUNT` in production** (an amount in `EDGE_FALLBACK_CURRENCY`,
+   default NGN, or `off`), also in rules-only mode; the manifests and chart set 500000. Rules-only edges now
+   hold payments from that amount for review.
+6. **Model promotion:** models trained before 2.10.3 have no recorded gate and need `force=true` (audited) to
+   be promoted again; retrain instead where you can.
+7. **Federation (only if you run the shared federation NATS).** Each bank now connects to it with
+   `FEDERATION_NATS_URL`, `FEDERATION_BANK_CODE`, `FEDERATION_NATS_USER` and `FEDERATION_NATS_PASSWORD`; its
+   `NATS_URL` points at its own NATS. The cluster needs `nats-federation-tls` and `federation-nats-users` (one
+   password per bank, plus `aggregator`). See docs/FEDERATION.md.
+
+### Fixed
+- An edge's ledger, customer baselines and merchant volumes were keyed by payment ID, account number and
+  merchant ID alone. Edges of different banks sharing a database mixed baselines and limits, and a payment
+  ID used at one bank was refused as a duplicate at another. All are now kept per bank.
+- Each edge's flushers sent every bank's queued payments and alerts: an edge could send another bank's
+  payment to the core with its own key, which files it under its own bank. Each edge now sends, counts and
+  reports only its own bank's rows.
+- Two first payments of the same new customer at once could lose one baseline update: each created the
+  profile from nothing. The profile is now created if missing and then locked, so payments update it one
+  after another.
+- The federation NATS accepted anyone, without TLS, and the example deployment put each bank's own event bus
+  on it, so every bank's alerts were readable by the others. Banks now keep their own NATS and reach the
+  federation through a separate connection (`FEDERATION_NATS_URL`) as their own user. On the shared cluster
+  each bank may receive only its own queries, alerts, case referrals and replies (`_INBOX_<bank>`); TLS is on,
+  and a network policy admits only the banks' cores and the aggregator, which may only read alerts. The
+  federation smoke now runs a real nats-server with these users.
+- The federation service had no broker in the running app (alerts weren't published and queries reported
+  the federation unavailable); it now uses the federation connection when one is configured. A federation
+  message that can't be sent is logged, never queued for the bank's own NATS.
+- `start.sh` quotes every `NATS_<NAME>_PASSWORD`, not only the core's, worker's and edge's.
+- A model could be promoted on a lucky hold-out: the gate compared point estimates with as few as 5 fraud
+  cases, and counted unreviewed payments as proven legitimate. Promotion now needs at least 30 confirmed fraud
+  cases, a PR AUC gain over the rules whose 95% interval (bootstrapped by receiving account) is above zero on
+  confirmed outcomes, and no loss on all matured payments, which stops a model that only ranks against the
+  rules. Promotion reads the recorded evaluation, so retiring a rejected model no longer lets it be promoted
+  without `force` (docs/ML_GUIDE.md).
+- When the core didn't answer, the edge approved any payment its rules approved. It now holds payments from
+  `EDGE_FALLBACK_REVIEW_AMOUNT` (required in production) for review, including ones that would go through
+  after step-up authentication, and does the same in rules-only mode. Amounts in other currencies are
+  converted with `EDGE_FALLBACK_RATES`; without a rate they are held. Such decisions carry `CORE_UNAVAILABLE`
+  or `RULES_ONLY`.
+- `GET /v1/investigate/{id}` answered 200 with an invented "fits the historical baseline" verdict for a
+  payment that doesn't exist or belongs to another bank. It now answers 404 `TRANSACTION_NOT_FOUND`.
+- Docs claimed PCI DSS Level 1, CBN and NDPR compliance, and millions of TPS; none is assessed or measured.
+  They now say what is measured (about 35 TPS through the full pipeline on 2 vCPUs) and that nothing is
+  certified. `docs/FEATURE_MAP.yaml` says how far each feature is proven, and a check keeps it honest.
+
+### Changed
+- Dependency updates: nginx 1.31, golang 1.27 (edge build image), the Go module group, vite 8.4.1 and the
+  Python group. pydantic 2.12, pydantic_core 2.41 and aiosqlite 0.21 stay, as CrewAI requires.
+- Dependabot opens its PRs against `stage` and no longer proposes pydantic, pydantic-core or aiosqlite
+  upgrades that CrewAI doesn't allow.
+
+---
+
 ## [2.10.2] - 2026-12-02
 
 Two security fixes: NATS signs in every client, and an edge never applies another bank's data.

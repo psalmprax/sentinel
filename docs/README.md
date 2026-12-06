@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Stack-Python%20%2B%20Go-orange" alt="Stack">
 </p>
 
-**SentinelNG** is an enterprise-grade fraud detection and prevention platform designed for financial institutions. It combines real-time transaction scoring, machine learning, inter-bank federation, and comprehensive case management to detect and prevent financial fraud at scale.
+**SentinelNG** is a fraud detection and prevention platform for banks. It combines real-time transaction scoring, rules with governed machine learning, inter-bank federation and case management. It has not yet run at a bank; [FEATURE_MAP.yaml](FEATURE_MAP.yaml) says how far each feature is proven.
 
 ---
 
@@ -53,7 +53,7 @@ SentinelNG is an **autonomous fraud prevention platform** that:
 - Docker & Docker Compose
 - Kubernetes (for production)
 - Python 3.12+
-- Go 1.21+ (for the ingestion service)
+- Go 1.26+ (for the edge service)
 
 ### Running Locally
 
@@ -153,6 +153,7 @@ docker-compose up -d
 
 ## 📖 Documentation
 
+- [Feature Map](FEATURE_MAP.yaml) - Every feature, how far it is proven (tested, used for real over HTTP, or not yet run), and its known limits
 - [API Reference](API_REFERENCE.md) - Complete endpoint documentation
 - [Deployment Guide](DEPLOYMENT.md) - Kubernetes & Docker deployment
 - [Architecture Overview](ARCHITECTURE.md) - System design details
@@ -212,12 +213,15 @@ PUT  /v1/claims/{id}/resolve
 
 ## 📊 Performance
 
-| Metric | Value |
+Measured on a 2-vCPU machine (full method and figures: [PERFORMANCE.md](PERFORMANCE.md)):
+
+| Measurement | Result |
 |--------|-------|
-| Transaction Scoring Latency | <100ms (P99) |
-| API Throughput | 10,000 TPS (Go service) |
-| ML Model Inference | <20ms |
-| Federation Alert Share | <50ms |
+| Full decision pipeline (core, PostgreSQL) | about 34-36 scores per second; latency rises with concurrency (109 ms at 4 clients, 449 ms at 16) |
+| The 2.5 pipeline, before sanctions screening | about 80 scores per second |
+
+Higher throughput comes from more workers and nodes; capacity at a bank's volume needs a load test on its
+hardware. No throughput or latency figure here is a guarantee.
 
 ---
 

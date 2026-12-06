@@ -1,0 +1,322 @@
+# What SentinelNG does, and how far each claim is proven.
+#
+# A feature's maturity may not be higher than its evidence allows (tests/test_feature_map.py checks this,
+# and that every file, test and walkthrough step cited here exists):
+#   implemented           code exists; no test of it has been run
+#   tested                a cited test of the behaviour (not one marked config: true, which only checks
+#                         that settings or manifests are in place) is in a suite with a recorded run
+#   walkthrough_verified  also used for real over HTTP by scripts/feature_walkthrough.py (a recorded run)
+#   production_verified   also seen working in a real deployment: production_evidence must say where and
+#                         when. No feature has this yet; nothing here has run at a bank.
+#
+# A suite's last_run is recorded by hand from a real run, with the commit it ran on. CI
+# (.github/workflows/ci.yml) is set up to re-prove every suite, but has not run since the account's billing
+# stopped it. A suite with no last_run proves nothing yet, however many tests it has.
+
+suites:
+  core_python:
+    command: cd sentinel-ng-core && pytest -q
+    last_run: {date: 2026-12-06, where: local, commit: dec26f8, result: "948 passed, 7 skipped"}
+  walkthrough:
+    command: python scripts/feature_walkthrough.py --url <core> --key <admin key>
+    last_run: {date: 2026-12-06, where: "local, fresh core on SQLite (development mode)", commit: dec26f8,
+               result: "16/16 steps passed"}
+  go_edge:
+    command: cd sentinel-ng-go && go test ./...
+    last_run: null
+    why_not_run: >-
+      Not compiled or run since 2.10.2: the Go module proxy is unreachable from the build environment and CI
+      has not started (account billing). Its tests prove nothing until CI runs them.
+  real_nats_server:
+    command: pytest tests/test_v2102_nats_auth.py and scripts/federation_smoke.py with nats-server installed
+    last_run: null
+    why_not_run: The CI job installs nats-server; CI has not started (account billing).
+
+features:
+  - id: real_time_scoring
+    name: Score a payment and explain the decision
+    who: integrator
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/main.py, sentinel-ng-core/app/decisioning.py, sentinel-ng-core/app/scorers.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_platform_v23.py::test_reason_codes_add_up_to_score
+    walkthrough: [score_everyday_payment]
+    limits: Accuracy is measured on synthetic and pilot-style data only; no bank's live traffic yet.
+
+  - id: idempotent_retries
+    name: A retried payment gets the stored decision, not a second score
+    who: integrator
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/main.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_console_api.py::test_retry_replays_the_original_decision
+      - core_python: sentinel-ng-core/tests/test_merge_reconciliation.py::test_retry_returns_stored_decision_without_rescoring
+    walkthrough: [retry_is_idempotent]
+
+  - id: api_keys_and_scopes
+    name: Keys per system with scopes (score, read, write, admin)
+    who: administrator
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/api_key_manager.py, sentinel-ng-core/app/api_key_routes.py, sentinel-ng-core/app/security.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_auth_and_learning.py::test_read_scope_blocked_from_administering_keys
+      - core_python: sentinel-ng-core/tests/test_platform_v25.py::test_rate_limit_is_per_credential
+    walkthrough: [issue_integrator_key]
+
+  - id: block_and_watch_lists
+    name: Block and watch lists checked on every payment
+    who: analyst
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/lists.py, sentinel-ng-core/app/lists_routes.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_national_ids.py::test_block_list_matches_a_phone_in_either_form
+    walkthrough: [block_list_stops_payment, held_payment_reaches_the_queue]
+
+  - id: scam_detection
+    name: Authorised push-payment scam signals (narratives, coaching)
+    who: integrator
+    maturity: implemented
+    code: [sentinel-ng-core/app/typologies.py, sentinel-ng-core/app/session_intel.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_global.py::test_multilingual_scam_wording
+      - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_coached_scam_raises_signals_and_stop_warning
+      - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_specific_scam_narrative_warns_even_if_approved
+      - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_mild_behavioural_deviation_does_not_warn_on_approval
+    walkthrough: [scam_narrative_is_flagged]
+    limits: >-
+      Wording lists are hand-built; recall on real scam reports is unmeasured. Specific scam-family narrative
+      signals now produce a customer caution warning even when their points alone leave the payment approved.
+      Generic behavioural deviations still do not interrupt approved payments; warnings on live customer
+      traffic and customer-response outcomes remain unmeasured.
+
+  - id: account_freeze
+    name: Freeze an account; its next payment is stopped
+    who: analyst
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/main.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_console_api.py::test_frozen_sender_is_blocked
+    walkthrough: [freeze_blocks_sender]
+
+  - id: case_management
+    name: Held payments queue, investigation and resolution
+    who: analyst
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/case_management.py, sentinel-ng-core/app/case_routes.py, sentinel-ng-core/app/investigator.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_console_api.py::test_case_listing_includes_risk_context
+      - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_an_invisible_or_unknown_payment_gets_no_invented_verdict
+    walkthrough: [held_payment_reaches_the_queue, investigate_explains]
+
+  - id: outcome_labels
+    name: A resolved case becomes a confirmed training label
+    who: analyst
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/case_routes.py, sentinel-ng-core/app/model_registry.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_outcome_labels.py::test_case_outcome_is_required_and_becomes_the_label
+    walkthrough: [resolve_becomes_a_label]
+
+  - id: disputes
+    name: Customer disputes with regulatory due dates
+    who: analyst
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/chargeback.py, sentinel-ng-core/app/claims.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_platform_v25.py::test_dispute_deadlines
+      - core_python: sentinel-ng-core/tests/test_chargebacks.py::test_a_bank_sees_only_its_own_chargebacks
+    walkthrough: [customer_dispute]
+
+  - id: rule_simulation
+    name: Simulate a rule change on past decisions before it goes live
+    who: administrator
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/rules_engine.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_platform_v23.py::test_simulation
+    walkthrough: [simulate_a_rule_change]
+
+  - id: model_governance
+    name: Models promoted only on a significant gain over the rules on confirmed outcomes, and no loss on all payments
+    who: administrator
+    maturity: tested
+    code: [sentinel-ng-core/app/model_registry.py, sentinel-ng-core/app/model_routes.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_a_better_point_estimate_on_a_handful_of_cases_is_not_enough
+      - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_unreviewed_payments_never_count_as_confirmed_outcomes
+      - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_a_model_ranking_against_the_rules_is_not_promoted
+      - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_a_rejected_model_cant_be_promoted_by_retiring_it_first
+      - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_model_that_does_not_beat_rules_is_rejected
+    walkthrough: [model_needs_evidence]
+    limits: >-
+      Over HTTP the walkthrough reaches only the refusal to train without enough outcomes, not the promotion
+      gate, so this stays tested. Model features are derived from the rules' own signals, so a model can
+      re-weight what the rules see but not discover what they miss. Retraining until a model passes is not
+      counted against it. No model has been promoted on real outcomes.
+
+  - id: insider_risk
+    name: Staff activity scored for insider risk
+    who: administrator
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/insider_risk.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_v29_rebuilt_areas.py::test_leads_list_flagged_staff_highest_first
+      - core_python: sentinel-ng-core/tests/test_v210_review_fixes.py::test_insider_cases_are_for_admins_only
+    walkthrough: [insider_activity]
+
+  - id: tenant_isolation
+    name: Banks sharing a deployment can't see each other's data
+    who: administrator
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/tenancy.py, sentinel-ng-core/app/multi_tenant.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_tenant_isolation_v28.py::test_customer_profiles_stay_with_their_bank
+      - core_python: sentinel-ng-core/tests/test_platform_v25.py::test_tenant_cannot_reach_other_tenants_case_files_or_shared_lists
+    walkthrough: [banks_are_isolated]
+
+  - id: metrics_and_alerts
+    name: Prometheus metrics behind the alert rules
+    who: operator
+    maturity: walkthrough_verified
+    code: [sentinel-ng-core/app/metrics.py, infra/k8s/alerts.yaml]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_v29_rebuilt_areas.py::test_metrics_expose_what_the_alert_rules_watch
+    walkthrough: [metrics_exported, health]
+
+  - id: degraded_mode
+    name: Hold larger payments when dependencies fail
+    who: operator
+    maturity: tested
+    code: [sentinel-ng-core/app/degraded_mode.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_v29_rebuilt_areas.py::test_redis_drill_holds_larger_payments_for_review
+      - core_python: sentinel-ng-core/tests/test_v29_rebuilt_areas.py::test_a_real_redis_failure_degrades_instead_of_failing
+
+  - id: kyc_screening
+    name: Sanctions and watch-list screening, closed when its source is missing
+    who: integrator
+    maturity: tested
+    code: [sentinel-ng-core/app/kyc_screening.py, sentinel-ng-core/app/sanctions.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_fail_closed.py::test_kyc_unavailable_in_production
+      - core_python: sentinel-ng-core/tests/test_fail_closed.py::test_scoring_path_applies_kyc_flags
+    limits: Development runs against demo lists; production needs KYC_WATCHLIST_PATH.
+
+  - id: goaml_reporting
+    name: Suspicious activity reports in goAML format
+    who: analyst
+    maturity: tested
+    code: [sentinel-ng-core/app/goaml.py, sentinel-ng-core/app/sar_generator.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_global.py::test_goaml_report_is_valid_against_a_published_fiu_schema
+      - core_python: sentinel-ng-core/tests/test_v29_rebuilt_areas.py::test_sar_refused_in_production_without_goaml_settings
+    limits: Validated against a published schema; never submitted to a financial intelligence unit.
+
+  - id: ussd_verification
+    name: USSD velocity and SIM-swap checks
+    who: integrator
+    maturity: tested
+    code: [sentinel-ng-core/app/ussd_adapter.py, sentinel-ng-core/app/telco_signals.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_fail_closed.py::test_ussd_velocity_is_real_and_deterministic
+      - core_python: sentinel-ng-core/tests/test_fail_closed.py::test_ussd_sim_swap_detected_on_registered_imsi_mismatch
+    limits: SIM-swap data needs a telco provider; none is connected.
+
+  - id: voice_and_video_checks
+    name: Vendor-backed voice, liveness and deepfake checks
+    who: integrator
+    maturity: tested
+    code: [sentinel-ng-core/app/media_verification.py, sentinel-ng-core/app/liveness_service.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_vendor_adapters.py::test_voice_recording_checked_synchronously
+      - core_python: sentinel-ng-core/tests/test_production_safety.py::test_liveness_rejects_invalid_signature
+    limits: Tested against vendor stand-ins; no vendor account has been connected.
+
+  - id: consortium_mesh
+    name: Banks share alerts about receiving accounts
+    who: analyst
+    maturity: tested
+    code: [sentinel-ng-core/app/consortium.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_v29_rebuilt_areas.py::test_mesh_query_reads_shared_alerts
+      - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_consortium_needs_admin_to_ingest
+
+  - id: nats_service_auth
+    name: Each service signs in to NATS as itself and may use only its subjects
+    who: operator
+    maturity: implemented
+    code: [infra/nats/start.sh, infra/k8s/nats.yaml, sentinel-ng-core/app/broker.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_v2102_nats_auth.py::test_every_nats_client_in_the_manifests_signs_in_as_its_own_user
+        config: true
+      - real_nats_server: sentinel-ng-core/tests/test_v2102_nats_auth.py::test_nats_refuses_anonymous_clients_and_wrong_passwords
+    limits: >-
+      What NATS refuses is proven only by the tests against a real nats-server, which have not run since CI
+      stopped; the configuration checks have.
+
+  - id: federation
+    name: Banks query and alert each other through a shared federation NATS, each as its own user
+    who: operator
+    maturity: implemented
+    code: [sentinel-ng-core/app/federation_service.py, infra/k8s/federation.yaml, scripts/federation_smoke.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_v2102_nats_auth.py::test_federation_uses_its_own_connection_not_the_banks_nats
+        config: true
+      - real_nats_server: sentinel-ng-core/tests/test_v2102_nats_auth.py::test_each_bank_reaches_the_federation_as_its_own_user_and_keeps_its_own_nats
+    limits: >-
+      The core-side test only shows the service picks the federation connection; that each bank can reach only
+      its own subjects is proven only by the real nats-server smoke, which has not run since CI stopped.
+
+  - id: edge_scoring
+    name: Low-latency edge scores locally and asks the core for the full decision
+    who: integrator
+    maturity: implemented
+    code: [sentinel-ng-go/handlers.go, sentinel-ng-go/core.go, sentinel-ng-go/risk.go]
+    tests:
+      - go_edge: sentinel-ng-go/core_test.go::TestCoreDecisionIsReturned
+      - go_edge: sentinel-ng-go/core_test.go::TestSlowCoreFallsBackAndQueuesRescore
+    limits: Go tests unrun (see suites.go_edge).
+
+  - id: edge_fallback_hold
+    name: When the core can't answer, the edge holds larger payments for review
+    who: operator
+    maturity: implemented
+    code: [sentinel-ng-go/risk.go, sentinel-ng-go/config.go]
+    tests:
+      - go_edge: sentinel-ng-go/core_test.go::TestFallbackHoldsLargerPaymentsWhenTheCoreDoesNotAnswer
+      - go_edge: sentinel-ng-go/core_test.go::TestProductionNeedsAFallbackDecisionWithACore
+      - go_edge: sentinel-ng-go/core_test.go::TestFallbackHoldConvertsOtherCurrenciesAndHoldsWhenItCant
+      - go_edge: sentinel-ng-go/core_test.go::TestRulesOnlyEdgesHoldLargerPaymentsToo
+      - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_every_edge_with_a_core_has_a_fallback_decision
+        config: true
+    limits: >-
+      The Python test checks every deployment sets the policy; the policy's behaviour is proven only by the
+      unrun Go tests.
+
+  - id: edge_per_bank_tables
+    name: Edges of several banks share a database, keyed by bank, with a guarded one-way migration
+    who: operator
+    maturity: implemented
+    code: [sentinel-ng-go/migrate.go, sentinel-ng-go/database.go, infra/k8s/edge-migrate-job.yaml]
+    tests:
+      - go_edge: sentinel-ng-go/edge_bank_keys_test.go::TestTablesFromBefore2103AreMigratedOnPostgres
+      - go_edge: sentinel-ng-go/edge_bank_keys_test.go::TestA2102EdgeStillRunningCantWriteRowsOfNoBankOnPostgres
+      - go_edge: sentinel-ng-go/edge_bank_keys_test.go::TestStartUpChangesNothingOnPostgres
+      - go_edge: sentinel-ng-go/edge_bank_keys_test.go::TestTwoBanksPayingFromTheSameAccountNumberAtOnceOnPostgres
+      - core_python: sentinel-ng-core/tests/test_v2103_edge_migration_rollout.py::test_compose_starts_the_edge_only_after_its_migration
+        config: true
+      - core_python: sentinel-ng-core/tests/test_v2103_edge_migration_rollout.py::test_helm_stops_an_older_edge_before_the_migrations
+        config: true
+    limits: >-
+      A one-way door. The Python tests check only the rollout order; the migration itself is proven only by
+      the unrun Go tests against PostgreSQL. The Helm stop hook has never run against a cluster, and no test
+      upgrades a database with rows from 2.10.2.
+
+  - id: nibss_integration
+    name: NIBSS BVN and NIP checks
+    who: integrator
+    maturity: tested
+    code: [sentinel-ng-core/app/nibss_adapter.py]
+    tests:
+      - core_python: sentinel-ng-core/tests/test_v26_round2.py::test_unreachable_nibss_is_not_a_failed_bvn
+    limits: Simulated outside production; never connected to NIBSS.

@@ -24,7 +24,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: sentinel-go
-        image: sentinel-registry.local/go-ingestion:2.10.2
+        image: sentinel-registry.local/go-ingestion:2.10.3
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8081
@@ -69,6 +69,11 @@ spec:
             secretKeyRef:
               name: sentinel-secrets
               key: core-api-key
+        # When the core doesn't answer, payments from this amount are held for review instead of approved on the
+        # edge's rules alone (a later rescore can't recall money already sent). The core's own degraded-mode
+        # default: a tenth of the jurisdiction's large-transaction threshold (NGN 5,000,000).
+        - name: EDGE_FALLBACK_REVIEW_AMOUNT
+          value: "500000"
         - name: EDGE_CORE_TIMEOUT_MS
           value: "150"
         # In a deployment shared by several banks, the bank this edge serves: account numbers are unique only

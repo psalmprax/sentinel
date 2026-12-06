@@ -23,7 +23,7 @@ Required keys:
   `python -m app.artifact_signing --sign-existing` (or set `MODEL_ALLOW_UNSIGNED=true` until you do).
 - `gemini-api-key` when `SENTINEL_LLM_PROVIDER=google`
 - `database-url` (PostgreSQL URL with `sslmode=verify-full`; point it at `pgbouncer:6432` when `pgbouncer.yaml` is deployed)
-- `database-direct-url` (PostgreSQL URL that bypasses PgBouncer, used by the `sentinel-migrate` Job)
+- `database-direct-url` (PostgreSQL URL that bypasses PgBouncer, used by the `sentinel-migrate` and `sentinel-edge-migrate` Jobs)
 - `redis-url` (Redis URL using `rediss://`)
 - `redis-password`
 - `nats-core-password`, `nats-worker-password`, `nats-edge-password` (32+ random characters each, e.g.
@@ -62,6 +62,7 @@ Build and publish immutable images before replacing the image tags in the manife
 ## Migrations, connection pooling and load testing
 
 - `migrate-job.yaml`: runs `alembic upgrade head` before each rollout, directly against PostgreSQL.
+- `edge-migrate-job.yaml`: runs `sentinel-go migrate` after it and before the edge rolls out (the edge refuses to start on an unmigrated schema in production). Upgrading from an edge older than 2.10.3: stop the edge first; the steps are at the top of the file.
 - `pgbouncer.yaml`: transaction-pooling PgBouncer (2 replicas) between the API and PostgreSQL. Needs the
   `pgbouncer-auth` Secret (`userlist.txt` with SCRAM verifiers) and `pgbouncer-tls` (`tls.crt`, `tls.key`,
   `ca.crt`). Build the image from `infra/pgbouncer/Dockerfile`.

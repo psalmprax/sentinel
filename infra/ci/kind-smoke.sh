@@ -40,6 +40,7 @@ dump() {
   done
   echo "--- previous container: sentinel-go"; kubectl logs deployment/sentinel-go --previous --tail=40 || true
   kubectl logs job/sentinel-migrate --tail=80 || true
+  kubectl logs job/sentinel-edge-migrate --tail=80 || true
   kubectl logs nats-0 --tail=40 --all-containers || true
   kubectl logs postgres-0 -c postgres --tail=40 || true
   kubectl logs -l app=pgbouncer --tail=40 || true
@@ -120,6 +121,8 @@ kubectl rollout status deployment pgbouncer --timeout=180s
 log "migrations (the migrate Job)"
 kubectl apply -f "$K8S/migrate-job.yaml"
 kubectl wait --for=condition=complete job/sentinel-migrate --timeout=300s
+kubectl apply -f "$K8S/edge-migrate-job.yaml"
+kubectl wait --for=condition=complete job/sentinel-edge-migrate --timeout=300s
 
 log "workloads"
 sed 's/ReadWriteMany/ReadWriteOnce/' "$K8S/backend.yaml" | kubectl apply -f -

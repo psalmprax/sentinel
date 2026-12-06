@@ -1,0 +1,77 @@
+# The edge's schema (2.10.3: its tables are keyed by bank). Run after the core's migrate Job and before the
+# edge's rollout; the edge itself never changes its schema in production and refuses to start until this ran.
+# Connects to PostgreSQL directly, not through PgBouncer.
+#
+# Upgrading from an edge older than 2.10.3: stop it first. It can't run on the migrated schema (its writes
+# fail, and its updates by account number alone would overwrite every bank's row). Back up the database:
+# going back to the old edge needs that backup.
+#
+#   kubectl scale deployment sentinel-go --replicas=0
+#   kubectl wait --for=delete pod -l app=sentinel-go --timeout=5m
+#   kubectl delete job sentinel-edge-migrate --ignore-not-found
+#   kubectl apply -f infra/k8s/edge-migrate-job.yaml && kubectl wait --for=condition=complete job/sentinel-edge-migrate --timeout=30m
+#   kubectl apply -f infra/k8s/go-service.yaml
+#
+# Rows the edge wrote before 2.10.3 belong to no bank. With EDGE_TENANT_ID set (the same value as in
+# go-service.yaml) the Job refuses, changing nothing, until EDGE_LEGACY_ROWS says what they are:
+#   adopt      they are this bank's (refused where the deployment serves several banks)
+#   set-aside  they stay with no bank, kept for audit, never read; final
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sentinel-edge-migrate
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app: sentinel-backend           # same network policy as the core's migrate Job (egress to postgres:5432)
+        role: migrate
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: sentinel-go
+        image: sentinel-registry.local/go-ingestion:2.10.3
+        command: ["sentinel-go", "migrate"]
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: database-direct-url
+        # The same bank as the edge's EDGE_TENANT_ID in go-service.yaml
+        - name: EDGE_TENANT_ID
+          value: ""
+        - name: EDGE_LEGACY_ROWS
+          value: ""
+        volumeMounts:
+        - name: database-ca
+          mountPath: /etc/sentinel/tls
+          readOnly: true
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+      volumes:
+      # sslrootcert=/etc/sentinel/tls/database-ca.crt in database-direct-url
+      - name: database-ca
+        secret:
+          secretName: sentinel-database-ca
+          optional: true
+          items:
+          - key: ca.crt
+            path: database-ca.crt

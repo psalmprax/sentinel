@@ -73,7 +73,7 @@ trade-off is acceptable. The edge has its own keys (`EDGE_API_KEYS`), never the 
 ### Prerequisites
 
 - Python 3.12+
-- Go 1.21+
+- Go 1.26+
 - PostgreSQL 15+
 - NATS Server 2.10+
 - Docker & Docker Compose (optional)

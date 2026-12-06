@@ -1,6 +1,7 @@
-# Optional: the multi-agent investigation council (crewai). Not in the default image: crewai pulls in
-# litellm and chromadb, which carry published vulnerabilities (some unfixed). Install only where the
-# council is used, and keep litellm at the newest release:  pip install -r requirements-agents.txt
+# Optional: the multi-agent investigation council (crewai). Install only where the council is used.
+# CrewAI 1.15.50's maintained litellm extra pins the reviewed 1.105.3 release; do not float LiteLLM.
+# This file pins the direct agent packages. Its transitive environment still needs a generated lock + hashes
+# before production deployment; CI's pip-audit gate covers this optional installation.
 -r requirements.txt
-crewai>=1.15,<2  # floor: an incompatible pin elsewhere must fail, not silently backtrack CrewAI
-litellm>=1.112.0
+crewai==1.15.50
+litellm==1.105.3

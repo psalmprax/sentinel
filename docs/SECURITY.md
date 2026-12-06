@@ -34,15 +34,16 @@ SentinelNG uses a "defense in depth" approach - multiple layers of security so t
 |---------|-------------------|-----------------|
 | API Key Auth | Unauthorized access | Only approved systems can connect |
 | JWT Tokens | Token forgery | Federated banks verified securely |
-| Rate Limiting | DDoS attacks | System always available |
-| Tenant Isolation | Data leaks | Banks never see each other's data |
-| Encryption | Data theft | Stolen data is unreadable |
+| Rate Limiting | Request floods from one client | One client can't exhaust the API for others |
+| Tenant Isolation | Data leaks between banks | Every query is limited to the caller's bank (covered by the test suite and the walkthrough; see FEATURE_MAP.yaml) |
+| Encryption | Data theft in transit and at rest | TLS between services; sensitive fields encrypted or hashed |
 
 ### Compliance
 
-- **PCI DSS Level 1** - Highest payment card security standard
-- **CBN Compliant** - Meets all Central Bank of Nigeria requirements
-- **NDPR Compliant** - Nigeria Data Protection Regulation ready
+SentinelNG is **not certified** against PCI DSS, and no regulator has assessed it. It is built to support a
+bank's own compliance (CBN guidance, NDPR/NDPA, GDPR, PCI DSS scope reduction), but certification and
+regulatory sign-off need independent assessment of a real deployment. What is implemented, what each control
+maps to, and what still needs an assessor: [COMPLIANCE.md](COMPLIANCE.md) and [PCI_DSS.md](PCI_DSS.md).
 
 ---
 
@@ -201,7 +202,7 @@ Combined anomalies (e.g., Bulk export at 2 AM from a restricted branch) will tri
 - `npm audit --audit-level=high` on the console and the JavaScript SDK;
 - a container image scan (Trivy).
 
-The optional CrewAI agents have their own `requirements-agents.txt` and are tested in CI. They are kept out of the default install because their dependency tree carried unfixed vulnerabilities.
+The optional CrewAI agents have their own `requirements-agents.txt`, which the CI pipeline is set up to audit for known vulnerabilities (CI has not run since its billing stopped; `pip-audit` found none locally on 2026-12-06). They are kept out of the default install because their dependency tree carried unfixed vulnerabilities.
 
 **Hardening in 2.7.1:**
 - **XML parsing.** Sanctions lists are parsed with `defusedxml`; DTDs and entities are refused.
