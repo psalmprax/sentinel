@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 import pytest
 from sqlmodel import SQLModel, Session, create_engine, select
+from sqlalchemy.exc import IntegrityError
+from app.graph_store import GraphEdge
 
 from app.strategic_intelligence import (
     RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
@@ -110,3 +112,23 @@ def test_frozen_adversarial_fixture_compares_models_at_equal_alert_budget():
     candidate = adversarial_metrics(labels, [r["candidate_score"] for r in records], alert_budget=budget)
     assert candidate["true_positives"] > baseline["true_positives"]
     assert candidate["alerts"] == baseline["alerts"] == budget
+
+
+def test_persistent_graph_transaction_ids_are_unique_per_bank_not_globally():
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine, tables=[GraphEdge.__table__])
+    with Session(engine) as session:
+        session.add_all([
+            GraphEdge(transaction_id="same-local-id", sender="a1", receiver="b1", amount=10,
+                      tenant_id="bank-a", timestamp="2026-01-01T00:00:00+00:00"),
+            GraphEdge(transaction_id="same-local-id", sender="a2", receiver="b2", amount=20,
+                      tenant_id="bank-b", timestamp="2026-01-01T00:00:00+00:00"),
+        ])
+        session.commit()
+        assert len(session.exec(select(GraphEdge)).all()) == 2
+        session.add(GraphEdge(transaction_id="same-local-id", sender="a3", receiver="b3", amount=30,
+                              tenant_id="bank-a", timestamp="2026-01-01T00:00:00+00:00"))
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+    engine.dispose()
