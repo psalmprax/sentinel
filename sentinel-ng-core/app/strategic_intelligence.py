@@ -134,10 +134,13 @@ class GraphSignal:
 class TemporalFraudGraph:
     """Bounded, incremental temporal graph. Counts distinct counterparties, not rows."""
     def __init__(self, max_edges: int = 100_000, window_seconds: int = 7 * 86400,
-                 pass_through_seconds: int = 30 * 60):
+                 pass_through_seconds: int = 30 * 60,
+                 fan_in_threshold: int = 5, fan_out_threshold: int = 5):
         self.max_edges = max(100, int(max_edges))
         self.window_seconds = max(60, int(window_seconds))
         self.pass_through_seconds = max(60, int(pass_through_seconds))
+        self.fan_in_threshold = max(2, int(fan_in_threshold))
+        self.fan_out_threshold = max(2, int(fan_out_threshold))
         self._edges = deque()
         self._incoming: Dict[Tuple[str, str], Counter] = defaultdict(Counter)
         self._outgoing: Dict[Tuple[str, str], Counter] = defaultdict(Counter)
@@ -213,14 +216,14 @@ class TemporalFraudGraph:
         inbound = self._incoming.get((tenant, str(receiver)), {})
         outbound = self._outgoing.get((tenant, str(sender)), {})
         signals: List[GraphSignal] = []
-        if len(inbound) >= 5:
+        if len(inbound) >= self.fan_in_threshold:
             signals.append(GraphSignal("TEMPORAL_FAN_IN", tenant, str(receiver), len(inbound), self.window_seconds))
-        if len(outbound) >= 5:
+        if len(outbound) >= self.fan_out_threshold:
             signals.append(GraphSignal("TEMPORAL_FAN_OUT", tenant, str(sender), len(outbound), self.window_seconds))
         if self._pairs.get((tenant, str(receiver), str(sender)), 0) > 0:
             signals.append(GraphSignal("RECIPROCAL_TRANSFER", tenant, str(sender), 2, self.window_seconds))
         prior_inbound = self._incoming.get((tenant, str(sender)), {})
-        rapid = any(
+        rapid = len(prior_inbound) >= 2 and any(
             peer != str(receiver)
             and (queue := self._recent_inbound.get((tenant, str(sender), peer)))
             and queue[-1] >= ts - self.pass_through_seconds
