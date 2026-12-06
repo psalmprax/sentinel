@@ -14,6 +14,7 @@ from app.strategic_intelligence import (
     RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
     device_consistency, privacy_preserving_cohort_release, budgeted_privacy_release,
     PrivacyBudgetAccount, PrivacyBudgetRelease, PrivacyBudgetExceeded, population_stability_index, strategic_feature_drift,
+    StrategicEvidenceRecord, install_strategic_evidence_guard,
 )
 
 
@@ -353,6 +354,37 @@ def test_auto_schema_preparation_merges_dual_privacy_ledgers_without_resetting_b
     assert releases == 2
     engine.dispose()
 
+
+def test_strategic_evidence_database_guard_rejects_update_and_delete():
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine, tables=[StrategicEvidenceRecord.__table__])
+    install_strategic_evidence_guard(engine)
+    with Session(engine) as session:
+        record = StrategicEvidenceRecord(
+            assessment_id=1, transaction_id="txn-evidence-1", reason_index=0,
+            reason_code="TEMPORAL_CLOSED_CYCLE", points=0,
+            detector_version="temporal_graph_v1",
+            evidence_json='{"motif":"TEMPORAL_CLOSED_CYCLE"}',
+        )
+        session.add(record)
+        session.commit()
+        record_id = record.id
+        with pytest.raises(IntegrityError):
+            session.exec(update(StrategicEvidenceRecord).where(
+                StrategicEvidenceRecord.id == record_id).values(points=99))
+            session.commit()
+        session.rollback()
+        with pytest.raises(IntegrityError):
+            session.exec(select(StrategicEvidenceRecord).where(
+                StrategicEvidenceRecord.id == record_id)).one()
+            session.delete(record)
+            session.commit()
+        session.rollback()
+        stored = session.exec(select(StrategicEvidenceRecord).where(
+            StrategicEvidenceRecord.id == record_id)).one()
+        assert stored.points == 0
+        assert stored.evidence_json == '{"motif":"TEMPORAL_CLOSED_CYCLE"}'
+    engine.dispose()
 
 def test_privacy_budget_table_names_match_migration_contract():
     assert PrivacyBudgetAccount.__tablename__ == "privacy_budget_account"
