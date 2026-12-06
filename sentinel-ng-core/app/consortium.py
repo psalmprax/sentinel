@@ -514,6 +514,7 @@ class ConsortiumService:
             raise RuntimeError("Unable to initialise consortium feed receipt")
         if not receipt_created:
             if receipt.feed_id == feed_id and receipt.body_digest == body_digest:
+                session.rollback()
                 return {"member": member, "replayed": True, "added": 0, "updated": 0,
                         "skipped": 0, "removed": 0}
             try:
