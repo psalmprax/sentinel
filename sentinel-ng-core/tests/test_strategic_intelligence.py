@@ -445,7 +445,7 @@ def test_privacy_budget_table_names_match_migration_contract():
 
 
 def test_benchmark_reports_ranking_and_calibration_metrics():
-    result = adversarial_metrics([1, 0, 1, 0], [0.9, 0.8, 0.7, 0.1], alert_budget=2)
+    result = adversarial_metrics([1, 0, 1, 0], [0.9, 0.8, 0.7, 0.1], alert_budget=2, probabilities=[0.9, 0.8, 0.7, 0.1])
     assert result["average_precision"] == pytest.approx(5 / 6)
     assert result["roc_auc"] == pytest.approx(0.75)
     assert result["brier_score"] == pytest.approx(0.1875)
