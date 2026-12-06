@@ -19,7 +19,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     op.create_table(
-        "privacybudgetaccount",
+        "privacy_budget_account",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("tenant_id", sqlmodel.sql.sqltypes.AutoString(length=64), nullable=False),
         sa.Column("period", sqlmodel.sql.sqltypes.AutoString(length=7), nullable=False),
@@ -29,11 +29,11 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("tenant_id", "period", name="uq_privacy_budget_tenant_period"),
     )
-    op.create_index("ix_privacybudgetaccount_tenant_id", "privacybudgetaccount", ["tenant_id"])
-    op.create_index("ix_privacybudgetaccount_period", "privacybudgetaccount", ["period"])
+    op.create_index("ix_privacy_budget_account_tenant_id", "privacy_budget_account", ["tenant_id"])
+    op.create_index("ix_privacy_budget_account_period", "privacy_budget_account", ["period"])
 
     op.create_table(
-        "privacybudgetrelease",
+        "privacy_budget_release",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("tenant_id", sqlmodel.sql.sqltypes.AutoString(length=64), nullable=False),
         sa.Column("release_id", sqlmodel.sql.sqltypes.AutoString(length=128), nullable=False),
@@ -44,9 +44,9 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("tenant_id", "release_id", name="uq_privacy_release_tenant_id"),
     )
-    op.create_index("ix_privacybudgetrelease_tenant_id", "privacybudgetrelease", ["tenant_id"])
-    op.create_index("ix_privacybudgetrelease_release_id", "privacybudgetrelease", ["release_id"])
-    op.create_index("ix_privacybudgetrelease_period", "privacybudgetrelease", ["period"])
+    op.create_index("ix_privacy_budget_release_tenant_id", "privacy_budget_release", ["tenant_id"])
+    op.create_index("ix_privacy_budget_release_release_id", "privacy_budget_release", ["release_id"])
+    op.create_index("ix_privacy_budget_release_period", "privacy_budget_release", ["period"])
 
     op.create_table(
         "consortiumaggregate",
@@ -77,5 +77,5 @@ def downgrade() -> None:
     op.drop_index("ix_graph_edge_transaction_id", table_name="graph_edge")
     op.create_index("ix_graph_edge_transaction_id", "graph_edge", ["transaction_id"], unique=True)
     op.drop_table("consortiumaggregate")
-    op.drop_table("privacybudgetrelease")
-    op.drop_table("privacybudgetaccount")
+    op.drop_table("privacy_budget_release")
+    op.drop_table("privacy_budget_account")
