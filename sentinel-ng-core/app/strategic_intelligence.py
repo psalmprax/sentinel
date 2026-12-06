@@ -1,0 +1,213 @@
+"""Strategic fraud intelligence primitives.
+
+These components are deliberately deterministic, tenant-scoped and evidence-producing.
+They do not autonomously freeze accounts: novelty and graph signals are advisory inputs
+which must be combined with corroborating evidence by the decision policy.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import math
+import secrets
+import statistics
+import time
+from collections import Counter, defaultdict, deque
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+
+def _finite(value) -> Optional[float]:
+    try:
+        x = float(value)
+        return x if math.isfinite(x) else None
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class NoveltyResult:
+    available: bool
+    score: float
+    unusual_features: Tuple[str, ...]
+    reason: str
+
+
+class RobustNoveltyDetector:
+    """Robust cohort-relative outlier detector; no labels or model fitting required.
+
+    Fit only on a historical training window. Median/MAD limits are resistant to
+    contaminated tails. Constant features use a scale-aware floor. Missing and
+    non-finite features are ignored, never interpreted as anomalous.
+    """
+    def __init__(self, min_rows: int = 30, z_threshold: float = 4.0):
+        self.min_rows = max(5, int(min_rows))
+        self.z_threshold = max(1.0, float(z_threshold))
+        self._stats: Dict[str, Tuple[float, float]] = {}
+        self._n = 0
+
+    def fit(self, rows: Sequence[Mapping[str, object]]) -> "RobustNoveltyDetector":
+        columns: Dict[str, List[float]] = defaultdict(list)
+        for row in rows:
+            for key, raw in row.items():
+                value = _finite(raw)
+                if value is not None:
+                    columns[str(key)].append(value)
+        self._n = max((len(v) for v in columns.values()), default=0)
+        self._stats = {}
+        if self._n >= self.min_rows:
+            for key, values in columns.items():
+                if len(values) < self.min_rows:
+                    continue
+                center = statistics.median(values)
+                mad = statistics.median(abs(v - center) for v in values)
+                scale = max(1.4826 * mad, abs(center) * 1e-6, 1e-9)
+                self._stats[key] = (center, scale)
+        return self
+
+    def score(self, row: Mapping[str, object]) -> NoveltyResult:
+        if self._n < self.min_rows or not self._stats:
+            return NoveltyResult(False, 0.0, (), "INSUFFICIENT_REFERENCE_HISTORY")
+        zscores = {}
+        for key, raw in row.items():
+            value = _finite(raw)
+            if value is not None and str(key) in self._stats:
+                center, scale = self._stats[str(key)]
+                zscores[str(key)] = abs(value - center) / scale
+        if not zscores:
+            return NoveltyResult(False, 0.0, (), "NO_COMPARABLE_FEATURES")
+        unusual = tuple(sorted(k for k, z in zscores.items() if z >= self.z_threshold))
+        # Saturating score prevents one extreme feature from creating unbounded points.
+        score = min(100.0, 100.0 * sum(min(z, 10.0) for z in zscores.values()) /
+                    (10.0 * max(len(zscores), 1)))
+        return NoveltyResult(True, round(score, 2), unusual,
+                             "NOVEL_BEHAVIOUR" if unusual else "WITHIN_REFERENCE_ENVELOPE")
+
+
+@dataclass(frozen=True)
+class DeviceRisk:
+    score: float
+    reasons: Tuple[str, ...]
+
+
+def device_consistency(signals: Mapping[str, object], known_account_devices: Iterable[str] = (),
+                       device_account_count: int = 1) -> DeviceRisk:
+    """Server-consumable device/session consistency signals.
+
+    Identifiers should be bank-keyed pseudonyms; this function never stores them.
+    """
+    reasons: List[str] = []
+    score = 0.0
+    device = str(signals.get("device_token") or "")
+    known = set(known_account_devices)
+    if device and known and device not in known:
+        score += 15; reasons.append("ACCOUNT_DEVICE_CHANGE")
+    if device and device_account_count >= 4:
+        score += min(30, 5 * (device_account_count - 2)); reasons.append("DEVICE_SHARED_ACROSS_ACCOUNTS")
+    for field, code, points in (
+        ("integrity_failed", "DEVICE_INTEGRITY_FAILED", 25),
+        ("rooted", "ROOTED_DEVICE", 10),
+        ("emulator", "EMULATOR_DEVICE", 15),
+        ("automation", "AUTOMATED_CLIENT", 20),
+        ("remote_access", "REMOTE_ACCESS_ACTIVE", 20),
+        ("screen_sharing", "SCREEN_SHARING_ACTIVE", 10),
+    ):
+        if signals.get(field) is True:
+            score += points; reasons.append(code)
+    return DeviceRisk(round(min(score, 100.0), 2), tuple(reasons))
+
+
+@dataclass(frozen=True)
+class GraphSignal:
+    code: str
+    tenant_id: str
+    subject: str
+    count: int
+    window_seconds: int
+
+
+class TemporalFraudGraph:
+    """Bounded, tenant-isolated temporal graph for burst and cycle discovery."""
+    def __init__(self, max_edges: int = 100_000, window_seconds: int = 7 * 86400):
+        self.max_edges = max(100, int(max_edges))
+        self.window_seconds = max(60, int(window_seconds))
+        self._edges = deque()
+
+    def add(self, tenant_id: str, sender: str, receiver: str, timestamp: float,
+            transaction_id: str = "") -> List[GraphSignal]:
+        if not tenant_id or not sender or not receiver or sender == receiver:
+            return []
+        ts = float(timestamp)
+        self._edges.append((str(tenant_id), str(sender), str(receiver), ts, str(transaction_id)))
+        cutoff = ts - self.window_seconds
+        while self._edges and (self._edges[0][3] < cutoff or len(self._edges) > self.max_edges):
+            self._edges.popleft()
+        tenant_edges = [(s, r, t) for tenant, s, r, t, _ in self._edges
+                        if tenant == str(tenant_id) and t >= cutoff]
+        inbound = Counter(r for _, r, _ in tenant_edges)
+        outbound = Counter(s for s, _, _ in tenant_edges)
+        signals = []
+        if inbound[receiver] >= 5:
+            signals.append(GraphSignal("TEMPORAL_FAN_IN", str(tenant_id), receiver, inbound[receiver], self.window_seconds))
+        if outbound[sender] >= 5:
+            signals.append(GraphSignal("TEMPORAL_FAN_OUT", str(tenant_id), sender, outbound[sender], self.window_seconds))
+        if any(s == receiver and r == sender for s, r, _ in tenant_edges):
+            signals.append(GraphSignal("RECIPROCAL_TRANSFER", str(tenant_id), sender, 2, self.window_seconds))
+        return signals
+
+
+def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float,
+                                      min_cohort: int = 20, sensitivity: float = 1.0,
+                                      secret: Optional[bytes] = None) -> Dict[str, object]:
+    """Release a bounded cohort mean with k-suppression and Laplace DP noise.
+
+    The caller must enforce a privacy budget across releases; this function does not
+    pretend that per-call epsilon alone composes safely.
+    """
+    clean = [min(max(v, 0.0), 1.0) for raw in values if (v := _finite(raw)) is not None]
+    if len(clean) < max(2, int(min_cohort)):
+        return {"released": False, "reason": "K_ANONYMITY_SUPPRESSION", "count": len(clean)}
+    eps = float(epsilon)
+    if not math.isfinite(eps) or eps <= 0 or eps > 10:
+        raise ValueError("epsilon must be finite and in (0, 10]")
+    if sensitivity <= 0 or not math.isfinite(sensitivity):
+        raise ValueError("sensitivity must be positive and finite")
+    mean = sum(clean) / len(clean)
+    # HMAC-derived uniform variate makes tests reproducible when a test secret is supplied.
+    if secret:
+        seed = hmac.new(secret, str(len(clean)).encode(), hashlib.sha256).digest()
+        u = (int.from_bytes(seed[:8], "big") + 0.5) / 2**64 - 0.5
+    else:
+        u = secrets.randbelow(2**53) / 2**53 - 0.5
+    scale = sensitivity / (len(clean) * eps)
+    noise = -scale * math.copysign(math.log1p(-2 * abs(u)), u)
+    return {"released": True, "count": len(clean), "epsilon": eps,
+            "noisy_mean": round(min(1.0, max(0.0, mean + noise)), 6),
+            "mechanism": "LAPLACE_MEAN"}
+
+
+def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
+                        alert_budget: Optional[int] = None) -> Dict[str, object]:
+    """Evaluate attacks on a frozen labelled holdout at an explicit alert budget."""
+    if len(labels) != len(scores) or not labels:
+        raise ValueError("labels and scores must be non-empty and equal length")
+    if any(y not in (0, 1) for y in labels):
+        raise ValueError("labels must be binary")
+    clean_scores = [_finite(s) for s in scores]
+    if any(s is None for s in clean_scores):
+        raise ValueError("scores must be finite numbers")
+    k = len(labels) if alert_budget is None else int(alert_budget)
+    if k < 0 or k > len(labels):
+        raise ValueError("alert_budget must be between zero and dataset size")
+    order = sorted(range(len(labels)), key=lambda i: (-clean_scores[i], i))
+    alerted = set(order[:k])
+    tp = sum(1 for i, y in enumerate(labels) if y and i in alerted)
+    fp = k - tp
+    positives = sum(labels)
+    return {"n": len(labels), "alerts": k, "true_positives": tp, "false_positives": fp,
+            "false_negatives": positives - tp,
+            "precision": tp / k if k else None,
+            "recall": tp / positives if positives else None,
+            "false_positive_rate": fp / (len(labels) - positives) if len(labels) > positives else None,
+            "alert_budget": k}
