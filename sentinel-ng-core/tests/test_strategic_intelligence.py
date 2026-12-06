@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from app.graph_store import GraphEdge
 from app.consortium import (ConsortiumService, ConsortiumFeedReceipt, ConsortiumIndicator,
                             ConsortiumDispute, ConsortiumAggregate, sign)
-from app.rules_engine import RULE_SPECS, defaults, parse_value, validate_cross_field
+from app.rules_engine import defaults, parse_value, validate_cross_field
 
 from app.strategic_intelligence import (
     RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
