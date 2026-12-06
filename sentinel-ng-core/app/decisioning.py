@@ -798,6 +798,8 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
     # Discover cohort-level outliers without labels. Use only prior scored transactions;
     # do not let the candidate transaction contaminate its own reference distribution.
     try:
+        if novelty_mode == "off":
+            raise StopIteration
         from .models import Transaction, reporting_amount
         cutoff = (now() - timedelta(days=90)).isoformat()
         import time
@@ -821,7 +823,9 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                 channel_key = str(channel or "").strip().lower()
                 channel_rarity = math.log((cohort_size + 1.0) / (channel_counts.get(channel_key, 0) + 1.0))
                 return {"log_amount": math.log1p(max(0.0, float(amount or 0.0))),
-                        "hour_of_day": hour, "channel_rarity": channel_rarity}
+                        "hour_sin": math.sin(2.0 * math.pi * hour / 24.0),
+                        "hour_cos": math.cos(2.0 * math.pi * hour / 24.0),
+                        "channel_rarity": channel_rarity}
             history = [features(a, ts, ch) for a, ts, ch in rows]
             detector = RobustNoveltyDetector(min_rows=30, z_threshold=4.5).fit(history)
             _STRATEGIC_NOVELTY_CACHE[tenant_key] = (
@@ -848,6 +852,8 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                                detail="Unusual transaction features versus the bank's prior 90-day cohort "
                                       f"({', '.join(novelty.unusual_features)}; novelty {novelty.score:.0f}/100). "
                                       "Requires corroboration; not a standalone fraud verdict."))
+    except StopIteration:
+        pass
     except Exception as exc:
         logger.warning("Cohort novelty unavailable; abstaining: %s", exc)
 
@@ -857,16 +863,19 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             integrity = (signals or {}).get("integrity") or {}
             if not isinstance(integrity, dict):
                 integrity = {}
+            device_attested = (integrity.get("verified") is True
+                               or (signals or {}).get("device_attested") is True)
             device_signals = {
                 "device_token": getattr(txn, "device_fingerprint", None) or (signals or {}).get("_device_id"),
-                "integrity_failed": (integrity.get("device_integrity") is False
-                                     or (integrity.get("verified") is True
-                                         and integrity.get("app_recognized") is False)),
-                "rooted": (signals or {}).get("rooted") is True,
-                "emulator": (signals or {}).get("emulator") is True,
-                "automation": (signals or {}).get("automation") is True,
-                "remote_access": (signals or {}).get("remote_access") is True,
-                "screen_sharing": (signals or {}).get("screen_sharing") is True,
+                "integrity_failed": device_attested and (
+                    integrity.get("device_integrity") is False
+                    or integrity.get("app_recognized") is False
+                ),
+                "rooted": device_attested and (signals or {}).get("rooted") is True,
+                "emulator": device_attested and (signals or {}).get("emulator") is True,
+                "automation": device_attested and (signals or {}).get("automation") is True,
+                "remote_access": device_attested and (signals or {}).get("remote_access") is True,
+                "screen_sharing": device_attested and (signals or {}).get("screen_sharing") is True,
             }
             shared = 1
             if device_signals["device_token"]:
