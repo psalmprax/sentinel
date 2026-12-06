@@ -154,9 +154,15 @@ def describe(code: str) -> str:
     return REASON_TEXT.get(code, code.replace("_", " ").capitalize())
 
 
-def _reason(code: str, points: float, related: Optional[List[str]] = None, detail: Optional[str] = None) -> Dict:
-    return {"code": code, "points": round(float(points), 2), "description": detail or describe(code),
-            "related": related or []}
+def _reason(code: str, points: float, related: Optional[List[str]] = None, detail: Optional[str] = None,
+            evidence: Optional[Dict[str, Any]] = None) -> Dict:
+    reason = {"code": code, "points": round(float(points), 2), "description": detail or describe(code),
+              "related": related or []}
+    # Evidence is deliberately structured and bounded; do not attach raw device,
+    # account, phone, name, keystroke or pointer identifiers to a risk explanation.
+    if evidence:
+        reason["evidence"] = evidence
+    return reason
 
 
 @dataclass
@@ -852,7 +858,11 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             out.append(_reason("UNSUPERVISED_COHORT_NOVELTY", points,
                                detail="Unusual transaction features versus the bank's prior 90-day cohort "
                                       f"({', '.join(novelty.unusual_features)}; novelty {novelty.score:.0f}/100). "
-                                      "Requires corroboration; not a standalone fraud verdict."))
+                                      "Requires corroboration; not a standalone fraud verdict.",
+                               evidence={"detector": "robust_cohort_novelty_v1",
+                                         "reference_window_days": 90, "reference_rows": cohort_size,
+                                         "unusual_features": list(novelty.unusual_features),
+                                         "novelty_score": novelty.score}))
     except StopIteration:
         pass
     except Exception as exc:
@@ -892,7 +902,11 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                     points = 0
                 out.append(_reason("DEVICE_BEHAVIOUR_RISK", points,
                                    related=list(device.reasons),
-                                   detail="Device/session integrity and reuse signals: " + ", ".join(device.reasons)))
+                                   detail="Device/session integrity and reuse signals: " + ", ".join(device.reasons),
+                                   evidence={"detector": "device_consistency_v1",
+                                             "attestation_verified": device_attested,
+                                             "distinct_accounts_on_device": shared,
+                                             "signals": list(device.reasons)}))
 
             # Reuse the bank's existing multi-session behavioural baseline. Session SDK sends
             # timing summaries; raw keystrokes or pointer paths are never collected here.
@@ -912,6 +926,10 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                         related=behavioural.get("flags", []),
                         detail="Session timing deviates from the customer's established multi-session "
                                f"behavioural baseline (risk {behavioural['risk_score']:.1f}/100).",
+                        evidence={"detector": "verified_behavioural_timing_v1",
+                                  "attestation_verified": True,
+                                  "risk_score": float(behavioural["risk_score"]),
+                                  "flags": list(behavioural.get("flags", []))},
                     ))
     except Exception as exc:
         logger.warning("Device intelligence unavailable; abstaining: %s", exc)
@@ -937,19 +955,31 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                 ),
             ).order_by(GraphEdge.created_at.desc()).limit(edge_limit)
         ).all()
-        graph = TemporalFraudGraph(max_edges=edge_limit, window_seconds=7 * 86400)
+        graph = TemporalFraudGraph(
+            max_edges=edge_limit,
+            window_seconds=7 * 86400,
+            fan_in_threshold=int(rules.get("strategic_graph_fan_in_threshold", 5)),
+            fan_out_threshold=int(rules.get("strategic_graph_fan_out_threshold", 5)),
+        )
         graph.add_many(tenant_key, relevant_edges)
         # Use server observation time for the candidate event; client timestamps can be
         # stale or out of order and must not extend or reorder the intelligence window.
         graph_signals = graph.add(tenant_key, txn.sender_id, txn.receiver_id,
                                   now().timestamp(), txn.transaction_id)
         for signal in graph_signals:
+            if (signal.code == "TEMPORAL_RAPID_PASS_THROUGH"
+                    and float(txn.amount or 0.0) < float(rules.get("pass_through_min_amount", 50_000))):
+                continue
             points = 12 if signal.code == "RECIPROCAL_TRANSFER" else 6 if signal.code == "TEMPORAL_RAPID_PASS_THROUGH" else 8
             if graph_mode == "shadow":
                 points = 0
             out.append(_reason(signal.code, points,
                                detail=f"Recent transaction neighbourhood found {signal.code.lower()} "
-                                      f"({signal.count} distinct linked counterparties/edges)."))
+                                      f"({signal.count} distinct linked counterparties/edges).",
+                               evidence={"detector": "temporal_graph_v1", "motif": signal.code,
+                                         "distinct_counterparties_or_edges": signal.count,
+                                         "window_seconds": signal.window_seconds,
+                                         "history_edge_cap": edge_limit}))
     except StopIteration:
         pass
     except Exception as exc:
