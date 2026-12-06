@@ -187,6 +187,27 @@ def test_temporal_graph_detects_three_account_closed_cycle():
     assert any(signal.code == "TEMPORAL_CLOSED_CYCLE" for signal in result)
 
 
+def test_graph_motifs_are_advisory_without_independent_corroboration():
+    from app.decisioning import graph_motif_score
+    # A legitimate high-volume shop has fan-in but no separate fraud evidence.
+    score, corroborators = graph_motif_score("TEMPORAL_FAN_IN", "score", set())
+    assert score == 0 and corroborators == []
+    # Another graph motif or a generic high-value amount does not corroborate itself.
+    score, corroborators = graph_motif_score(
+        "TEMPORAL_FAN_IN", "score", {"HIGH_VALUE_TRANSACTION", "TEMPORAL_FAN_OUT"}
+    )
+    assert score == 0 and corroborators == []
+    # Independent consortium / known-mule evidence allows a calibrated graph contribution.
+    score, corroborators = graph_motif_score(
+        "TEMPORAL_FAN_IN", "score", {"CONSORTIUM_REPORTED"}
+    )
+    assert score == 8 and corroborators == ["CONSORTIUM_REPORTED"]
+    shadow_score, _ = graph_motif_score(
+        "TEMPORAL_CLOSED_CYCLE", "shadow", {"ROUND_TRIP_CYCLE"}
+    )
+    assert shadow_score == 0
+
+
 def test_reason_evidence_is_structured_without_raw_identifiers():
     from app.decisioning import _reason
     reason = _reason(
