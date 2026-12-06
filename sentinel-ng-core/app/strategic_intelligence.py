@@ -222,6 +222,17 @@ class TemporalFraudGraph:
             signals.append(GraphSignal("TEMPORAL_FAN_OUT", tenant, str(sender), len(outbound), self.window_seconds))
         if self._pairs.get((tenant, str(receiver), str(sender)), 0) > 0:
             signals.append(GraphSignal("RECIPROCAL_TRANSFER", tenant, str(sender), 2, self.window_seconds))
+        # Close a three-edge directed cycle when receiver -> intermediary -> sender
+        # already exists. The bounded neighbourhood makes this degree-proportional,
+        # not a full-graph scan.
+        cycle_via = [
+            intermediary for intermediary in self._outgoing.get((tenant, str(receiver)), {})
+            if intermediary not in {str(sender), str(receiver)}
+            and self._pairs.get((tenant, intermediary, str(sender)), 0) > 0
+        ]
+        if cycle_via:
+            signals.append(GraphSignal("TEMPORAL_CLOSED_CYCLE", tenant, str(sender),
+                                       len(cycle_via), self.window_seconds))
         prior_inbound = self._incoming.get((tenant, str(sender)), {})
         rapid = len(prior_inbound) >= 2 and any(
             peer != str(receiver)
