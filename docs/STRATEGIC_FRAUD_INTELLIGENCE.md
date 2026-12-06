@@ -114,6 +114,19 @@ For a strict real-holdout run, the payload must also declare
 the manifest and record shape; it cannot independently authenticate the provenance
 or the quality of labels.
 
+Run the deterministic temporal campaign simulator:
+
+```bash
+python scripts/run_strategic_campaigns.py
+```
+
+It exercises mule collection, mule fan-out, multi-source rapid pass-through,
+three-account closed cycles, low-and-slow traffic outside the motif window,
+duplicate transaction retries, and a benign high-volume merchant negative
+control. The merchant case is intentionally signalled as a fan-in lead: this
+demonstrates why merchant/category context and corroboration are required rather
+than automatically blocking every high-fan-in receiver.
+
 Run the smoke fixture:
 
 ```bash
