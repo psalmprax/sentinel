@@ -3,6 +3,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import pytest
 from sqlmodel import SQLModel, Session, create_engine, select
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from app.graph_store import GraphEdge
 from app.migrations import prepare_legacy_tables
