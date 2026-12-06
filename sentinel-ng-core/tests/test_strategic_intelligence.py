@@ -133,6 +133,26 @@ def test_temporal_graph_counts_distinct_counterparties_and_deduplicates():
     assert graph.add("bank-a", "payer-4", "hub", 1008, "tx-4") == []
 
 
+def test_temporal_graph_detects_three_account_closed_cycle():
+    graph = TemporalFraudGraph()
+    graph.add("bank-a", "account-a", "account-b", 4000, "cycle-1")
+    graph.add("bank-a", "account-b", "account-c", 4010, "cycle-2")
+    result = graph.add("bank-a", "account-c", "account-a", 4020, "cycle-3")
+    assert any(signal.code == "TEMPORAL_CLOSED_CYCLE" for signal in result)
+
+
+def test_reason_evidence_is_structured_without_raw_identifiers():
+    from app.decisioning import _reason
+    reason = _reason(
+        "TEMPORAL_CLOSED_CYCLE", 0,
+        evidence={"detector": "temporal_graph_v1", "motif": "TEMPORAL_CLOSED_CYCLE",
+                  "distinct_counterparties_or_edges": 3},
+    )
+    assert reason["points"] == 0
+    assert reason["evidence"]["detector"] == "temporal_graph_v1"
+    assert "account-a" not in json.dumps(reason)
+
+
 def test_temporal_graph_counterparty_thresholds_are_configurable():
     graph = TemporalFraudGraph(fan_in_threshold=3, fan_out_threshold=4)
     incoming = []
