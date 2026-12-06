@@ -1,10 +1,12 @@
 import json
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 import pytest
 from sqlmodel import SQLModel, Session, create_engine, select
 from sqlalchemy.exc import IntegrityError
 from app.graph_store import GraphEdge
-from app.consortium import ConsortiumService
+from app.consortium import (ConsortiumService, ConsortiumFeedReceipt, ConsortiumIndicator,
+                            ConsortiumDispute, ConsortiumAggregate, sign)
 from app.rules_engine import RULE_SPECS, defaults, parse_value, validate_cross_field
 
 from app.strategic_intelligence import (
@@ -182,6 +184,38 @@ def test_shadow_first_detector_modes_are_seeded_and_validated():
     assert parse_value("strategic_graph_mode", "score") == "score"
     with pytest.raises(ValueError):
         validate_cross_field({**rules, "strategic_graph_mode": "automatic"})
+
+def test_consortium_feed_uses_previous_signing_key_and_rejects_replay(monkeypatch):
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine, tables=[
+        ConsortiumFeedReceipt.__table__, ConsortiumIndicator.__table__,
+        ConsortiumDispute.__table__, ConsortiumAggregate.__table__,
+    ])
+    monkeypatch.setenv("CONSORTIUM_MEMBER_ID", "bank-local")
+    monkeypatch.setenv("CONSORTIUM_PEERS",
+                       json.dumps([{"id": "peer-a", "secret": "new-secret",
+                                    "previous_secrets": ["old-secret"]}]))
+    service = ConsortiumService()
+    body = {
+        "member": "peer-a",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "feed_id": "feed-001",
+        "full": True,
+        "indicators": [],
+        "privacy_aggregates": [],
+        "retracted": [],
+    }
+    signature = sign(body, "old-secret")
+    with Session(engine) as session:
+        first = service.ingest(session, body, signature)
+        replay = service.ingest(session, body, signature)
+        assert first["member"] == "peer-a"
+        assert replay["replayed"] is True
+        stale = {**body, "feed_id": "feed-stale",
+                 "generated_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()}
+        with pytest.raises(PermissionError):
+            service.ingest(session, stale, sign(stale, "old-secret"))
+    engine.dispose()
 
 def test_persistent_graph_transaction_ids_are_unique_per_bank_not_globally():
     engine = create_engine("sqlite://")
