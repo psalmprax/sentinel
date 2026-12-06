@@ -503,21 +503,29 @@ func TestStartUpChangesNothingOnPostgres(t *testing.T) {
 	if err := migrateEdgeTables(db, "bank-a", "set-aside"); err != nil {
 		t.Fatal(err)
 	}
-	// A running payment holds a row lock; starting replicas must not wait for it, or lock anything
+	// A running payment's table lock (which any table lock taken by start-up would wait for), and a
+	// migration in progress elsewhere: starting replicas must wait for neither
 	busy := db.Begin()
 	defer busy.Rollback()
-	if err := busy.Exec(`SELECT 1 FROM transactions FOR UPDATE`).Error; err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- prepareEdgeTables(db, "bank-a") }()
-	select {
-	case err := <-done:
-		if err != nil {
+	for _, stmt := range []string{`LOCK TABLE transactions IN ROW EXCLUSIVE MODE`, `SELECT pg_advisory_xact_lock(7210203)`} {
+		if err := busy.Exec(stmt).Error; err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("start-up waited on a payment's lock")
+	}
+	for name, run := range map[string]func() error{
+		"start-up":                 func() error { return prepareEdgeTables(db, "bank-a") },
+		"a migration with no work": func() error { return migrateEdgeTables(db, "bank-a", "") },
+	} {
+		done := make(chan error, 1)
+		go func() { done <- run() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s waited on a running payment or migration", name)
+		}
 	}
 	if countWhere(db, "transactions", legacyBank) != 1 {
 		t.Fatal("start-up changed rows")

@@ -26,14 +26,16 @@ UNPROVEN = [
     r"\b(PCI|CBN|NDPR|NDPA|GDPR|SOC ?2|ISO ?27001|DORA)\b[^.|\n]{0,25}\b(compliant|certified)\b",
     r"millions? of transactions",
     r"\bguarantee[sd]? (to |that it )?(detect|catch|stop|prevent)|\b100% (detection|accuracy)\b|\bzero false positives\b",
-    r"\bproduction[- ](ready|proven)\b|\bbattle[- ]tested\b|\benterprise[- ]grade\b",
+    r"\bproduction[- ](ready|proven|grade)\b|\bbattle[- ]tested\b|\benterprise[- ]grade\b",
+    r"\b(detects|catches|stops|prevents|blocks)\s+(over\s+|up to\s+)?\d{2,3}(\.\d+)?\s?%",
 ]
 DENIED_BEFORE = re.compile(r"\b(not|never|no|isn't|aren't|without|nor)\b[^.|\n]{0,40}$", re.I)
 # Throughput: the measured figure is about 35 TPS (docs/PERFORMANCE.md). A higher figure must say it is a
 # target, goal or projection.
 MEASURED_TPS = 60
 TPS = re.compile(r"\b(\d+(?:[.,]\d+)*)\s?(k|thousand|million|m)?\s?TPS\b", re.I)
-PROJECTION = re.compile(r"\b(target|goal|would|projected|needs about|not measured|unmeasured)\b", re.I)
+# The word must come shortly before the figure ("the target is 5,000 TPS"), not anywhere in the line
+PROJECTION = re.compile(r"\b(target|goal|would|projected|needs about|not measured|unmeasured)\b[^.|\n]{0,40}$", re.I)
 
 
 def _overclaims(line: str, measurements: bool = False):
@@ -44,7 +46,7 @@ def _overclaims(line: str, measurements: bool = False):
     for m in ([] if measurements else TPS.finditer(line)):
         value = float(m.group(1).replace(",", ""))
         value *= {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}.get((m.group(2) or "").lower(), 1)
-        if value > MEASURED_TPS and not PROJECTION.search(line):
+        if value > MEASURED_TPS and not PROJECTION.search(line[:m.start()]):
             yield m.group(0)
 
 
@@ -64,6 +66,9 @@ def test_current_docs_make_no_unproven_certification_or_capacity_claims():
     "Scales to 10k TPS.",
     "An enterprise-grade platform.",
     "It is guaranteed to catch every scam.",
+    "Handles 10,000 TPS in production, beating our target.",
+    "A production-grade engine.",
+    "Detects 99.9% of fraud.",
 ])
 def test_the_overclaim_check_is_not_fooled_by_a_stray_no(line):
     assert list(_overclaims(line))
@@ -135,7 +140,7 @@ def test_a_better_point_estimate_on_a_handful_of_cases_is_not_enough():
     assert strong["low"] > 0
 
 
-def test_unreviewed_payments_train_but_never_judge_a_model():
+def test_unreviewed_payments_never_count_as_confirmed_outcomes():
     from fastapi.testclient import TestClient
 
     from app.main import app
@@ -187,14 +192,14 @@ def test_an_invisible_or_unknown_payment_gets_no_invented_verdict():
 
 # ── From the independent review of these corrections ─────────────────────────
 
-def _rules_picked_world(seed=3, n=60_000):
-    """Rules alert on half the fraud at about 10% precision; analysts review the alerts and 60% of missed fraud
-    is disputed. So confirmed outcomes are the rules' alerts plus disputed misses."""
+def _rules_picked_world(seed=3, n=60_000, prevalence=0.005, false_alert_rate=0.024):
+    """Rules alert on half the fraud (at about 10% precision by default); analysts review the alerts and 60% of
+    missed fraud is disputed. So confirmed outcomes are the rules' alerts plus disputed misses."""
     import numpy as np
 
     rng = np.random.default_rng(seed)
-    y = (rng.random(n) < 0.005).astype(int)
-    alerted = np.where(y == 1, rng.random(n) < 0.5, rng.random(n) < 0.024)
+    y = (rng.random(n) < prevalence).astype(int)
+    alerted = np.where(y == 1, rng.random(n) < 0.5, rng.random(n) < false_alert_rate)
     rules = np.where(alerted, 60 + 40 * rng.random(n), 40 * rng.random(n))
     confirmed = alerted | ((y == 1) & (rng.random(n) < 0.6))
     return y, rules, confirmed
@@ -206,11 +211,15 @@ def _split(y, model, rules, mask):
     return {"y": pick(list(y)), "model": pick(list(model)), "rules": pick(list(rules)), "clusters": pick(ids)}
 
 
-def test_a_model_ranking_against_the_rules_is_not_promoted():
+@pytest.mark.parametrize("world", [
+    {},                                                                   # 0.5% fraud, rules ~10% precise
+    {"n": 300_000, "prevalence": 0.001, "false_alert_rate": 0.05},        # 0.1% fraud, rules ~1% precise
+], ids=["common-fraud", "rare-fraud"])
+def test_a_model_ranking_against_the_rules_is_not_promoted(world):
     import numpy as np
     from app.model_registry import promotion_gate
 
-    y, rules, confirmed = _rules_picked_world()
+    y, rules, confirmed = _rules_picked_world(**world)
     inverted = -rules + np.random.default_rng(1).random(len(y))
     everyone = np.ones(len(y), dtype=bool)
     gate = promotion_gate(_split(y, inverted, rules, confirmed), _split(y, inverted, rules, everyone), rounds=150)
@@ -228,6 +237,33 @@ def test_a_model_better_everywhere_passes_both_checks():
     everyone = np.ones(len(y), dtype=bool)
     gate = promotion_gate(_split(y, better, rules, confirmed), _split(y, better, rules, everyone), rounds=150)
     assert gate["passed"], gate["reason"]
+
+
+def test_the_fast_bootstrap_computes_sklearns_average_precision():
+    import numpy as np
+    from sklearn.metrics import average_precision_score
+    from app.model_registry import _ranking, _weighted_ap
+
+    rng = np.random.default_rng(1)
+    for _ in range(5):
+        y = (rng.random(3000) < 0.05).astype(float)
+        scores = np.round(rng.random(3000) * 20) / 20 + 0.1 * y          # with ties
+        weights = rng.integers(0, 4, 3000).astype(float)
+        assert abs(_weighted_ap(y, _ranking(scores), weights) - average_precision_score(y, scores, sample_weight=weights)) < 1e-9
+
+
+def test_a_bank_sized_hold_out_is_judged_in_seconds():
+    import time
+    import numpy as np
+    from app.model_registry import pr_auc_gain_interval
+
+    rng = np.random.default_rng(0)
+    n = 200_000
+    y = (rng.random(n) < 0.003).astype(int)
+    started = time.monotonic()
+    pr_auc_gain_interval(list(y), list(rng.random(n) + 0.3 * y), list(rng.random(n) + 0.2 * y), rounds=100,
+                         clusters=list(rng.integers(0, 80_000, n)))
+    assert time.monotonic() - started < 15, "training answers in the request: the gate must stay fast"
 
 
 def test_clustered_fraud_widens_the_interval():
@@ -276,3 +312,11 @@ def test_a_rejected_model_cant_be_promoted_by_retiring_it_first():
         session.commit()
         with pytest.raises(PermissionError):
             model_registry.promote(session, old.version, "bob")
+
+
+def test_the_chart_gives_rules_only_edges_their_fallback_amount_too():
+    # Production edges need it in both modes (config.go); a rules-only chart without it crash-loops
+    chart = (ROOT / "infra/helm/sentinel-ng/templates/edge.yaml").read_text()
+    branch = chart.index("{{- if .Values.edge.rulesOnly }}")
+    end = chart.index("{{- end }}", branch)
+    assert "EDGE_FALLBACK_REVIEW_AMOUNT" in chart and "EDGE_FALLBACK_REVIEW_AMOUNT" not in chart[branch:end]

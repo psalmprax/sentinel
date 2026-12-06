@@ -22,6 +22,11 @@ release's replicas when the upgrade applies its Deployment.
 {{- end }}
 {{- end }}
 {{- if $stop }}
+{{- /* An edge with a bank on a database from before 2.10.3 has rows of unknown bank, and the migration refuses
+     until it is told what they are: refuse now, before the edge is stopped, not after. */}}
+{{- if and .Values.edge.tenantId (not .Values.edge.legacyRows) }}
+{{- fail "Upgrading an edge older than 2.10.3 with edge.tenantId set: set edge.legacyRows to adopt or set-aside first (either is harmless if the edge has no rows from before 2.10.3; docs/CHANGELOG.md 2.10.3). Nothing was changed." }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -94,9 +99,19 @@ spec:
       serviceAccountName: {{ $fullname }}-edge-stop
       automountServiceAccountToken: true
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        runAsNonRoot: true
         runAsUser: 65534
         runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

@@ -233,18 +233,23 @@ def _model(w):
 
 # ── Insider risk ──────────────────────────────────────────────────────────
 
-@step("insider_activity", "administrator", "Staff activity is accepted and scored")
+@step("insider_activity", "administrator", "Ordinary staff activity scores clean; a bulk export of customer data is flagged")
 def _insider(w):
-    staff = uid("STAFF")
     now = datetime.now(timezone.utc)
-    events = [{"staff_id": staff, "event_type": "customer_lookup", "account_id": uid("C"),
+    quiet, exporter = uid("STAFF"), uid("STAFF")
+    events = [{"staff_id": quiet, "event_type": "customer_lookup", "account_id": uid("C"),
                "occurred_at": (now - timedelta(hours=i)).isoformat()} for i in range(1, 4)]
+    events.append({"staff_id": exporter, "event_type": "export", "record_count": 5000,
+                   "occurred_at": (now - timedelta(hours=1)).isoformat()})
     r = w.call("POST", "/v1/staff-activity", json={"events": events})
-    check(r.get("accepted") == 3, f"expected 3 accepted, got {r}")
-    risk = w.call("GET", f"/v1/insider-score/{staff}")
-    check(risk.get("staff_id") == staff and risk.get("events") == 3, f"the activity was not counted for the staff member: {risk}")
-    check(isinstance(risk.get("risk_score"), (int, float)) and 0 <= risk["risk_score"] <= 100, f"no score: {risk}")
-    return {"events": risk["events"], "risk_score": risk["risk_score"], "status": risk.get("status")}
+    check(r.get("accepted") == 4, f"expected 4 accepted, got {r}")
+    clean = w.call("GET", f"/v1/insider-score/{quiet}")
+    flagged = w.call("GET", f"/v1/insider-score/{exporter}")
+    check(clean.get("events") == 3, f"the activity was not counted for the staff member: {clean}")
+    check(flagged["risk_score"] > clean["risk_score"] and flagged.get("findings"),
+          f"a 5,000-record export was not flagged: {flagged}")
+    return {"clean": clean["risk_score"], "bulk_export": flagged["risk_score"],
+            "findings": [f.get("code") for f in flagged["findings"]]}
 
 
 # ── Isolation between banks ───────────────────────────────────────────────

@@ -24,13 +24,16 @@ confirmed frauds.
 
 1. **It beats the rules on confirmed outcomes:** at least `MODEL_MIN_TEST_FRAUD` confirmed fraud cases in the
    hold-out, and a PR AUC gain whose 95% bootstrap interval (`MODEL_BOOTSTRAP_ROUNDS`, 500) lies above zero.
-2. **It is no worse on all matured payments** (unreviewed counted as legitimate): the interval's lower bound is
-   above `-MODEL_NONINFERIORITY_MARGIN` (0.01). Confirmed outcomes are mostly payments the rules alerted on
-   plus disputed misses, so on them alone a model that ranks *against* the rules can look better; on all
-   payments it can't (`test_a_model_ranking_against_the_rules_is_not_promoted`).
+2. **It is no worse on all matured payments** (unreviewed counted as legitimate): the interval's lower bound
+   must not be below minus `MODEL_NONINFERIORITY_MARGIN` (0.1) times the rules' own PR AUC there, so the
+   allowance shrinks as fraud gets rarer. Confirmed outcomes are mostly payments the rules alerted on plus
+   disputed misses, so on them alone a model that ranks *against* the rules can look better; this check stops
+   it, with common and with rare fraud (`test_a_model_ranking_against_the_rules_is_not_promoted`). It leans
+   the other way: fraud nobody reported counts as legitimate there, so a model that finds it is penalised.
 
 The bootstrap resamples receiving accounts, not single payments: fraud comes in rings and campaigns, and
-resampling rows would make the interval too narrow. Both intervals, the reason and the alert-volume metrics
+resampling rows would make the interval too narrow. Each resample re-weights rankings sorted once, so 500
+rounds over 200,000 held-out payments take about 5 seconds. Both intervals, the reason and the alert-volume metrics
 over all held-out payments are stored with the model (`metrics.gate`, `metrics.all_matured`). Promotion reads
 the recorded gate, whatever the model's status says later; overriding it (`force=true`) is recorded as forced.
 

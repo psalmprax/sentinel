@@ -49,10 +49,11 @@ CHAMPION_RECHECK_SECONDS = float(os.getenv("CHAMPION_RECHECK_SECONDS", "30"))
 MIN_LABELS = int(os.getenv("MODEL_MIN_LABELS", "200"))
 MIN_TEST_FRAUD = int(os.getenv("MODEL_MIN_TEST_FRAUD", "30"))
 BOOTSTRAP_ROUNDS = int(os.getenv("MODEL_BOOTSTRAP_ROUNDS", "500"))
-# How much PR AUC a model may lose against the rules on all matured payments (unreviewed counted as
-# legitimate) while it gains on confirmed outcomes. Confirmed outcomes are mostly payments the rules
-# alerted on plus disputed misses, so they alone favour a model that ranks against the rules.
-NONINFERIORITY_MARGIN = float(os.getenv("MODEL_NONINFERIORITY_MARGIN", "0.01"))
+# How much of the rules' PR AUC on all matured payments (unreviewed counted as legitimate) a model may lose
+# while it gains on confirmed outcomes: a fraction, so it scales with how rare fraud is. Confirmed outcomes are
+# mostly payments the rules alerted on plus disputed misses, so they alone favour a model that ranks against
+# the rules. The population check leans the other way: fraud nobody reported counts as legitimate there.
+NONINFERIORITY_MARGIN = float(os.getenv("MODEL_NONINFERIORITY_MARGIN", "0.1"))
 CHANNELS = ["MOBILE", "WEB", "USSD", "POS", "ATM", "SWIFT"]
 EXCLUDED_CODES = {"ML_MODEL_SIGNAL"}
 
@@ -213,36 +214,70 @@ def _metrics(y: List[int], scores: List[float], k: int) -> Dict[str, Any]:
     return out
 
 
+def _ranking(scores):
+    """Descending order of scores and the last position of each run of tied scores (one threshold each)."""
+    import numpy as np
+
+    order = np.argsort(-scores, kind="stable")
+    ordered = scores[order]
+    ends = np.append(np.flatnonzero(np.diff(ordered) != 0), len(ordered) - 1)
+    return order, ends
+
+
+def _weighted_ap(y, ranking, weights):
+    """Average precision (as sklearn's average_precision_score with sample_weight), in O(n) for a ranking
+    computed once: a bootstrap resample is a weight per row, so nothing is re-sorted."""
+    import numpy as np
+
+    order, ends = ranking
+    w, yy = weights[order], y[order]
+    tp = np.cumsum(w * yy)[ends]
+    fp = np.cumsum(w * (1 - yy))[ends]
+    if tp[-1] <= 0:
+        return None
+    precision = tp / np.maximum(tp + fp, 1e-12)
+    recall_step = np.diff(np.concatenate([[0.0], tp])) / tp[-1]
+    return float(np.sum(recall_step * precision))
+
+
 def pr_auc_gain_interval(y: List[int], model: List[float], rules: List[float], rounds: int = BOOTSTRAP_ROUNDS,
                          seed: int = 7, clusters: Optional[List[Any]] = None) -> Dict[str, Any]:
     """The model's PR AUC gain over the rules, with a 95% paired bootstrap interval over hold-out rows.
 
     With clusters (the receiving account), whole clusters are resampled: fraud comes in rings and campaigns,
-    and resampling single rows would make the interval too narrow."""
+    and resampling single rows would make the interval too narrow. Each resample is a weight per row on
+    rankings sorted once, so a bank-sized hold-out takes seconds."""
     import numpy as np
-    from sklearn.metrics import average_precision_score
 
-    y_a, m_a, r_a = np.asarray(y), np.asarray(model, dtype=float), np.asarray(rules, dtype=float)
-    gain = float(average_precision_score(y_a, m_a) - average_precision_score(y_a, r_a))
+    y_a, m_a, r_a = np.asarray(y, dtype=float), np.asarray(model, dtype=float), np.asarray(rules, dtype=float)
+    n = len(y_a)
+    ones = np.ones(n)
+    rank_m, rank_r = _ranking(m_a), _ranking(r_a)
+    base_m, base_r = _weighted_ap(y_a, rank_m, ones), _weighted_ap(y_a, rank_r, ones)
+    if base_m is None or base_r is None:
+        return {"gain": None, "low": None, "high": None, "rounds": 0}
+    gain = base_m - base_r
     rng = np.random.default_rng(seed)
-    groups = None
+    inverse = None
     if clusters is not None:
         _, inverse = np.unique(np.asarray([str(c) for c in clusters]), return_inverse=True)
-        groups = [np.flatnonzero(inverse == g) for g in range(inverse.max() + 1)] if len(inverse) else []
+        n_groups = int(inverse.max()) + 1 if n else 0
     gains = []
     for _ in range(rounds):
-        if groups is not None:
-            picked = rng.integers(0, len(groups), len(groups))
-            idx = np.concatenate([groups[g] for g in picked]) if len(groups) else np.array([], dtype=int)
+        if inverse is not None:
+            picked = np.bincount(rng.integers(0, n_groups, n_groups), minlength=n_groups)
+            weights = picked[inverse].astype(float)
         else:
-            idx = rng.integers(0, len(y_a), len(y_a))
-        ys = y_a[idx]
-        if 0 < ys.sum() < len(ys):
-            gains.append(average_precision_score(ys, m_a[idx]) - average_precision_score(ys, r_a[idx]))
+            weights = np.bincount(rng.integers(0, n, n), minlength=n).astype(float)
+        positives = float(np.sum(weights * y_a))
+        if 0 < positives < float(np.sum(weights)):
+            gm, gr = _weighted_ap(y_a, rank_m, weights), _weighted_ap(y_a, rank_r, weights)
+            if gm is not None and gr is not None:
+                gains.append(gm - gr)
     if not gains:
-        return {"gain": round(gain, 4), "low": None, "high": None, "rounds": 0}
+        return {"gain": round(gain, 6), "low": None, "high": None, "rounds": 0}
     low, high = np.percentile(gains, [2.5, 97.5])
-    return {"gain": round(gain, 4), "low": round(float(low), 4), "high": round(float(high), 4), "rounds": len(gains)}
+    return {"gain": round(gain, 6), "low": round(float(low), 6), "high": round(float(high), 6), "rounds": len(gains)}
 
 
 def promotion_gate(confirmed: Dict[str, List[Any]], population: Dict[str, List[Any]],
@@ -250,26 +285,34 @@ def promotion_gate(confirmed: Dict[str, List[Any]], population: Dict[str, List[A
     """Whether a model may be promoted, from its hold-out scores. Each argument holds y, model, rules and
     clusters. It must beat the rules on confirmed outcomes (95% lower bound of the PR AUC gain above zero) and
     not lose to them on all matured payments (lower bound above -NONINFERIORITY_MARGIN)."""
+    from sklearn.metrics import average_precision_score
+
     positives = int(sum(confirmed["y"]))
     gate: Dict[str, Any] = {"passed": False, "margin": NONINFERIORITY_MARGIN, "min_test_fraud": MIN_TEST_FRAUD,
                             "confirmed": None, "population": None}
-    if positives < MIN_TEST_FRAUD or positives == len(confirmed["y"]):
+    if positives < MIN_TEST_FRAUD:
         gate["reason"] = (f"Only {positives} confirmed fraud cases in the hold-out (need {MIN_TEST_FRAUD}); "
                           "not enough to judge.")
+        return gate
+    if positives == len(confirmed["y"]) or not 0 < sum(population["y"]) < len(population["y"]):
+        gate["reason"] = "Every held-out outcome has the same label; a model can't be judged on that."
         return gate
     gate["confirmed"] = pr_auc_gain_interval(confirmed["y"], confirmed["model"], confirmed["rules"], rounds,
                                              clusters=confirmed["clusters"])
     gate["population"] = pr_auc_gain_interval(population["y"], population["model"], population["rules"], rounds,
                                               clusters=population["clusters"])
     c, p = gate["confirmed"], gate["population"]
+    rules_pr_auc = float(average_precision_score(population["y"], population["rules"]))  # the reference
+    allowed = round(NONINFERIORITY_MARGIN * rules_pr_auc, 6)
+    gate["allowed_loss"] = allowed
     if c["low"] is None or c["low"] <= 0:
         gate["reason"] = (f"Not shown to beat the rule score on confirmed outcomes: PR AUC gain {c['gain']}, "
                           f"95% interval [{c['low']}, {c['high']}] includes zero or below. Keep the rules.")
-    elif p["low"] is None or p["low"] <= -NONINFERIORITY_MARGIN:
+    elif p["low"] is None or p["low"] <= -allowed:
         gate["reason"] = (f"Beats the rules on confirmed outcomes but may be worse on all matured payments: PR AUC "
-                          f"gain {p['gain']}, 95% interval [{p['low']}, {p['high']}] goes below "
-                          f"-{NONINFERIORITY_MARGIN}. Confirmed outcomes are mostly payments the rules picked; "
-                          "keep the rules.")
+                          f"gain {p['gain']}, 95% interval [{p['low']}, {p['high']}] goes below -{allowed} "
+                          f"({NONINFERIORITY_MARGIN:.0%} of the rules' {rules_pr_auc:.4f}). Confirmed outcomes are "
+                          "mostly payments the rules picked; keep the rules.")
     else:
         gate["passed"] = True
         gate["reason"] = ("Beats the rule score on confirmed outcomes (95% interval of the PR AUC gain above zero) "

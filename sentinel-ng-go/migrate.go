@@ -99,6 +99,12 @@ func migrateEdgeTables(db *gorm.DB, bank, decision string) error {
 	if bank == legacyBank {
 		return fmt.Errorf("EDGE_TENANT_ID can't be %q", legacyBank)
 	}
+	// Nothing to do (the usual case on every upgrade after 2.10.3): don't take the edge's tables from running
+	// payments at all.
+	if current, err := schemaCurrent(db, decision); err == nil && current {
+		log.Print("Edge tables are already migrated; nothing to do")
+		return nil
+	}
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := lockMigration(tx); err != nil {
 			return err
@@ -177,13 +183,49 @@ func prepareEdgeTables(db *gorm.DB, bank string) error {
 	return nil
 }
 
+// schemaCurrent: every edge table and the decision log exist, are migrated and have every column of their
+// model, and no row of unknown bank waits for a decision this run could make. Read without locks; a run that
+// finds work re-reads everything under them.
+func schemaCurrent(db *gorm.DB, decision string) (bool, error) {
+	if !db.Migrator().HasTable(&EdgeMigrationLog{}) {
+		return false, nil
+	}
+	for _, t := range edgeTables() {
+		if !db.Migrator().HasTable(t.table) {
+			return false, nil
+		}
+		if state, err := tableState(db, t); err != nil || state != "migrated" {
+			return false, err
+		}
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(t.model); err != nil {
+			return false, err
+		}
+		for _, field := range stmt.Schema.Fields {
+			if field.DBName != "" && !db.Migrator().HasColumn(t.model, field.DBName) {
+				return false, nil
+			}
+		}
+	}
+	legacy, err := countLegacyRows(db)
+	if err != nil || legacy == 0 {
+		return err == nil, err
+	}
+	recorded, _, err := recordedDecision(db)
+	return err == nil && recorded != "" && decision == "", err
+}
+
 // lockMigration serialises migrations (a transaction-scoped advisory lock, safe through PgBouncer) and takes
-// every existing edge table at once, in one order, so the migration can't deadlock with a payment that holds
-// one table and waits for another. It gives up after EDGE_MIGRATION_LOCK_TIMEOUT (default 30s) rather than
+// every existing edge table before changing any, so the migration never holds one table while waiting for
+// another that a payment holds (payments take transactions first, as this list does). It gives up after EDGE_MIGRATION_LOCK_TIMEOUT (default 30s) rather than
 // queue an exclusive lock that stalls every payment behind a slow transaction.
 func lockMigration(tx *gorm.DB) error {
 	if tx.Dialector.Name() != "postgres" {
 		return nil // SQLite: the transaction's write lock serialises writers
+	}
+	// Another migration first (no timeout: it waits its turn), then the tables (with one)
+	if err := tx.Exec(`SELECT pg_advisory_xact_lock(?)`, migrationLock).Error; err != nil {
+		return err
 	}
 	timeout := strings.TrimSpace(os.Getenv("EDGE_MIGRATION_LOCK_TIMEOUT"))
 	if timeout == "" {
@@ -191,9 +233,6 @@ func lockMigration(tx *gorm.DB) error {
 	}
 	if err := tx.Exec(`SELECT set_config('lock_timeout', ?, true)`, timeout).Error; err != nil {
 		return fmt.Errorf("EDGE_MIGRATION_LOCK_TIMEOUT %q: %w", timeout, err)
-	}
-	if err := tx.Exec(`SELECT pg_advisory_xact_lock(?)`, migrationLock).Error; err != nil {
-		return err
 	}
 	var tables []string
 	for _, t := range edgeTables() {
@@ -229,7 +268,7 @@ func chooseDecision(tx *gorm.DB, bank, decision string) (string, error) {
 		}
 		return legacyNone, nil
 	case legacyAdopt:
-		// Rows written since by 2.10.2 edges of the same single bank are that bank's too
+		// A later run by the same single bank re-applies its adoption (to rows left by a conflict, say)
 		if recordedBank == bank && onlyThisBank {
 			return legacyAdopt, nil
 		}

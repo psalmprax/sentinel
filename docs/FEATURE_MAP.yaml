@@ -9,8 +9,9 @@
 #   production_verified   also seen working in a real deployment: production_evidence must say where and
 #                         when. No feature has this yet; nothing here has run at a bank.
 #
-# A suite's last_run is recorded by hand from a real run, with the commit it ran on, and re-proved by CI
-# (.github/workflows/ci.yml). A suite with no last_run proves nothing yet, however many tests it has.
+# A suite's last_run is recorded by hand from a real run, with the commit it ran on. CI
+# (.github/workflows/ci.yml) is set up to re-prove every suite, but has not run since the account's billing
+# stopped it. A suite with no last_run proves nothing yet, however many tests it has.
 
 suites:
   core_python:
@@ -141,7 +142,7 @@ features:
     code: [sentinel-ng-core/app/model_registry.py, sentinel-ng-core/app/model_routes.py]
     tests:
       - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_a_better_point_estimate_on_a_handful_of_cases_is_not_enough
-      - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_unreviewed_payments_train_but_never_judge_a_model
+      - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_unreviewed_payments_never_count_as_confirmed_outcomes
       - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_a_model_ranking_against_the_rules_is_not_promoted
       - core_python: sentinel-ng-core/tests/test_v2103_review_corrections.py::test_a_rejected_model_cant_be_promoted_by_retiring_it_first
       - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_model_that_does_not_beat_rules_is_rejected

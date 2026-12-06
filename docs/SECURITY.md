@@ -202,7 +202,7 @@ Combined anomalies (e.g., Bulk export at 2 AM from a restricted branch) will tri
 - `npm audit --audit-level=high` on the console and the JavaScript SDK;
 - a container image scan (Trivy).
 
-The optional CrewAI agents have their own `requirements-agents.txt`, which CI audits for known vulnerabilities. They are kept out of the default install because their dependency tree carried unfixed vulnerabilities.
+The optional CrewAI agents have their own `requirements-agents.txt`, which the CI pipeline is set up to audit for known vulnerabilities (CI has not run since its billing stopped; `pip-audit` found none locally on 2026-12-06). They are kept out of the default install because their dependency tree carried unfixed vulnerabilities.
 
 **Hardening in 2.7.1:**
 - **XML parsing.** Sanctions lists are parsed with `defusedxml`; DTDs and entities are refused.

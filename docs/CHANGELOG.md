@@ -20,6 +20,12 @@ stage.
    - Kubernetes manifests: `kubectl scale deployment sentinel-go --replicas=0` and wait (the steps are at the
      top of `infra/k8s/edge-migrate-job.yaml`).
    - Compose: `docker compose stop sentinel-go` before `docker compose up -d --build`.
+   - GitOps (Argo CD, Flux, `helm template`): the hook can't see the running edge and doesn't render. Scale
+     the edge to zero yourself before syncing.
+   - With `edge.tenantId` set, the chart refuses the upgrade, before stopping anything, until
+     `edge.legacyRows` is set.
+   - Don't `helm rollback` (or let `--atomic` roll back) to a release before 2.10.3 after the migration: the
+     old edge's payments fail, and its queues read every bank's rows. Restore the backup instead.
 2. **The edge's tables are migrated by a step of their own:** `sentinel-go migrate`
    (`infra/k8s/edge-migrate-job.yaml` after `migrate-job.yaml`; the chart's pre-upgrade hook after the core's;
    the `edge-migrate` service in Compose). It connects directly, not through PgBouncer. In production the edge
@@ -46,8 +52,9 @@ stage.
      SQLite (development) the rebuild keeps columns, indexes and data but not CHECK, foreign-key or column
      constraints, and refuses tables with triggers.
 4. **The edge's tables are locked exclusively for the whole migration;** its duration grows with their size
-   and hasn't been measured. The migration gives up after `EDGE_MIGRATION_LOCK_TIMEOUT` (default `30s`) if it
-   can't get the locks, rather than stall payments behind them.
+   and hasn't been measured. Payments wait behind the lock while it is requested, up to
+   `EDGE_MIGRATION_LOCK_TIMEOUT` (default `30s`), after which the migration gives up. On later upgrades, with
+   nothing to migrate, it takes no locks.
 5. **The edge needs `EDGE_FALLBACK_REVIEW_AMOUNT` in production** (an amount in `EDGE_FALLBACK_CURRENCY`,
    default NGN, or `off`), also in rules-only mode; the manifests and chart set 500000. Rules-only edges now
    hold payments from that amount for review.
