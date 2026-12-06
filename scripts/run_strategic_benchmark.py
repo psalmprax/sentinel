@@ -169,9 +169,13 @@ def main():
         missing = required - set(record)
         if missing:
             parser.error(f"record {i} missing fields: {sorted(missing)}")
+        if not isinstance(record["case_id"], str) or not record["case_id"].strip():
+            parser.error(f"record {i} case_id must be a non-empty string")
         if record["case_id"] in case_ids:
             parser.error(f"duplicate case_id at record {i}: {record['case_id']}")
         case_ids.add(record["case_id"])
+        if not isinstance(record["scenario"], str) or not record["scenario"].strip():
+            parser.error(f"record {i} scenario must be a non-empty string")
         if record["label"] not in (0, 1):
             parser.error(f"record {i} label must be binary")
         for score_key in ("baseline_score", "candidate_score"):
