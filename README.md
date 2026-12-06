@@ -330,6 +330,9 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `NOTIFICATION_PROVIDER_URL` / `NOTIFICATION_PROVIDER_API_KEY` | The bank's own notification service (`SMS_PROVIDER=http`, or email when SMTP is unset) | — |
 | `SMTP_HOST` / `SMTP_FROM` (+ `SMTP_USER`, `SMTP_PASSWORD`) | Customer email alerts | simulated |
 | `CONSORTIUM_MEMBER_ID` / `CONSORTIUM_KEY` / `CONSORTIUM_SIGNING_SECRET` / `CONSORTIUM_PEERS` | Shared intelligence with other banks | off |
+| `CONSORTIUM_KEY_ID` / `CONSORTIUM_PREVIOUS_KEYS` | Coordinated HMAC key rotation and overlap lookup | `legacy` / empty |
+| `STRATEGIC_GRAPH_EDGE_LIMIT` | Maximum relevant historical edges loaded for a live temporal motif query | `5000` |
+
 | `DATA_RETENTION_DAYS` / `SESSION_SIGNAL_RETENTION_DAYS` | Retention periods | `1825` / `90` |
 | `LOG_REDACTION` | Mask card numbers, BVN, phones and emails in logs | `true` |
 | `WARNING_TEMPLATES_PATH` | Custom wording (and languages) for customer scam warnings | built-in English |
@@ -468,7 +471,7 @@ sentinel/
 The repository contains development fixtures and optional provider adapters. It is not a production certification; use `anti_hullicination.md` and the deployment runbook as the release gate.
 
 
-What has been verified, and how, is in [docs/CHANGELOG.md](docs/CHANGELOG.md) for each release. Detection quality
+Strategic detector modes, consortium key rotation, privacy boundaries and the real-holdout release gate are described in [docs/STRATEGIC_FRAUD_INTELLIGENCE.md](docs/STRATEGIC_FRAUD_INTELLIGENCE.md).\n\nWhat has been verified, and how, is in [docs/CHANGELOG.md](docs/CHANGELOG.md) for each release. Detection quality
 has not yet been measured on a bank's own history: [docs/BENCHMARK.md](docs/BENCHMARK.md) describes how.
 
 ---
