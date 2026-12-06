@@ -61,6 +61,18 @@ def _ensure_indexes(table_name, pairs):
             indexes.add(new_name)
 
 
+def _restore_indexes(table_name, pairs):
+    bind = op.get_bind()
+    indexes = _index_names(bind, table_name)
+    for old_name, new_name, columns in pairs:
+        if new_name in indexes:
+            op.drop_index(new_name, table_name=table_name)
+            indexes.remove(new_name)
+        if old_name not in indexes:
+            op.create_index(old_name, table_name, columns)
+            indexes.add(old_name)
+
+
 def _merge_dual_tables(old_name, new_name, kind):
     """Merge a legacy+corrected dual-table state left by an earlier auto-schema boot."""
     bind = op.get_bind()
@@ -113,7 +125,7 @@ def downgrade() -> None:
     for old_name, new_name, indexes in reversed(TABLES):
         tables = _table_names(bind)
         if new_name in tables and old_name not in tables:
-            _rename_indexes(new_name, indexes, reverse=True)
+            _restore_indexes(new_name, indexes)
             op.rename_table(new_name, old_name)
         elif new_name in tables and old_name in tables:
             raise RuntimeError(
