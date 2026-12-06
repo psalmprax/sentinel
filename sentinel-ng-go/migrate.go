@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -170,6 +171,9 @@ func prepareEdgeTables(db *gorm.DB, bank string) error {
 			return fmt.Errorf("%s is not migrated", t.table)
 		}
 	}
+	if err := ensureEdgeIndexes(db); err != nil {
+		return err
+	}
 	legacyRows, err := countLegacyRows(db)
 	if err != nil {
 		return err
@@ -206,6 +210,9 @@ func schemaCurrent(db *gorm.DB, decision string) (bool, error) {
 				return false, nil
 			}
 		}
+	}
+	if err := ensureEdgeIndexes(db); err != nil {
+		return false, nil
 	}
 	legacy, err := countLegacyRows(db)
 	if err != nil || legacy == 0 {
@@ -280,8 +287,8 @@ func chooseDecision(tx *gorm.DB, bank, decision string) (string, error) {
 	switch decision {
 	case legacyAdopt:
 		if !onlyThisBank {
-			return "", fmt.Errorf("EDGE_LEGACY_ROWS=adopt refused: this deployment serves several banks (API keys: "+
-				"%v), so rows of unknown bank can't be attributed to %q. Use EDGE_LEGACY_ROWS=set-aside", keyBanks, bank)
+			return "", fmt.Errorf("EDGE_LEGACY_ROWS=adopt refused: cannot establish that legacy rows belong exclusively to %q "+
+				"(registered banks: %v). Use EDGE_LEGACY_ROWS=set-aside", bank, keyBanks)
 		}
 		return legacyAdopt, nil
 	case legacySetAside:
@@ -417,17 +424,19 @@ func tableState(db *gorm.DB, t edgeTable) (string, error) {
 // with more than one UNIQUE constraint, is refused. Development only: CHECK and foreign-key constraints, and
 // NOT NULL or COLLATE on columns the model doesn't have, are not carried over.
 func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
-	var triggers, autoIndexes int64
+	var triggers, uniqueConstraints int64
 	if err := tx.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?`, t.table).
 		Row().Scan(&triggers); err != nil {
 		return err
 	}
-	if err := tx.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NULL`,
-		t.table).Row().Scan(&autoIndexes); err != nil {
+	// SQLite automatic indexes identify their origin: "pk" is an expected primary key, "u" is a
+	// table-level UNIQUE constraint. Explicit indexes (origin "c") are saved and restored below.
+	if err := tx.Raw(`SELECT COUNT(*) FROM pragma_index_list(?) WHERE origin = 'u'`, t.table).
+		Row().Scan(&uniqueConstraints); err != nil {
 		return err
 	}
-	if triggers > 0 || autoIndexes > 1 {
-		return fmt.Errorf("has triggers or UNIQUE constraints the migration can't carry over; migrate it by hand")
+	if triggers > 0 || uniqueConstraints > 0 {
+		return fmt.Errorf("has triggers or table-level UNIQUE constraints the migration cannot preserve safely; migrate it by hand")
 	}
 	type column struct {
 		Name    string
@@ -502,6 +511,22 @@ func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
 	return nil
 }
 
+
+// ensureEdgeIndexes checks the indexes needed by tenant-scoped read and queue paths. Migration reconciles
+// missing indexes before serving; production startup refuses an unprepared schema.
+func ensureEdgeIndexes(db *gorm.DB) error {
+	for _, required := range []struct { model interface{}; name string }{
+		{&RiskAssessment{}, "idx_risk_assessments_tenant_transaction"},
+		{&EdgeOutbox{}, "idx_edge_outbox_pending"},
+		{&EdgeRescore{}, "idx_edge_rescore_pending"},
+	} {
+		if !db.Migrator().HasIndex(required.model, required.name) {
+			return fmt.Errorf("required edge index %s is missing; rerun sentinel-go migrate", required.name)
+		}
+	}
+	return nil
+}
+
 // countLegacyRows counts rows of unknown bank in the tables that already record banks.
 func countLegacyRows(tx *gorm.DB) (int64, error) {
 	var total int64
@@ -541,13 +566,31 @@ func deploymentBanks(tx *gorm.DB) (bool, []string, error) {
 			return false, nil, err
 		}
 	}
-	var registered int64
 	if tx.Migrator().HasTable("bank") {
-		if err := tx.Raw(`SELECT COUNT(*) FROM bank`).Row().Scan(&registered); err != nil {
-			return false, nil, err
+		if tx.Migrator().HasColumn("bank", "bank_code") {
+			var registered []string
+			if err := tx.Raw(`SELECT DISTINCT bank_code FROM bank WHERE bank_code IS NOT NULL AND bank_code <> '' ORDER BY bank_code`).
+				Scan(&registered).Error; err != nil {
+				return false, nil, err
+			}
+			banks = append(banks, registered...)
+		} else {
+			var registered int64
+			if err := tx.Raw(`SELECT COUNT(*) FROM bank`).Row().Scan(&registered); err != nil {
+				return false, nil, err
+			}
+			if registered > 0 { banks = append(banks, "__registered_bank_without_code__") }
 		}
 	}
-	return len(banks) > 1 || registered > 1, banks, nil
+	seen := make(map[string]struct{}, len(banks))
+	unique := make([]string, 0, len(banks))
+	for _, bank := range banks {
+		if _, ok := seen[bank]; ok { continue }
+		seen[bank] = struct{}{}
+		unique = append(unique, bank)
+	}
+	sort.Strings(unique)
+	return len(unique) > 1, unique, nil
 }
 
 func columnNames(db *gorm.DB, table string) ([]string, error) {
