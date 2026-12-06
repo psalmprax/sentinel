@@ -150,6 +150,7 @@ def test_temporal_graph_counterparty_thresholds_are_configurable():
 def test_temporal_graph_detects_rapid_pass_through_and_tenant_isolation():
     graph = TemporalFraudGraph()
     graph.add("bank-a", "origin", "intermediate", 1000, "incoming")
+    graph.add("bank-a", "origin-2", "intermediate", 1050, "incoming-2")
     result = graph.add("bank-a", "intermediate", "destination", 1100, "outgoing")
     assert any(signal.code == "TEMPORAL_RAPID_PASS_THROUGH" for signal in result)
     assert not graph.add("bank-b", "origin", "intermediate", 1200, "same-local-id")
