@@ -132,34 +132,103 @@ class GraphSignal:
 
 
 class TemporalFraudGraph:
-    """Bounded, tenant-isolated temporal graph for burst and cycle discovery."""
-    def __init__(self, max_edges: int = 100_000, window_seconds: int = 7 * 86400):
+    """Bounded, incremental temporal graph. Counts distinct counterparties, not rows."""
+    def __init__(self, max_edges: int = 100_000, window_seconds: int = 7 * 86400,
+                 pass_through_seconds: int = 30 * 60):
         self.max_edges = max(100, int(max_edges))
         self.window_seconds = max(60, int(window_seconds))
+        self.pass_through_seconds = max(60, int(pass_through_seconds))
         self._edges = deque()
+        self._incoming: Dict[Tuple[str, str], Counter] = defaultdict(Counter)
+        self._outgoing: Dict[Tuple[str, str], Counter] = defaultdict(Counter)
+        self._pairs: Counter = Counter()
+        self._tx_ids = set()
+        self._recent_inbound: Dict[Tuple[str, str, str], deque] = defaultdict(deque)
+
+    def _remove_oldest(self) -> None:
+        tenant, sender, receiver, timestamp, txid = self._edges.popleft()
+        if txid:
+            self._tx_ids.discard((tenant, txid))
+        ikey, okey, pair = (tenant, receiver), (tenant, sender), (tenant, sender, receiver)
+        self._incoming[ikey][sender] -= 1
+        self._outgoing[okey][receiver] -= 1
+        self._pairs[pair] -= 1
+        if self._incoming[ikey][sender] <= 0:
+            del self._incoming[ikey][sender]
+        if self._outgoing[okey][receiver] <= 0:
+            del self._outgoing[okey][receiver]
+        if self._pairs[pair] <= 0:
+            del self._pairs[pair]
+        rkey = (tenant, receiver, sender)
+        recent = self._recent_inbound.get(rkey)
+        if recent:
+            try:
+                recent.remove(timestamp)
+            except ValueError:
+                pass
+            if not recent:
+                self._recent_inbound.pop(rkey, None)
+        if not self._incoming[ikey]:
+            self._incoming.pop(ikey, None)
+        if not self._outgoing[okey]:
+            self._outgoing.pop(okey, None)
+
+    def add_many(self, tenant_id: str, edges: Iterable[object]) -> None:
+        prepared = []
+        for edge in edges:
+            sender = str(getattr(edge, "sender", "") or "")
+            receiver = str(getattr(edge, "receiver", "") or "")
+            txid = str(getattr(edge, "transaction_id", "") or "")
+            raw_ts = getattr(edge, "created_at", None) or getattr(edge, "timestamp", None)
+            try:
+                stamp = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")).timestamp()
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if sender and receiver and sender != receiver and math.isfinite(stamp):
+                prepared.append((stamp, sender, receiver, txid))
+        prepared.sort(key=lambda item: (item[0], item[3]))
+        for stamp, sender, receiver, txid in prepared:
+            self.add(tenant_id, sender, receiver, stamp, txid)
 
     def add(self, tenant_id: str, sender: str, receiver: str, timestamp: float,
             transaction_id: str = "") -> List[GraphSignal]:
         if not tenant_id or not sender or not receiver or sender == receiver:
             return []
-        ts = float(timestamp)
-        self._edges.append((str(tenant_id), str(sender), str(receiver), ts, str(transaction_id)))
+        ts = _finite(timestamp)
+        if ts is None:
+            return []
+        tenant, txid = str(tenant_id), str(transaction_id or "")
+        if txid and (tenant, txid) in self._tx_ids:
+            return []
         cutoff = ts - self.window_seconds
-        while self._edges and (self._edges[0][3] < cutoff or len(self._edges) > self.max_edges):
-            self._edges.popleft()
-        tenant_edges = [(s, r, t) for tenant, s, r, t, _ in self._edges
-                        if tenant == str(tenant_id) and t >= cutoff]
-        inbound = Counter(r for _, r, _ in tenant_edges)
-        outbound = Counter(s for s, _, _ in tenant_edges)
-        signals = []
-        if inbound[receiver] >= 5:
-            signals.append(GraphSignal("TEMPORAL_FAN_IN", str(tenant_id), receiver, inbound[receiver], self.window_seconds))
-        if outbound[sender] >= 5:
-            signals.append(GraphSignal("TEMPORAL_FAN_OUT", str(tenant_id), sender, outbound[sender], self.window_seconds))
-        if any(s == receiver and r == sender for s, r, _ in tenant_edges):
-            signals.append(GraphSignal("RECIPROCAL_TRANSFER", str(tenant_id), sender, 2, self.window_seconds))
+        while self._edges and (self._edges[0][3] < cutoff or len(self._edges) >= self.max_edges):
+            self._remove_oldest()
+        self._edges.append((tenant, str(sender), str(receiver), ts, txid))
+        if txid:
+            self._tx_ids.add((tenant, txid))
+        self._incoming[(tenant, str(receiver))][str(sender)] += 1
+        self._outgoing[(tenant, str(sender))][str(receiver)] += 1
+        self._pairs[(tenant, str(sender), str(receiver))] += 1
+        self._recent_inbound[(tenant, str(receiver), str(sender))].append(ts)
+        inbound = self._incoming.get((tenant, str(receiver)), {})
+        outbound = self._outgoing.get((tenant, str(sender)), {})
+        signals: List[GraphSignal] = []
+        if len(inbound) >= 5:
+            signals.append(GraphSignal("TEMPORAL_FAN_IN", tenant, str(receiver), len(inbound), self.window_seconds))
+        if len(outbound) >= 5:
+            signals.append(GraphSignal("TEMPORAL_FAN_OUT", tenant, str(sender), len(outbound), self.window_seconds))
+        if self._pairs.get((tenant, str(receiver), str(sender)), 0) > 0:
+            signals.append(GraphSignal("RECIPROCAL_TRANSFER", tenant, str(sender), 2, self.window_seconds))
+        prior_inbound = self._incoming.get((tenant, str(sender)), {})
+        rapid = any(
+            peer != str(receiver)
+            and (queue := self._recent_inbound.get((tenant, str(sender), peer)))
+            and queue[-1] >= ts - self.pass_through_seconds
+            for peer in prior_inbound
+        )
+        if rapid:
+            signals.append(GraphSignal("RAPID_PASS_THROUGH", tenant, str(sender), 1, self.pass_through_seconds))
         return signals
-
 
 def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float,
                                       min_cohort: int = 20, sensitivity: float = 1.0,
