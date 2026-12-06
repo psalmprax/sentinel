@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import json
 from sqlalchemy import UniqueConstraint, update
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Field, Session, SQLModel, select
 
 
@@ -183,7 +184,7 @@ def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float
         u = (int.from_bytes(seed[:8], "big") + 0.5) / 2**64 - 0.5
     else:
         u = secrets.randbelow(2**53) / 2**53 - 0.5
-    scale = sensitivity / (len(clean) * eps)
+    scale = sensitivity / (max(2, int(min_cohort)) * eps)
     noise = -scale * math.copysign(math.log1p(-2 * abs(u)), u)
     return {"released": True, "count": len(clean), "epsilon": eps,
             "noisy_mean": round(min(1.0, max(0.0, mean + noise)), 6),
