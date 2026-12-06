@@ -16,6 +16,7 @@ simulation and shadow mode without re-running external adapters.
 """
 import json
 import logging
+import threading
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -36,6 +37,8 @@ logger = logging.getLogger("sentinel.decisioning")
 
 # Per-worker, per-bank one-minute model cache; source data remains in the tenant-scoped database.
 _STRATEGIC_NOVELTY_CACHE: Dict[str, Tuple[float, RobustNoveltyDetector, Dict[str, int], int]] = {}
+_STRATEGIC_NOVELTY_CACHE_LOCK = threading.Lock()
+_STRATEGIC_NOVELTY_CACHE_MAX_TENANTS = 1024
 
 REASON_TEXT = {
     "HIGH_VALUE_TRANSACTION": "Amount is at or above the high-value threshold",
@@ -854,7 +857,8 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
         import time
         from collections import Counter
         global _STRATEGIC_NOVELTY_CACHE
-        cache = _STRATEGIC_NOVELTY_CACHE.get(tenant_key)
+        with _STRATEGIC_NOVELTY_CACHE_LOCK:
+            cache = _STRATEGIC_NOVELTY_CACHE.get(tenant_key)
         if cache is None or time.monotonic() - cache[0] > 60:
             rows = session.exec(
                 select(reporting_amount(), Transaction.timestamp, Transaction.channel)
@@ -877,9 +881,24 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                         "channel_rarity": channel_rarity}
             history = [features(a, ts, ch) for a, ts, ch in rows]
             detector = RobustNoveltyDetector(min_rows=30, z_threshold=4.5).fit(history)
-            _STRATEGIC_NOVELTY_CACHE[tenant_key] = (
-                time.monotonic(), detector, dict(channel_counts), cohort_size
-            )
+            built = (time.monotonic(), detector, dict(channel_counts), cohort_size)
+            with _STRATEGIC_NOVELTY_CACHE_LOCK:
+                # A bank may have been idle for a long time; expire old entries on each
+                # rebuild, then enforce a hard per-worker tenant cap to bound memory.
+                for stale_key in [
+                    key for key, value in _STRATEGIC_NOVELTY_CACHE.items()
+                    if built[0] - value[0] > 300
+                ]:
+                    _STRATEGIC_NOVELTY_CACHE.pop(stale_key, None)
+                if tenant_key not in _STRATEGIC_NOVELTY_CACHE and (
+                    len(_STRATEGIC_NOVELTY_CACHE) >= _STRATEGIC_NOVELTY_CACHE_MAX_TENANTS
+                ):
+                    oldest_key = min(
+                        _STRATEGIC_NOVELTY_CACHE,
+                        key=lambda key: _STRATEGIC_NOVELTY_CACHE[key][0],
+                    )
+                    _STRATEGIC_NOVELTY_CACHE.pop(oldest_key, None)
+                _STRATEGIC_NOVELTY_CACHE[tenant_key] = built
         else:
             detector, channel_counts, cohort_size = cache[1], cache[2], cache[3]
         def current_features(amount: float, timestamp: Optional[str], channel: Optional[str]) -> Dict[str, float]:
