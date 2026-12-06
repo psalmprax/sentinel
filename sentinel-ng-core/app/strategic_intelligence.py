@@ -477,6 +477,92 @@ def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
 
 
 
+def detect_coached_payment_sequence(
+    signals: Mapping[str, object], *, max_flow_ms: int = 5 * 60 * 1000
+) -> Optional[Dict[str, object]]:
+    """Find an attested, ordered new-beneficiary payment flow with an independent pressure cue.
+
+    Event names and monotonic elapsed offsets are sufficient. Raw input, absolute timestamps,
+    content, pointer paths and account/device identifiers are neither expected nor returned.
+    The client event sequence is treated as untrusted telemetry until the server-verified
+    device/app integrity verdict is present.
+    """
+    if not isinstance(signals, Mapping):
+        return None
+    integrity = signals.get("integrity")
+    if not isinstance(integrity, Mapping) or integrity.get("verified") is not True:
+        return None
+    raw_events = signals.get("event_sequence")
+    if not isinstance(raw_events, list) or not 1 <= len(raw_events) <= 64:
+        return None
+
+    allowed = {
+        "PAYMENT_SCREEN_OPENED", "BENEFICIARY_ADDED", "BENEFICIARY_DETAILS_ENTERED",
+        "AUTHENTICATION_STARTED", "AUTHENTICATION_FAILED", "AUTHENTICATION_PASSED",
+        "APP_HIDDEN", "APP_RESUMED", "PAYMENT_SUBMITTED",
+    }
+    events = []
+    previous_elapsed = -1
+    for event in raw_events:
+        if not isinstance(event, Mapping):
+            return None
+        name = event.get("name")
+        elapsed = event.get("elapsed_ms")
+        if (name not in allowed or isinstance(elapsed, bool)
+                or not isinstance(elapsed, int) or elapsed < previous_elapsed
+                or elapsed < 0 or elapsed > 86_400_000):
+            return None
+        previous_elapsed = elapsed
+        events.append({"name": name, "elapsed_ms": elapsed})
+
+    required = (
+        "BENEFICIARY_ADDED",
+        "BENEFICIARY_DETAILS_ENTERED",
+        "AUTHENTICATION_STARTED",
+        "AUTHENTICATION_PASSED",
+        "PAYMENT_SUBMITTED",
+    )
+    matched = []
+    cursor = 0
+    for event in events:
+        if event["name"] == required[cursor]:
+            matched.append(event)
+            cursor += 1
+            if cursor == len(required):
+                break
+    if cursor != len(required):
+        return None
+
+    elapsed_ms = matched[-1]["elapsed_ms"] - matched[0]["elapsed_ms"]
+    if elapsed_ms < 0 or elapsed_ms > max(1_000, min(int(max_flow_ms), 15 * 60 * 1000)):
+        return None
+
+    pressure = []
+    if signals.get("on_call") is True:
+        pressure.append("ON_CALL")
+    if signals.get("remote_access") is True:
+        pressure.append("REMOTE_ACCESS")
+    if signals.get("screen_sharing") is True:
+        pressure.append("SCREEN_SHARING")
+    if signals.get("longest_pause_ms", 0) >= 15_000:
+        pressure.append("LONG_PAUSE")
+    typing = signals.get("beneficiary_typing")
+    if (isinstance(typing, Mapping)
+            and typing.get("keystrokes", 0) >= 6
+            and typing.get("mean_interval_ms", 0) >= 900):
+        pressure.append("DICTATED_ENTRY")
+    if not pressure:
+        return None
+
+    return {
+        "detector": "session_attack_sequence_v1",
+        "attestation_verified": True,
+        "matched_events": [event["name"] for event in matched],
+        "flow_elapsed_ms": elapsed_ms,
+        "pressure_indicators": sorted(set(pressure)),
+    }
+
+
 def population_stability_index(reference: Sequence[float], current: Sequence[float],
                                *, bins: int = 10, min_rows: int = 30) -> Dict[str, object]:
     """Local feature-drift monitor; never shares raw values or uses drift as a fraud verdict."""
