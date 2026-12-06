@@ -781,15 +781,48 @@ def _inbound_mule_signals(session: Session, txn: Transaction, rules: Dict[str, A
 
 # ─────────────────────────────── Pipeline ───────────────────────────────
 
+GRAPH_MOTIF_CORROBORATORS = {
+    # High fan-in is common for shops and utilities. Require independent customer,
+    # account-opening, network or prior-fraud evidence before it affects a score.
+    "TEMPORAL_FAN_IN": {
+        "CONSORTIUM_REPORTED", "KNOWN_MULE_NETWORK_LINK", "KNOWN_FRAUD_ACCOUNT",
+        "RISKY_OPENING_RECEIVING", "PAYEE_RISK_HIGH", "DORMANT_ACCOUNT",
+    },
+    "TEMPORAL_FAN_OUT": {
+        "RAPID_PASS_THROUGH", "ACCOUNT_DRAIN", "CONSORTIUM_REPORTED",
+        "KNOWN_FRAUD_ACCOUNT", "POTENTIAL_AML_LAYERING_PATTERN",
+    },
+    "TEMPORAL_RAPID_PASS_THROUGH": {
+        "RAPID_PASS_THROUGH", "CONSORTIUM_REPORTED", "KNOWN_MULE_NETWORK_LINK",
+        "KNOWN_FRAUD_ACCOUNT", "POTENTIAL_AML_LAYERING_PATTERN",
+    },
+    "TEMPORAL_CLOSED_CYCLE": {
+        "ROUND_TRIP_CYCLE", "CONSORTIUM_REPORTED", "KNOWN_FRAUD_ACCOUNT",
+        "POTENTIAL_AML_LAYERING_PATTERN",
+    },
+    "RECIPROCAL_TRANSFER": {
+        "ROUND_TRIP_CYCLE", "CONSORTIUM_REPORTED", "KNOWN_FRAUD_ACCOUNT",
+    },
+}
+
+
+def graph_motif_corroboration(code: str, existing_reason_codes: set[str]) -> List[str]:
+    """Return independent non-graph reasons needed before a temporal motif adds score."""
+    required = GRAPH_MOTIF_CORROBORATORS.get(code, set())
+    return sorted(required.intersection(existing_reason_codes))
+
+
 def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Dict[str, Any],
                                  signals: Optional[Dict[str, Any]], inflow: bool,
-                                 rules: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+                                 rules: Optional[Dict[str, Any]] = None,
+                                 existing_reason_codes: Optional[set[str]] = None) -> List[Dict[str, Any]]:
     """Tenant-scoped, abstention-first novelty, device and persistent temporal-graph signals."""
     from .clock import now
     from .tenancy import current_tenant
 
     out: List[Dict[str, Any]] = []
     rules = rules or {}
+    existing_reason_codes = existing_reason_codes or set()
     # New strategic detectors default to shadow-only. A bank must explicitly opt a
     # detector into score mode after calibration and approval.
     def detector_mode(name: str) -> str:
@@ -975,9 +1008,12 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             if (signal.code == "TEMPORAL_RAPID_PASS_THROUGH"
                     and float(txn.amount or 0.0) < float(rules.get("pass_through_min_amount", 50_000))):
                 continue
+            corroborating_codes = graph_motif_corroboration(signal.code, existing_reason_codes)
             points = (12 if signal.code in {"RECIPROCAL_TRANSFER", "TEMPORAL_CLOSED_CYCLE"}
                       else 6 if signal.code == "TEMPORAL_RAPID_PASS_THROUGH" else 8)
-            if graph_mode == "shadow":
+            # Topology alone is only a lead. Shops, utilities and payroll hubs naturally
+            # produce fan-in; even score mode requires a separate existing fraud signal.
+            if graph_mode == "shadow" or not corroborating_codes:
                 points = 0
             out.append(_reason(signal.code, points,
                                detail=f"Recent transaction neighbourhood found {signal.code.lower()} "
@@ -986,7 +1022,9 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                                          "distinct_counterparties_or_edges": signal.count,
                                          "window_seconds": signal.window_seconds,
                                          "history_edge_cap": edge_limit,
-                                         "history_truncated": graph_truncated}))
+                                         "history_truncated": graph_truncated,
+                                         "corroborated": bool(corroborating_codes),
+                                         "corroborating_reason_codes": corroborating_codes}))
     except StopIteration:
         pass
     except Exception as exc:
@@ -1148,7 +1186,10 @@ class DecisionEngine:
 
         # 7c. Independent discovery, device intelligence and persistent temporal graph motifs.
         if rules.get("strategic_intelligence_enabled", True):
-            reasons.extend(_strategic_discovery_reasons(session, txn, profile, signals, inflow, rules))
+            reasons.extend(_strategic_discovery_reasons(
+                session, txn, profile, signals, inflow, rules,
+                existing_reason_codes={reason["code"] for reason in reasons},
+            ))
 
         score = max(0.0, min(100.0, sum(r["points"] for r in reasons)))
 
