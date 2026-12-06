@@ -56,7 +56,10 @@ def test_privacy_release_suppresses_small_groups_and_bounds_noisy_mean():
 
 
 def test_adversarial_metrics_at_fixed_alert_budget():
-    result = adversarial_metrics([1, 0, 1, 0], [0.9, 0.8, 0.7, 0.1], alert_budget=2)
+    result = adversarial_metrics(
+        [1, 0, 1, 0], [0.9, 0.8, 0.7, 0.1], alert_budget=2,
+        probabilities=[0.9, 0.8, 0.7, 0.1],
+    )
     assert result["alerts"] == 2
     assert result["true_positives"] == 2
     assert result["false_positives"] == 0
@@ -452,7 +455,7 @@ def test_benchmark_reports_ranking_and_calibration_metrics():
     assert risk_points["average_precision"] == 1.0
     assert risk_points["brier_score"] is None
     assert risk_points["expected_calibration_error_10_bins"] is None
-    assert risk_points["calibration_status"] == "UNAVAILABLE_NON_PROBABILITY_SCORES"
+    assert risk_points["calibration_status"] == "NOT_SUPPLIED"
 
 
 def test_consortium_hmac_rotation_keeps_active_and_previous_keys(monkeypatch):
