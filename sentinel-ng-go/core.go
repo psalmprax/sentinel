@@ -31,15 +31,15 @@ import (
 
 // EdgeRescore is a payment the edge decided alone, waiting to be scored by the core.
 type EdgeRescore struct {
-	ID            uint   `gorm:"primaryKey"`
-	TenantID      string `gorm:"size:64;not null;index"` // sent to the core only by this bank's edge
+	ID            uint   `gorm:"primaryKey;index:idx_edge_rescore_pending,priority:4"`
+	TenantID      string `gorm:"size:64;not null;index:idx_edge_rescore_pending,priority:1"` // sent to the core only by this bank's edge
 	TransactionID string `gorm:"size:128;index"`
 	Body          string `gorm:"type:text"`
 	Attempts      int
 	LastError     string    `gorm:"size:512"`
-	NextAttemptAt time.Time `gorm:"index"`
+	NextAttemptAt time.Time `gorm:"index:idx_edge_rescore_pending,priority:3"`
 	CreatedAt     time.Time
-	DeliveredAt   *time.Time `gorm:"index"`
+	DeliveredAt   *time.Time `gorm:"index:idx_edge_rescore_pending,priority:2"`
 }
 
 func (EdgeRescore) TableName() string { return "edge_rescore" }
