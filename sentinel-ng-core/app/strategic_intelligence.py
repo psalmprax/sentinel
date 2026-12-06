@@ -252,7 +252,7 @@ def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float
         seed = hmac.new(secret, str(len(clean)).encode(), hashlib.sha256).digest()
         u = (int.from_bytes(seed[:8], "big") + 0.5) / 2**64 - 0.5
     else:
-        u = secrets.randbelow(2**53) / 2**53 - 0.5
+        u = (secrets.randbelow(2**53) + 0.5) / 2**53 - 0.5
     scale = sensitivity / (max(2, int(min_cohort)) * eps)
     noise = -scale * math.copysign(math.log1p(-2 * abs(u)), u)
     size_band = ("20-49" if len(clean) < 50 else
