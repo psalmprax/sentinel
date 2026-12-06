@@ -143,6 +143,33 @@ class ConsortiumService:
         return os.getenv("CONSORTIUM_KEY", "")
 
     @property
+    def key_id(self) -> str:
+        return os.getenv("CONSORTIUM_KEY_ID", "legacy")[:32] or "legacy"
+
+    @property
+    def keys(self) -> Dict[str, str]:
+        """Active and explicitly retained previous consortium HMAC keys.
+
+        All participating banks must coordinate key IDs and material. Old keys remain
+        available for lookup while peers converge; never remove one before the migration
+        window and full-feed reconciliation have completed.
+        """
+        active = self.key
+        result = {self.key_id: active} if active else {}
+        raw = os.getenv("CONSORTIUM_PREVIOUS_KEYS", "")
+        if raw:
+            try:
+                previous = json.loads(raw)
+                if isinstance(previous, dict):
+                    for key_id, secret in previous.items():
+                        key_id, secret = str(key_id)[:32], str(secret)
+                        if key_id and secret and key_id not in result:
+                            result[key_id] = secret
+            except (TypeError, ValueError):
+                logger.error("CONSORTIUM_PREVIOUS_KEYS must be a JSON object of key IDs to secrets")
+        return result
+
+    @property
     def signing_secret(self) -> str:
         return os.getenv("CONSORTIUM_SIGNING_SECRET", "")
 
@@ -162,14 +189,21 @@ class ConsortiumService:
         return bool(self.member_id and self.key)
 
     # ── hashing ──
-    def indicator(self, entity_type: str, value: str) -> Optional[str]:
-        """Keyed one-way hash of a normalised identifier; None when not configured."""
-        if not self.key or not value:
-            return None
+    def indicators(self, entity_type: str, value: str) -> List[Tuple[str, str]]:
+        """Return keyed hashes for active and retained keys to support coordinated rotation."""
+        if not value:
+            return []
         norm = normalise(entity_type, value)
         if not norm:
-            return None
-        return hmac.new(self.key.encode(), f"{entity_type}:{norm}".encode(), hashlib.sha256).hexdigest()
+            return []
+        payload = f"{entity_type}:{norm}".encode()
+        return [(key_id, hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest())
+                for key_id, secret in self.keys.items()]
+
+    def indicator(self, entity_type: str, value: str) -> Optional[str]:
+        """Return the active-key hash for compatibility with existing callers."""
+        variants = self.indicators(entity_type, value)
+        return variants[0][1] if variants else None
 
     # ── lookup (hot path) ──
     def invalidate(self) -> None:
@@ -247,8 +281,15 @@ class ConsortiumService:
             return []
         hits = []
         for entity_type, value, role in parties:
-            ind = self.indicator(entity_type, value) if value else None
-            reports = snap.get(ind) if ind else None
+            variants = self.indicators(entity_type, value) if value else []
+            merged: Dict[Tuple[str, str], Dict[str, Any]] = {}
+            for _, ind in variants:
+                for report in snap.get(ind, []):
+                    identity = (report["reporter"], report["category"])
+                    prior = merged.get(identity)
+                    if prior is None or report["reported_at"] > prior["reported_at"]:
+                        merged[identity] = report
+            reports = list(merged.values())
             if not reports:
                 continue
             hits.append({
@@ -275,9 +316,9 @@ class ConsortiumService:
         if since:
             q = q.where(InvestigationReport.resolved_at >= since)
         for receiver, resolved_at in session.exec(q).all():
-            ind = self.indicator("account", receiver)
-            if ind:
-                out[(ind, "mule")] = {"indicator": ind, "entity_type": "account", "category": "mule",
+            for key_id, ind in self.indicators("account", receiver):
+                out[(ind, "mule")] = {"indicator": ind, "key_id": key_id,
+                                      "entity_type": "account", "category": "mule",
                                       "confidence": 0.9, "reported_at": resolved_at or _now().isoformat(),
                                       "expires_at": expires}
 
@@ -288,11 +329,10 @@ class ConsortiumService:
         for entry in session.exec(q2).all():
             if entry.entity_type not in SHAREABLE_TYPES or (entry.source or "").startswith("consortium"):
                 continue
-            ind = self.indicator(entry.entity_type, entry.value)
             category = {"account": "mule", "device": "fraud_device", "phone": "fraud_phone"}[entry.entity_type]
-            if ind:
+            for key_id, ind in self.indicators(entry.entity_type, entry.value):
                 out.setdefault((ind, category), {
-                    "indicator": ind, "entity_type": entry.entity_type, "category": category,
+                    "indicator": ind, "key_id": key_id, "entity_type": entry.entity_type, "category": category,
                     "confidence": 0.7, "reported_at": entry.created_at, "expires_at": entry.expires_at or expires})
         retracted = {(d.indicator, d.category) for d in session.exec(select(ConsortiumDispute).where(
             ConsortiumDispute.direction == "incoming", ConsortiumDispute.status == "retracted")).all()}
@@ -308,13 +348,11 @@ class ConsortiumService:
                 select(Transaction.receiver_id).join(
                     InvestigationReport, InvestigationReport.transaction_id == Transaction.transaction_id)
                 .where(InvestigationReport.status == "REVERSED_BY_ANALYST")).all():
-            ind = self.indicator("account", receiver)
-            if ind:
+            for _, ind in self.indicators("account", receiver):
                 values[ind] = ("account", receiver)
         for entry in session.exec(select(ListEntry).where(ListEntry.list_type == ListType.BLOCK.value)).all():
             if entry.entity_type in SHAREABLE_TYPES:
-                ind = self.indicator(entry.entity_type, entry.value)
-                if ind:
+                for _, ind in self.indicators(entry.entity_type, entry.value):
                     values.setdefault(ind, (entry.entity_type, entry.value))
         return values
 
