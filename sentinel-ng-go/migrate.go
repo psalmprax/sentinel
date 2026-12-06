@@ -421,7 +421,7 @@ func tableState(db *gorm.DB, t edgeTable) (string, error) {
 // rebuildSQLiteTable rebuilds a table (SQLite can't change a primary key or add a NOT NULL column well):
 // the new table has the model's columns plus every column the old one had, all rows are copied and marked
 // legacyBank, and indexes the model doesn't create are restored from their SQL. A table with triggers, or
-// with more than one UNIQUE constraint, is refused. Development only: CHECK and foreign-key constraints, and
+// with any table-level UNIQUE constraint, is refused. Development only: CHECK and foreign-key constraints, and
 // NOT NULL or COLLATE on columns the model doesn't have, are not carried over.
 func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
 	var triggers, uniqueConstraints int64
