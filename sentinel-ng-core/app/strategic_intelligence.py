@@ -256,6 +256,18 @@ def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
                                       updated_at=datetime.now(timezone.utc).isoformat())
         session.add(account)
         session.flush()
+    # Re-check after acquiring the period-row lock: a concurrent request may have
+    # committed the same release while this request waited for the lock.
+    existing = session.exec(select(PrivacyBudgetRelease).where(
+        PrivacyBudgetRelease.tenant_id == tenant_id,
+        PrivacyBudgetRelease.release_id == release_id)).first()
+    if existing:
+        if abs(existing.epsilon - eps) > 1e-12:
+            session.rollback()
+            raise ValueError("release_id was already used with a different epsilon")
+        result = json.loads(existing.result_json)
+        session.rollback()
+        return {**result, "replayed": True}
     if account.max_epsilon != cap and account.epsilon_spent > 0:
         cap = min(cap, account.max_epsilon)
     if account.epsilon_spent + eps > cap + 1e-12:
