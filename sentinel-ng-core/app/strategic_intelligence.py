@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import json
-from sqlalchemy import UniqueConstraint, update
+from sqlalchemy import UniqueConstraint, update, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Field, Session, SQLModel, select
 
@@ -276,6 +276,68 @@ def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float
     return {"released": True, "epsilon": eps,
             "noisy_mean": round(min(1.0, max(0.0, mean + noise)), 6),
             "mechanism": "LAPLACE_MEAN"}
+
+
+class StrategicEvidenceRecord(SQLModel, table=True):
+    """Append-only, tenant-scoped evidence emitted by an adjudicated strategic detector."""
+    __tablename__ = "strategic_evidence_record"
+    __table_args__ = (
+        UniqueConstraint("assessment_id", "reason_index",
+                         name="uq_strategic_evidence_assessment_reason"),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    assessment_id: int = Field(foreign_key="riskassessment.id", index=True)
+    transaction_id: str = Field(index=True, max_length=128)
+    reason_index: int
+    reason_code: str = Field(index=True, max_length=64)
+    points: float = 0.0
+    detector_version: str = Field(default="unknown", max_length=64)
+    evidence_json: str = "{}"
+    recorded_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
+
+
+def install_strategic_evidence_guard(bind) -> None:
+    """Install database-level append-only guards for SQLite and PostgreSQL."""
+    from sqlalchemy import inspect
+
+    if not inspect(bind).has_table(StrategicEvidenceRecord.__tablename__):
+        return
+    with bind.begin() as conn:
+        dialect = conn.dialect.name
+        if dialect == "sqlite":
+            conn.execute(text("""
+                CREATE TRIGGER IF NOT EXISTS trg_strategic_evidence_no_update
+                BEFORE UPDATE ON strategic_evidence_record
+                BEGIN
+                    SELECT RAISE(ABORT, 'strategic evidence is append-only');
+                END
+            """))
+            conn.execute(text("""
+                CREATE TRIGGER IF NOT EXISTS trg_strategic_evidence_no_delete
+                BEFORE DELETE ON strategic_evidence_record
+                BEGIN
+                    SELECT RAISE(ABORT, 'strategic evidence is append-only');
+                END
+            """))
+        elif dialect == "postgresql":
+            conn.execute(text("""
+                CREATE OR REPLACE FUNCTION sentinel_reject_strategic_evidence_mutation()
+                RETURNS trigger AS $
+                BEGIN
+                    RAISE EXCEPTION 'strategic evidence is append-only';
+                END;
+                $ LANGUAGE plpgsql
+            """))
+            conn.execute(text("""
+                DROP TRIGGER IF EXISTS trg_strategic_evidence_immutable
+                ON strategic_evidence_record
+            """))
+            conn.execute(text("""
+                CREATE TRIGGER trg_strategic_evidence_immutable
+                BEFORE UPDATE OR DELETE ON strategic_evidence_record
+                FOR EACH ROW EXECUTE FUNCTION sentinel_reject_strategic_evidence_mutation()
+            """))
 
 
 class PrivacyBudgetAccount(SQLModel, table=True):
