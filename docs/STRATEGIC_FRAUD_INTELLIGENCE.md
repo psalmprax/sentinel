@@ -100,6 +100,36 @@ not a blanket privacy certification. A privacy review must define the privacy un
 adjacency relation, composition across all releases, retention, key management and
 whether the coarse cohort-size band is acceptable for the bank's threat model.
 
+## Strategic evidence ledger
+
+Every live scoring decision that contains a structured strategic detector evidence
+object writes a separate row to `strategic_evidence_record` in the same database
+transaction as the risk assessment. The record includes the assessment and
+transaction references, reason index/code, points, detector version, bounded JSON
+evidence and recorded time. The table is tenant-scoped and the admin retrieval
+endpoint is:
+
+```http
+GET /v1/admin/strategic-evidence/{transaction_id}?limit=100
+```
+
+The migration installs database triggers rejecting UPDATE and DELETE operations
+for SQLite and PostgreSQL. Auto schema management installs the same guards after
+creating the table. These are database-level append-only controls, not a
+cryptographic external audit log: a database owner/superuser can still alter the
+schema or disable triggers. Production deployments should additionally restrict
+database DDL privileges, back up the ledger, export it to an independently
+controlled audit store and define retention/legal-hold policy.
+
+Migration history is preserved: 0017 remains the published revision; 0018 adds
+peer-feed receipts; 0019 repairs/merges legacy privacy-budget table names; 0020
+adds graph-neighbourhood indexes; 0021 creates the strategic evidence ledger and
+its immutability triggers. The auto-schema path repairs legacy/dual privacy tables
+before `SQLModel.metadata.create_all`, then installs the graph indexes and
+evidence guards. The rename/merge path preserves the prior DP spent budget; a
+conflicting release record stops migration for manual reconciliation rather than
+silently choosing one value.
+
 ## Drift operations
 
 The existing `GET /v1/admin/drift/status` continues to report champion-model feature
@@ -193,3 +223,5 @@ Do not promote this work to production until all of the following are true:
 7. Detector shadow results are independently reviewed and calibrated.
 8. A real, labelled, frozen temporal holdout supports the claimed detection improvement.
 9. Operational monitoring, rollback and customer-impact controls are enabled.
+10. The append-only evidence ledger migration/trigger is verified against the
+    deployment database and its DDL privileges, backup and retention controls are set.
