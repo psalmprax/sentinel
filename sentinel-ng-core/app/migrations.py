@@ -274,6 +274,8 @@ def run_migrations() -> None:
     # Match the functional tenant+transaction uniqueness and lookup indexes
     # declared by GraphEdge metadata, including databases managed in "auto" mode.
     _ensure_graph_indexes()
+    from .strategic_intelligence import install_strategic_evidence_guard
+    install_strategic_evidence_guard(engine)
     audit_schema_drift()
 
 
