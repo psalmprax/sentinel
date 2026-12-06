@@ -105,6 +105,27 @@ def test_privacy_release_never_discloses_exact_cohort_size():
     assert "cohort_size_band" not in result
 
 
+def test_synthetic_campaign_lab_covers_attacks_and_benign_negative_control():
+    import importlib.util
+    campaign_path = Path(__file__).parents[2] / "scripts" / "run_strategic_campaigns.py"
+    spec = importlib.util.spec_from_file_location("sentinel_strategic_campaigns", campaign_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    result = module.run_campaigns()
+    assert result["synthetic"] is True
+    assert result["all_expected_findings_present"] is True
+    scenarios = {item["scenario"]: item for item in result["campaigns"]}
+    assert "TEMPORAL_FAN_IN" in scenarios["mule_collection"]["observed_findings"]
+    assert "TEMPORAL_CLOSED_CYCLE" in scenarios["three_account_cycle"]["observed_findings"]
+    assert scenarios["low_and_slow_outside_window"]["observed_findings"] == []
+    benign = scenarios["benign_merchant_high_volume"]
+    assert benign["label"] == 0
+    assert "TEMPORAL_FAN_IN" in benign["observed_findings"]
+    assert "must not block" in benign["interpretation"]
+    assert result["tenant_isolation"]["same_local_ids_allowed"] is True
+
+
 def test_frozen_adversarial_fixture_compares_models_at_equal_alert_budget():
     fixture = Path(__file__).parent / "fixtures" / "strategic_fraud_holdout_v1.json"
     payload = json.loads(fixture.read_text(encoding="utf-8"))
