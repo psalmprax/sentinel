@@ -107,6 +107,10 @@ def run_campaigns() -> Dict[str, object]:
             "observed_findings": observed,
             "expected_findings_present": all(code in observed for code in expected),
             "unexpected_findings": sorted(set(observed) - set(expected)),
+            "findings_match_expectation": (
+                all(code in observed for code in expected)
+                and set(observed).issubset(set(expected))
+            ),
             "interpretation": campaign["interpretation"],
         })
 
@@ -123,10 +127,11 @@ def run_campaigns() -> Dict[str, object]:
         "campaigns": results,
         "tenant_isolation": {
             "same_local_ids_allowed": True,
+            "accepted_edges": shared_graph.edge_count,
             "bank_a_findings": sorted({signal.code for signal in tenant_a}),
             "bank_b_findings": sorted({signal.code for signal in tenant_b}),
         },
-        "all_expected_findings_present": all(row["expected_findings_present"] for row in results),
+        "all_expected_findings_present": all(row["findings_match_expectation"] for row in results),
     }
 
 
