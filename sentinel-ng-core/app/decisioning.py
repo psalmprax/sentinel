@@ -117,6 +117,7 @@ REASON_TEXT = {
     "TEMPORAL_FAN_IN": "Persistent transaction graph shows multiple recent payers converging on one account",
     "TEMPORAL_FAN_OUT": "Persistent transaction graph shows one account rapidly dispersing funds",
     "RECIPROCAL_TRANSFER": "Persistent transaction graph shows a recent reciprocal transfer cycle",
+    "TEMPORAL_RAPID_PASS_THROUGH": "Recent graph activity shows funds arriving and being sent onward quickly",
 }
 
 # Codes raised outside this module (scorers, onboarding, card and voice checks), for coverage reports.
@@ -863,8 +864,9 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             integrity = (signals or {}).get("integrity") or {}
             if not isinstance(integrity, dict):
                 integrity = {}
-            device_attested = (integrity.get("verified") is True
-                               or (signals or {}).get("device_attested") is True)
+            # Only a verifier-issued integrity result is an attestation; a client boolean
+            # named device_attested is not trusted.
+            device_attested = integrity.get("verified") is True
             device_signals = {
                 "device_token": getattr(txn, "device_fingerprint", None) or (signals or {}).get("_device_id"),
                 "integrity_failed": device_attested and (
@@ -895,7 +897,7 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             # Reuse the bank's existing multi-session behavioural baseline. Session SDK sends
             # timing summaries; raw keystrokes or pointer paths are never collected here.
             typing = (signals or {}).get("typing") or {}
-            if isinstance(typing, dict) and typing.get("mean_interval_ms") is not None:
+            if device_attested and isinstance(typing, dict) and typing.get("mean_interval_ms") is not None:
                 from .behavioral_biometrics import behavioral_biometrics
                 behavioural = behavioral_biometrics.analyze(
                     txn.sender_id,
@@ -942,7 +944,7 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
         graph_signals = graph.add(tenant_key, txn.sender_id, txn.receiver_id,
                                   now().timestamp(), txn.transaction_id)
         for signal in graph_signals:
-            points = 12 if signal.code == "RECIPROCAL_TRANSFER" else 8
+            points = 12 if signal.code == "RECIPROCAL_TRANSFER" else 6 if signal.code == "TEMPORAL_RAPID_PASS_THROUGH" else 8
             if graph_mode == "shadow":
                 points = 0
             out.append(_reason(signal.code, points,
