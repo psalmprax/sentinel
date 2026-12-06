@@ -173,6 +173,12 @@ RULE_SPECS: Dict[str, RuleSpec] = {
         RuleSpec("strategic_graph_mode", "shadow", str,
                  "Temporal graph motifs: off, shadow (observe only), or score (after validation)",
                  "behaviour"),
+        RuleSpec("strategic_graph_fan_in_threshold", 5, int,
+                 "Distinct recent counterparties required for a strategic graph fan-in motif",
+                 "behaviour", 2, 10000, "accounts"),
+        RuleSpec("strategic_graph_fan_out_threshold", 5, int,
+                 "Distinct recent beneficiaries required for a strategic graph fan-out motif",
+                 "behaviour", 2, 10000, "accounts"),
         RuleSpec("sim_swap_check_enabled", True, bool,
                  "Ask the mobile operator (CAMARA SIM Swap API, SIM_SWAP_API_URL) whether the customer's SIM was "
                  "changed recently, when the payment carries sender_phone", "behaviour"),
