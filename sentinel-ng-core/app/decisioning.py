@@ -34,6 +34,9 @@ from .strategic_intelligence import RobustNoveltyDetector, TemporalFraudGraph, d
 
 logger = logging.getLogger("sentinel.decisioning")
 
+# Per-worker, per-bank one-minute model cache; source data remains in the tenant-scoped database.
+_STRATEGIC_NOVELTY_CACHE: Dict[str, Tuple[float, RobustNoveltyDetector]] = {}
+
 REASON_TEXT = {
     "HIGH_VALUE_TRANSACTION": "Amount is at or above the high-value threshold",
     "SUBSTANTIAL_AMOUNT": "Amount is above the review threshold",
@@ -780,33 +783,45 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
     try:
         from .models import Transaction, reporting_amount
         cutoff = (now() - timedelta(days=90)).isoformat()
-        rows = session.exec(
-            select(reporting_amount(), Transaction.timestamp, Transaction.channel)
-            .where(Transaction.scored_at >= cutoff)
-            .order_by(Transaction.scored_at.desc()).limit(5000)
-        ).all()
-        def features(amount: float, timestamp: Optional[str], channel: Optional[str]) -> Dict[str, float]:
+        import time
+        import hashlib
+        global _STRATEGIC_NOVELTY_CACHE
+        cache = _STRATEGIC_NOVELTY_CACHE.get(str(tenant))
+        if cache is None or time.monotonic() - cache[0] > 60:
+            rows = session.exec(
+                select(reporting_amount(), Transaction.timestamp, Transaction.channel)
+                .where(Transaction.scored_at >= cutoff)
+                .order_by(Transaction.scored_at.desc()).limit(5000)
+            ).all()
+            def features(amount: float, timestamp: Optional[str], channel: Optional[str]) -> Dict[str, float]:
+                try:
+                    stamp = datetime.fromisoformat(str(timestamp or "").replace("Z", "+00:00"))
+                    hour = stamp.hour + stamp.minute / 60.0
+                except (TypeError, ValueError):
+                    hour = 12.0
+                channel_code = int(hashlib.sha256(str(channel or "").lower().encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+                return {"log_amount": math.log1p(max(0.0, float(amount or 0.0))),
+                        "hour_of_day": hour, "channel_code": channel_code}
+            history = [features(a, ts, ch) for a, ts, ch in rows]
+            detector = RobustNoveltyDetector(min_rows=30, z_threshold=4.5).fit(history)
+            _STRATEGIC_NOVELTY_CACHE[str(tenant)] = (time.monotonic(), detector)
+        else:
+            detector = cache[1]
+        def current_features(amount: float, timestamp: Optional[str], channel: Optional[str]) -> Dict[str, float]:
             try:
                 stamp = datetime.fromisoformat(str(timestamp or "").replace("Z", "+00:00"))
                 hour = stamp.hour + stamp.minute / 60.0
             except (TypeError, ValueError):
                 hour = 12.0
-            # Stable, bounded categorical encoding; it is a cohort feature, not an identity.
-            import hashlib
             channel_code = int(hashlib.sha256(str(channel or "").lower().encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
             return {"log_amount": math.log1p(max(0.0, float(amount or 0.0))),
                     "hour_of_day": hour, "channel_code": channel_code}
-        history = [features(a, ts, ch) for a, ts, ch in rows]
-        detector = RobustNoveltyDetector(min_rows=30, z_threshold=4.5).fit(history)
-        if detector:
-            current = features(txn.amount, txn.timestamp, txn.channel)
-            novelty = detector.score(current)
-            # Novelty alone is a low-weight lead for investigation, never a hard stop.
-            if novelty.available and novelty.unusual_features and novelty.score >= 80:
-                out.append(_reason("UNSUPERVISED_COHORT_NOVELTY", 8,
-                                   detail="Unusual transaction features versus the bank's prior 90-day cohort "
-                                          f"({', '.join(novelty.unusual_features)}; novelty {novelty.score:.0f}/100). "
-                                          "Requires corroboration; not a standalone fraud verdict."))
+        novelty = detector.score(current_features(txn.amount, txn.timestamp, txn.channel))
+        if novelty.available and novelty.unusual_features and novelty.score >= 80:
+            out.append(_reason("UNSUPERVISED_COHORT_NOVELTY", 8,
+                               detail="Unusual transaction features versus the bank's prior 90-day cohort "
+                                      f"({', '.join(novelty.unusual_features)}; novelty {novelty.score:.0f}/100). "
+                                      "Requires corroboration; not a standalone fraud verdict."))
     except Exception as exc:
         logger.warning("Cohort novelty unavailable; abstaining: %s", exc)
 
@@ -845,14 +860,13 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
     # Rebuild a bounded temporal view from persisted, tenant-filtered graph edges. This makes
     # discovery consistent across workers/restarts; the current payment is added only in memory.
     try:
-        from .graph_store import GraphEdge
+        from .graph_store import tenant_graph
         graph = TemporalFraudGraph(max_edges=20_000, window_seconds=7 * 86400)
-        cutoff = (now() - timedelta(days=7)).isoformat()
-        edges = session.exec(select(GraphEdge).where(GraphEdge.created_at >= cutoff)
-                             .order_by(GraphEdge.created_at.asc()).limit(20_000)).all()
-        for edge in edges:
+        # tenant_graph is the persistent, tenant-scoped graph cache shared by all scoring paths.
+        analyzer, graph_meta = tenant_graph(session, days=7)
+        for edge in analyzer.edges:
             try:
-                stamp = datetime.fromisoformat(str(edge.timestamp or edge.created_at).replace("Z", "+00:00"))
+                stamp = datetime.fromisoformat(str(edge.timestamp).replace("Z", "+00:00"))
                 ts = stamp.timestamp()
             except (TypeError, ValueError, OverflowError):
                 continue
