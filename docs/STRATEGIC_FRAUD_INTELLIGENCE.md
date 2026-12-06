@@ -13,6 +13,7 @@ The following dynamic rules are available:
 | `strategic_novelty_mode` | `off`, `shadow`, `score` | `shadow` |
 | `strategic_device_mode` | `off`, `shadow`, `score` | `shadow` |
 | `strategic_graph_mode` | `off`, `shadow`, `score` | `shadow` |
+| `strategic_sequence_mode` | `off`, `shadow`, `score` | `shadow` |
 
 Shadow mode records the detector's reason with zero score contribution. A bank should
 only change a detector to `score` after reviewing the shadow output, validating its
@@ -23,6 +24,36 @@ Device-root, emulator, automation, remote-access and screen-sharing assertions a
 used only when a verified device-attestation signal is present. A client-reported
 boolean is not trusted as an attestation. Bank-keyed device fingerprints can still
 contribute to account/device-reuse analysis.
+
+## Ordered payment-session sequences
+
+The optional session-signal `event_sequence` accepts at most 64 typed events. Each
+entry contains only an allow-listed `name` and `elapsed_ms` measured from the
+session start. The API rejects unknown event names, offsets outside 0–24 hours and
+non-monotonic ordering. Supported names include:
+
+- `PAYMENT_SCREEN_OPENED`
+- `BENEFICIARY_ADDED`
+- `BENEFICIARY_DETAILS_ENTERED`
+- `AUTHENTICATION_STARTED`, `AUTHENTICATION_FAILED`, `AUTHENTICATION_PASSED`
+- `APP_HIDDEN`, `APP_RESUMED`
+- `PAYMENT_SUBMITTED`
+
+The sequence detector looks for a new-beneficiary flow through details entry,
+authentication success and payment submission within five minutes. It requires a
+server-verified app/device integrity verdict and an independent pressure cue such
+as an active call, remote access, screen sharing, unusually long hesitation or
+dictated entry. It stores only the matched event names, elapsed duration and cue
+codes; no field contents, raw keystrokes, pointer paths or absolute timestamps are
+needed.
+
+`strategic_sequence_mode` is independent of the novelty, device and graph modes.
+It defaults to `shadow`. In `score` mode it still needs an independent existing
+session-coaching reason before it adds a contribution. A missing attestation,
+malformed event list, missing event in the sequence or absent pressure cue causes
+abstention. This is a signal contract for participating bank apps; older clients
+that do not send `event_sequence` continue to work and simply do not use this
+detector.
 
 ## Graph scoring
 
