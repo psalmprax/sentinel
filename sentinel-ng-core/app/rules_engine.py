@@ -173,6 +173,9 @@ RULE_SPECS: Dict[str, RuleSpec] = {
         RuleSpec("strategic_graph_mode", "shadow", str,
                  "Temporal graph motifs: off, shadow (observe only), or score (after validation)",
                  "behaviour"),
+        RuleSpec("strategic_sequence_mode", "shadow", str,
+                 "Attested ordered payment-flow coaching detector: off, shadow, or score after calibration",
+                 "behaviour"),
         RuleSpec("strategic_graph_fan_in_threshold", 5, int,
                  "Distinct recent counterparties required for a strategic graph fan-in motif",
                  "behaviour", 2, 10000, "accounts"),
@@ -280,7 +283,8 @@ def defaults() -> Dict[str, Any]:
 
 def validate_cross_field(rules: Dict[str, Any]) -> None:
     """Validate mutually dependent rules and strategic detector activation modes."""
-    for key in ("strategic_novelty_mode", "strategic_device_mode", "strategic_graph_mode"):
+    for key in ("strategic_novelty_mode", "strategic_device_mode", "strategic_graph_mode",
+                "strategic_sequence_mode"):
         if rules.get(key, "shadow") not in {"off", "shadow", "score"}:
             raise ValueError(f"{key} must be one of: off, shadow, score")
     if not rules["review_threshold_score"] <= rules["mfa_threshold_score"] <= rules["auto_freeze_score"]:
