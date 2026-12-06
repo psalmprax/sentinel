@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -442,9 +443,19 @@ func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
 		Name    string
 		Type    string
 		Default *string `gorm:"column:dflt_value"`
+		NotNull int     `gorm:"column:notnull"`
+		Hidden  int
+	}
+	var createSQL string
+	if err := tx.Raw(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, t.table).Row().Scan(&createSQL); err != nil {
+		return err
+	}
+	unsupported := regexp.MustCompile(`(?i)\\b(CHECK\\s*\\(|COLLATE\\b|FOREIGN\\s+KEY\\b|REFERENCES\\b|GENERATED\\s+ALWAYS\\b)`)
+	if unsupported.MatchString(createSQL) {
+		return fmt.Errorf("contains CHECK, COLLATE, foreign-key or generated-column constraints the migration cannot preserve safely; migrate it by hand")
 	}
 	var old []column
-	if err := tx.Raw(`SELECT name, type, dflt_value FROM pragma_table_info(?)`, t.table).Scan(&old).Error; err != nil {
+	if err := tx.Raw(`SELECT name, type, dflt_value, "notnull", hidden FROM pragma_table_xinfo(?)`, t.table).Scan(&old).Error; err != nil {
 		return err
 	}
 	type index struct {
@@ -471,6 +482,24 @@ func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
 	current, err := columnNames(tx, t.table)
 	if err != nil {
 		return err
+	}
+	stmt := &gorm.Statement{DB: tx}
+	if err := stmt.Parse(t.model); err != nil {
+		return err
+	}
+	modelColumns := make(map[string]bool, len(stmt.Schema.Fields))
+	for _, field := range stmt.Schema.Fields {
+		if field.DBName != "" {
+			modelColumns[field.DBName] = true
+		}
+	}
+	for _, c := range old {
+		if c.Hidden != 0 {
+			return fmt.Errorf("column %s is generated or hidden and cannot be carried across the SQLite rebuild safely", c.Name)
+		}
+		if !modelColumns[c.Name] && c.NotNull == 1 {
+			return fmt.Errorf("column %s is NOT NULL but is not in the model; the SQLite rebuild cannot preserve it safely", c.Name)
+		}
 	}
 	var copied []string
 	for _, c := range old {
