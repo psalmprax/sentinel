@@ -317,6 +317,12 @@ func checkMigration(t *testing.T, db *gorm.DB) {
 			t.Fatalf("migration did not create required tenant-scoped index %s", required)
 		}
 	}
+	for _, table := range edgeTables() {
+		notNull, err := tenantColumnNotNull(db, table.table)
+		if err != nil || !notNull {
+			t.Fatalf("%s.tenant_id is not enforced as NOT NULL: %v", table.table, err)
+		}
+	}
 	if !hasIndex(db, "custom_transactions_amount") {
 		t.Fatal("an index the models don't define was lost")
 	}
