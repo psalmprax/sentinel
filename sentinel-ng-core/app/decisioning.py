@@ -111,6 +111,12 @@ REASON_TEXT = {
     "DICTATED_PAYEE_DETAILS": "Account details typed as if read out by someone else",
     "HESITATION_ON_PAYMENT": "Long pause on the payment screen",
     "PAYEE_ADDED_IN_SESSION": "Payee added in the same session as the payment",
+    "UNSUPERVISED_COHORT_NOVELTY": "Transaction is an extreme outlier against the bank's historical cohort",
+    "DEVICE_BEHAVIOUR_RISK": "Device integrity, device reuse or session evidence is anomalous",
+    "BEHAVIOURAL_BIOMETRIC_ANOMALY": "Session timing differs from the customer's established behavioural baseline",
+    "TEMPORAL_FAN_IN": "Persistent transaction graph shows multiple recent payers converging on one account",
+    "TEMPORAL_FAN_OUT": "Persistent transaction graph shows one account rapidly dispersing funds",
+    "RECIPROCAL_TRANSFER": "Persistent transaction graph shows a recent reciprocal transfer cycle",
 }
 
 # Codes raised outside this module (scorers, onboarding, card and voice checks), for coverage reports.
