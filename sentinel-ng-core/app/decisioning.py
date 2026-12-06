@@ -35,7 +35,7 @@ from .strategic_intelligence import RobustNoveltyDetector, TemporalFraudGraph, d
 logger = logging.getLogger("sentinel.decisioning")
 
 # Per-worker, per-bank one-minute model cache; source data remains in the tenant-scoped database.
-_STRATEGIC_NOVELTY_CACHE: Dict[str, Tuple[float, RobustNoveltyDetector]] = {}
+_STRATEGIC_NOVELTY_CACHE: Dict[str, Tuple[float, RobustNoveltyDetector, Dict[str, int], int]] = {}
 
 REASON_TEXT = {
     "HIGH_VALUE_TRANSACTION": "Amount is at or above the high-value threshold",
@@ -775,8 +775,8 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
 
     out: List[Dict[str, Any]] = []
     tenant = current_tenant()
-    if not tenant:
-        return out
+    # A missing tenant context is the supported single-bank deployment, not an unavailable signal.
+    tenant_key = str(tenant or "__single_tenant__")
 
     # Discover cohort-level outliers without labels. Use only prior scored transactions;
     # do not let the candidate transaction contaminate its own reference distribution.
@@ -784,38 +784,44 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
         from .models import Transaction, reporting_amount
         cutoff = (now() - timedelta(days=90)).isoformat()
         import time
-        import hashlib
+        from collections import Counter
         global _STRATEGIC_NOVELTY_CACHE
-        cache = _STRATEGIC_NOVELTY_CACHE.get(str(tenant))
+        cache = _STRATEGIC_NOVELTY_CACHE.get(tenant_key)
         if cache is None or time.monotonic() - cache[0] > 60:
             rows = session.exec(
                 select(reporting_amount(), Transaction.timestamp, Transaction.channel)
                 .where(Transaction.scored_at >= cutoff)
                 .order_by(Transaction.scored_at.desc()).limit(5000)
             ).all()
+            channel_counts = Counter(str(ch or "").strip().lower() for _, _, ch in rows)
+            cohort_size = len(rows)
             def features(amount: float, timestamp: Optional[str], channel: Optional[str]) -> Dict[str, float]:
                 try:
                     stamp = datetime.fromisoformat(str(timestamp or "").replace("Z", "+00:00"))
                     hour = stamp.hour + stamp.minute / 60.0
                 except (TypeError, ValueError):
                     hour = 12.0
-                channel_code = int(hashlib.sha256(str(channel or "").lower().encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+                channel_key = str(channel or "").strip().lower()
+                channel_rarity = math.log((cohort_size + 1.0) / (channel_counts.get(channel_key, 0) + 1.0))
                 return {"log_amount": math.log1p(max(0.0, float(amount or 0.0))),
-                        "hour_of_day": hour, "channel_code": channel_code}
+                        "hour_of_day": hour, "channel_rarity": channel_rarity}
             history = [features(a, ts, ch) for a, ts, ch in rows]
             detector = RobustNoveltyDetector(min_rows=30, z_threshold=4.5).fit(history)
-            _STRATEGIC_NOVELTY_CACHE[str(tenant)] = (time.monotonic(), detector)
+            _STRATEGIC_NOVELTY_CACHE[tenant_key] = (
+                time.monotonic(), detector, dict(channel_counts), cohort_size
+            )
         else:
-            detector = cache[1]
+            detector, channel_counts, cohort_size = cache[1], cache[2], cache[3]
         def current_features(amount: float, timestamp: Optional[str], channel: Optional[str]) -> Dict[str, float]:
             try:
                 stamp = datetime.fromisoformat(str(timestamp or "").replace("Z", "+00:00"))
                 hour = stamp.hour + stamp.minute / 60.0
             except (TypeError, ValueError):
                 hour = 12.0
-            channel_code = int(hashlib.sha256(str(channel or "").lower().encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+            channel_key = str(channel or "").strip().lower()
+            channel_rarity = math.log((cohort_size + 1.0) / (channel_counts.get(channel_key, 0) + 1.0))
             return {"log_amount": math.log1p(max(0.0, float(amount or 0.0))),
-                    "hour_of_day": hour, "channel_code": channel_code}
+                    "hour_of_day": hour, "channel_rarity": channel_rarity}
         novelty = detector.score(current_features(txn.amount, txn.timestamp, txn.channel))
         if novelty.available and novelty.unusual_features and novelty.score >= 80:
             out.append(_reason("UNSUPERVISED_COHORT_NOVELTY", 8,
@@ -888,12 +894,12 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                 ts = stamp.timestamp()
             except (TypeError, ValueError, OverflowError):
                 continue
-            graph.add(str(tenant), edge.sender, edge.receiver, ts, edge.transaction_id)
+            graph.add(tenant_key, edge.sender, edge.receiver, ts, edge.transaction_id)
         try:
             current_ts = datetime.fromisoformat(str(txn.timestamp).replace("Z", "+00:00")).timestamp()
         except (TypeError, ValueError, OverflowError):
             current_ts = now().timestamp()
-        graph_signals = graph.add(str(tenant), txn.sender_id, txn.receiver_id, current_ts, txn.transaction_id)
+        graph_signals = graph.add(tenant_key, txn.sender_id, txn.receiver_id, current_ts, txn.transaction_id)
         for signal in graph_signals:
             points = 12 if signal.code == "RECIPROCAL_TRANSFER" else 8
             out.append(_reason(signal.code, points,
