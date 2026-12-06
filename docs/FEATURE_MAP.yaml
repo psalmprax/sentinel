@@ -82,10 +82,10 @@ features:
       - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_coached_scam_raises_signals_and_stop_warning
     walkthrough: [scam_narrative_is_flagged]
     limits: >-
-      Wording lists are hand-built; recall on real scam reports is unmeasured. Scam wording alone adds 20 points:
-      in the walkthrough a NGN 450,000 payment described as a guaranteed-return investment was approved with
-      the reason recorded but no warning shown to the customer (warnings interrupt only payments that would
-      not simply be approved).
+      Wording lists are hand-built; recall on real scam reports is unmeasured. Specific scam-family narrative
+      signals now produce a customer caution warning even when their points alone leave the payment approved.
+      Generic behavioural deviations still do not interrupt approved payments; warnings on live customer
+      traffic and customer-response outcomes remain unmeasured.
 
   - id: account_freeze
     name: Freeze an account; its next payment is stopped
