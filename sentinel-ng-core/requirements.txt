@@ -44,10 +44,10 @@ langchain-google-genai==4.5.4
 langchain-openai==1.8.5
 langchain-anthropic==1.7.13
 mcp==1.30.0  # stays on 1.x: CrewAI (requirements-agents.txt) requires mcp<2; app/mcp_server.py runs on both
-alembic>=1.20.1
-PyJWT[crypto]>=2.15.1
-python-multipart>=0.0.34
-httpx2>=2.17.0     # transitive (langsmith); past PYSEC-2026-3846/3848/3849
-httpcore2>=2.17.0  # transitive; past PYSEC-2026-3844
+alembic==1.20.1
+PyJWT[crypto]==2.15.1
+python-multipart==0.0.34
+httpx2==2.18.0    # transitive (langsmith); 2.18.0 is the validated release floor
+httpcore2==2.18.0 # transitive; exact version to keep the tested set reproducible
 defusedxml==0.7.1  # hardened XML parsing for sanctions list files
 lxml==6.2.1  # tests: validating filings against regulator XSDs (tests/schemas)
