@@ -704,7 +704,8 @@ def strategic_feature_drift(session: Session, *, reference_days: int = 90,
 
 
 def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
-                        alert_budget: Optional[int] = None) -> Dict[str, object]:
+                        alert_budget: Optional[int] = None,
+                        probabilities: Optional[Sequence[float]] = None) -> Dict[str, object]:
     """Evaluate rankings and calibration on a frozen labelled holdout.
 
     Scores may be probabilities in [0, 1] or risk points in [0, 100]. Alert-budget
@@ -760,11 +761,14 @@ def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
             index = end
         roc_auc = (positive_rank_sum - positives * (positives + 1) / 2.0) / (positives * negatives)
 
-    # A risk-point score is ordinal unless the producer explicitly calibrates it.
-    # Do not fabricate probability semantics by dividing an arbitrary 0-100 score.
-    is_probability_scale = all(0.0 <= float(score) <= 1.0 for score in clean_scores)
-    if is_probability_scale:
-        probability_scores = [float(score) for score in clean_scores]
+    # Ranking scores are ordinal unless the caller supplies a separately calibrated
+    # probability per observation. Never infer probability semantics from a 0-1 range.
+    if probabilities is not None:
+        if len(probabilities) != len(labels):
+            raise ValueError("probabilities must have the same length as labels")
+        probability_scores = [_finite(value) for value in probabilities]
+        if any(value is None or value < 0.0 or value > 1.0 for value in probability_scores):
+            raise ValueError("probabilities must be finite values in [0, 1]")
         brier = sum((probability_scores[i] - labels[i]) ** 2
                     for i in range(len(labels))) / len(labels)
         bins = [[] for _ in range(10)]
@@ -775,11 +779,11 @@ def adversarial_metrics(labels: Sequence[int], scores: Sequence[float],
             abs(sum(p for p, _ in bucket) / len(bucket) - sum(y for _, y in bucket) / len(bucket))
             for bucket in bins if bucket
         )
-        calibration_status = "PROBABILITY_SCALE"
+        calibration_status = "CALIBRATED_PROBABILITIES_SUPPLIED"
     else:
         brier = None
         ece = None
-        calibration_status = "UNAVAILABLE_NON_PROBABILITY_SCORES"
+        calibration_status = "NOT_SUPPLIED"
 
     return {
         "n": len(labels), "alerts": k, "true_positives": tp, "false_positives": fp,
