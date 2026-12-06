@@ -49,14 +49,49 @@ def _index_names(bind, table_name):
     return {item["name"] for item in sa.inspect(bind).get_indexes(table_name)}
 
 
-def _rename_indexes(table_name, pairs, reverse=False):
+def _ensure_indexes(table_name, pairs):
     bind = op.get_bind()
+    indexes = _index_names(bind, table_name)
     for old_name, new_name, columns in pairs:
-        source, target = (new_name, old_name) if reverse else (old_name, new_name)
-        indexes = _index_names(bind, table_name)
-        if source in indexes and target not in indexes:
-            op.drop_index(source, table_name=table_name)
-            op.create_index(target, table_name, columns)
+        if old_name in indexes and new_name not in indexes:
+            op.drop_index(old_name, table_name=table_name)
+            indexes.remove(old_name)
+        if new_name not in indexes:
+            op.create_index(new_name, table_name, columns)
+            indexes.add(new_name)
+
+
+def _merge_dual_tables(old_name, new_name, kind):
+    """Merge a legacy+corrected dual-table state left by an earlier auto-schema boot."""
+    bind = op.get_bind()
+    old_table = sa.Table(old_name, sa.MetaData(), autoload_with=bind)
+    new_table = sa.Table(new_name, sa.MetaData(), autoload_with=bind)
+    keys = ("tenant_id", "period") if kind == "account" else ("tenant_id", "release_id")
+    for old_row in bind.execute(sa.select(old_table)).mappings():
+        where = [new_table.c[key] == old_row[key] for key in keys]
+        new_row = bind.execute(sa.select(new_table).where(*where)).mappings().first()
+        if new_row is None:
+            values = {
+                column.name: old_row[column.name]
+                for column in new_table.columns
+                if column.name != "id" and column.name in old_row
+            }
+            bind.execute(sa.insert(new_table).values(**values))
+        elif kind == "account":
+            bind.execute(sa.update(new_table).where(*where).values(
+                epsilon_spent=(float(new_row["epsilon_spent"] or 0.0)
+                               + float(old_row["epsilon_spent"] or 0.0)),
+                max_epsilon=min(float(new_row["max_epsilon"]), float(old_row["max_epsilon"])),
+                updated_at=max(str(new_row["updated_at"] or ""), str(old_row["updated_at"] or "")),
+            ))
+        else:
+            if (abs(float(new_row["epsilon"]) - float(old_row["epsilon"])) > 1e-12
+                    or new_row["result_json"] != old_row["result_json"]):
+                raise RuntimeError(
+                    f"Conflicting DP release ledger rows for {old_row['tenant_id']}/"
+                    f"{old_row['release_id']}; reconcile before migration"
+                )
+    op.drop_table(old_name)
 
 
 def upgrade() -> None:
@@ -66,12 +101,11 @@ def upgrade() -> None:
         if old_name in tables and new_name not in tables:
             op.rename_table(old_name, new_name)
         elif old_name in tables and new_name in tables:
-            raise RuntimeError(
-                f"Both legacy and corrected tables exist: {old_name}, {new_name}; reconcile data before migration"
-            )
+            kind = "account" if old_name == "privacybudgetaccount" else "release"
+            _merge_dual_tables(old_name, new_name, kind)
         elif new_name not in tables:
             raise RuntimeError(f"Neither legacy nor corrected table exists: {old_name}, {new_name}")
-        _rename_indexes(new_name, indexes)
+        _ensure_indexes(new_name, indexes)
 
 
 def downgrade() -> None:
