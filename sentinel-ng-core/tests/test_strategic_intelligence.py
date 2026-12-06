@@ -1,8 +1,10 @@
 import pytest
+from sqlmodel import SQLModel, Session, create_engine
 
 from app.strategic_intelligence import (
     RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
-    device_consistency, privacy_preserving_cohort_release,
+    device_consistency, privacy_preserving_cohort_release, budgeted_privacy_release,
+    PrivacyBudgetAccount, PrivacyBudgetRelease, PrivacyBudgetExceeded,
 )
 
 
@@ -45,3 +47,50 @@ def test_adversarial_metrics_at_fixed_alert_budget():
     assert result["true_positives"] == 2
     assert result["false_positives"] == 0
     assert result["recall"] == 1.0
+
+
+def _privacy_db():
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine, tables=[
+        PrivacyBudgetAccount.__table__, PrivacyBudgetRelease.__table__,
+    ])
+    return engine
+
+
+def test_privacy_budget_is_tenant_scoped_and_release_idempotent():
+    engine = _privacy_db()
+    with Session(engine) as session:
+        first = budgeted_privacy_release(session, "bank-a", "release-1", [0.2] * 30, epsilon=0.5)
+        replay = budgeted_privacy_release(session, "bank-a", "release-1", [0.9] * 30, epsilon=0.5)
+        other_bank = budgeted_privacy_release(session, "bank-b", "release-1", [0.3] * 30, epsilon=0.5)
+        assert first["released"] and replay["replayed"]
+        assert replay["noisy_mean"] == first["noisy_mean"]
+        assert other_bank["released"]
+        spent_a = session.exec(select(PrivacyBudgetAccount).where(
+            PrivacyBudgetAccount.tenant_id == "bank-a")).one()
+        spent_b = session.exec(select(PrivacyBudgetAccount).where(
+            PrivacyBudgetAccount.tenant_id == "bank-b")).one()
+        assert spent_a.epsilon_spent == pytest.approx(0.5)
+        assert spent_b.epsilon_spent == pytest.approx(0.5)
+    engine.dispose()
+
+
+def test_privacy_budget_rejects_overspend_and_does_not_charge_suppressed_cohort():
+    engine = _privacy_db()
+    with Session(engine) as session:
+        suppressed = budgeted_privacy_release(session, "bank-a", "small", [0.1] * 5, epsilon=0.5)
+        assert not suppressed["released"]
+        assert session.exec(select(PrivacyBudgetAccount)).first() is None
+        budgeted_privacy_release(session, "bank-a", "r1", [0.2] * 30, epsilon=1.5)
+        with pytest.raises(PrivacyBudgetExceeded):
+            budgeted_privacy_release(session, "bank-a", "r2", [0.2] * 30, epsilon=0.75)
+        account = session.exec(select(PrivacyBudgetAccount)).one()
+        assert account.epsilon_spent == pytest.approx(1.5)
+    engine.dispose()
+
+
+def test_privacy_release_never_discloses_exact_cohort_size():
+    result = privacy_preserving_cohort_release([0.2] * 37, epsilon=1)
+    assert result["released"]
+    assert "count" not in result
+    assert result["cohort_size_band"] == "20-49"
