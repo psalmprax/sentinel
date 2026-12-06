@@ -115,6 +115,7 @@ class Signals(BaseModel):
     payee_added_this_session: Optional[bool] = None
     longest_pause_ms: Optional[int] = PField(None, ge=0, le=86_400_000)   # longest gap between inputs
     beneficiary_typing: Optional[TypingRhythm] = None                    # rhythm on the account-number field
+    event_sequence: List[SessionEvent] = PField(default_factory=list, max_length=64)
 
     @field_validator("remote_access_apps", "pasted_fields")
     @classmethod
