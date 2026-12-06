@@ -118,6 +118,7 @@ REASON_TEXT = {
     "TEMPORAL_FAN_OUT": "Persistent transaction graph shows one account rapidly dispersing funds",
     "RECIPROCAL_TRANSFER": "Persistent transaction graph shows a recent reciprocal transfer cycle",
     "TEMPORAL_RAPID_PASS_THROUGH": "Recent graph activity shows funds arriving and being sent onward quickly",
+    "TEMPORAL_CLOSED_CYCLE": "Recent directed transfers close a three-account circulation cycle",
 }
 
 # Codes raised outside this module (scorers, onboarding, card and voice checks), for coverage reports.
@@ -970,7 +971,8 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             if (signal.code == "TEMPORAL_RAPID_PASS_THROUGH"
                     and float(txn.amount or 0.0) < float(rules.get("pass_through_min_amount", 50_000))):
                 continue
-            points = 12 if signal.code == "RECIPROCAL_TRANSFER" else 6 if signal.code == "TEMPORAL_RAPID_PASS_THROUGH" else 8
+            points = (12 if signal.code in {"RECIPROCAL_TRANSFER", "TEMPORAL_CLOSED_CYCLE"}
+                      else 6 if signal.code == "TEMPORAL_RAPID_PASS_THROUGH" else 8)
             if graph_mode == "shadow":
                 points = 0
             out.append(_reason(signal.code, points,
