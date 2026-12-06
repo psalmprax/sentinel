@@ -467,6 +467,9 @@ class TestPlatformEndpointsWiring:
 
     def test_drift_and_models_admin_endpoints(self):
         assert client.get("/v1/admin/drift/status", headers=HEADERS).status_code == 200
+        strategic = client.get("/v1/admin/drift/strategic", headers=HEADERS)
+        assert strategic.status_code == 200
+        assert strategic.json()["source"] == "tenant_scoped_strategic_novelty_features"
         assert client.get("/v1/admin/models", headers=HEADERS).status_code == 200
 
     def test_bulk_endpoints_auth_required(self):
