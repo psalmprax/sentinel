@@ -838,7 +838,7 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
             if not isinstance(integrity, dict):
                 integrity = {}
             device_signals = {
-                "device_token": getattr(txn, "device_fingerprint", None),
+                "device_token": getattr(txn, "device_fingerprint", None) or (signals or {}).get("_device_id"),
                 "integrity_failed": (integrity.get("device_integrity") is False
                                      or (integrity.get("verified") is True
                                          and integrity.get("app_recognized") is False)),
