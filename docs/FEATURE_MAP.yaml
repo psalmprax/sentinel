@@ -80,6 +80,8 @@ features:
     tests:
       - core_python: sentinel-ng-core/tests/test_global.py::test_multilingual_scam_wording
       - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_coached_scam_raises_signals_and_stop_warning
+      - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_specific_scam_narrative_warns_even_if_approved
+      - core_python: sentinel-ng-core/tests/test_platform_v24.py::test_mild_behavioural_deviation_does_not_warn_on_approval
     walkthrough: [scam_narrative_is_flagged]
     limits: >-
       Wording lists are hand-built; recall on real scam reports is unmeasured. Specific scam-family narrative
