@@ -16,14 +16,14 @@ import (
 // never loses its alert when NATS is down, and the caller still gets its
 // decision: the flusher publishes pending rows once the broker is reachable.
 type EdgeOutbox struct {
-	ID          uint   `gorm:"primaryKey"`
-	TenantID    string `gorm:"size:64;not null;index"` // the edge's bank: each edge publishes its own
+	ID          uint   `gorm:"primaryKey;index:idx_edge_outbox_pending,priority:3"`
+	TenantID    string `gorm:"size:64;not null;index:idx_edge_outbox_pending,priority:1"` // the edge's bank: each edge publishes its own
 	Subject     string `gorm:"size:128;index"`
 	Payload     string `gorm:"type:text"`
 	Attempts    int
 	LastError   string `gorm:"size:512"`
 	CreatedAt   time.Time
-	PublishedAt *time.Time `gorm:"index"`
+	PublishedAt *time.Time `gorm:"index:idx_edge_outbox_pending,priority:2"`
 }
 
 func (EdgeOutbox) TableName() string { return "edge_outbox" }
