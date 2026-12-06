@@ -323,11 +323,11 @@ def install_strategic_evidence_guard(bind) -> None:
         elif dialect == "postgresql":
             conn.execute(text("""
                 CREATE OR REPLACE FUNCTION sentinel_reject_strategic_evidence_mutation()
-                RETURNS trigger AS $
+                RETURNS trigger AS $BODY$
                 BEGIN
                     RAISE EXCEPTION 'strategic evidence is append-only';
                 END;
-                $ LANGUAGE plpgsql
+                $BODY$ LANGUAGE plpgsql
             """))
             conn.execute(text("""
                 DROP TRIGGER IF EXISTS trg_strategic_evidence_immutable
