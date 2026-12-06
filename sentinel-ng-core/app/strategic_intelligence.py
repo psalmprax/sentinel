@@ -227,7 +227,7 @@ class TemporalFraudGraph:
             for peer in prior_inbound
         )
         if rapid:
-            signals.append(GraphSignal("RAPID_PASS_THROUGH", tenant, str(sender), 1, self.pass_through_seconds))
+            signals.append(GraphSignal("TEMPORAL_RAPID_PASS_THROUGH", tenant, str(sender), 1, self.pass_through_seconds))
         return signals
 
 def privacy_preserving_cohort_release(values: Sequence[float], *, epsilon: float,
