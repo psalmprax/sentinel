@@ -255,11 +255,26 @@ def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
         PrivacyBudgetAccount.tenant_id == tenant_id,
         PrivacyBudgetAccount.period == period).with_for_update()).first()
     if account is None:
-        account = PrivacyBudgetAccount(tenant_id=tenant_id, period=period,
-                                      epsilon_spent=0.0, max_epsilon=cap,
-                                      updated_at=datetime.now(timezone.utc).isoformat())
-        session.add(account)
-        session.flush()
+        values = {"tenant_id": tenant_id, "period": period, "epsilon_spent": 0.0,
+                  "max_epsilon": cap, "updated_at": datetime.now(timezone.utc).isoformat()}
+        dialect = session.get_bind().dialect.name
+        if dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+            session.execute(dialect_insert(PrivacyBudgetAccount).values(**values).on_conflict_do_nothing(
+                index_elements=["tenant_id", "period"]))
+        elif dialect == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+            session.execute(dialect_insert(PrivacyBudgetAccount).values(**values).on_conflict_do_nothing(
+                index_elements=["tenant_id", "period"]))
+        else:
+            session.add(PrivacyBudgetAccount(**values))
+            session.flush()
+        account = session.exec(select(PrivacyBudgetAccount).where(
+            PrivacyBudgetAccount.tenant_id == tenant_id,
+            PrivacyBudgetAccount.period == period).with_for_update()).first()
+        if account is None:
+            session.rollback()
+            raise RuntimeError("Unable to initialise the monthly privacy budget row")
     # Re-check after acquiring the period-row lock: a concurrent request may have
     # committed the same release while this request waited for the lock.
     existing = session.exec(select(PrivacyBudgetRelease).where(
@@ -300,7 +315,17 @@ def budgeted_privacy_release(session: Session, tenant_id: str, release_id: str,
                                    result_json=json.dumps(result, sort_keys=True),
                                    created_at=datetime.now(timezone.utc).isoformat())
     session.add(release)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        # A concurrent request may have committed the same idempotency key.
+        session.rollback()
+        existing = session.exec(select(PrivacyBudgetRelease).where(
+            PrivacyBudgetRelease.tenant_id == tenant_id,
+            PrivacyBudgetRelease.release_id == release_id)).first()
+        if existing and abs(existing.epsilon - eps) <= 1e-12:
+            return {**json.loads(existing.result_json), "replayed": True}
+        raise
     return result
 
 
