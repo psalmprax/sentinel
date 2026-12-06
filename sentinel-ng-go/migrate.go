@@ -171,6 +171,10 @@ func prepareEdgeTables(db *gorm.DB, bank string) error {
 		if state != "migrated" {
 			return fmt.Errorf("%s is not migrated", t.table)
 		}
+		notNull, err := tenantColumnNotNull(db, t.table)
+		if err != nil || !notNull {
+			return fmt.Errorf("%s.tenant_id must be NOT NULL; rerun sentinel-go migrate (check: %v)", t.table, err)
+		}
 	}
 	if err := ensureEdgeIndexes(db); err != nil {
 		return err
@@ -201,6 +205,13 @@ func schemaCurrent(db *gorm.DB, decision string) (bool, error) {
 		}
 		if state, err := tableState(db, t); err != nil || state != "migrated" {
 			return false, err
+		}
+		notNull, err := tenantColumnNotNull(db, t.table)
+		if err != nil {
+			return false, err
+		}
+		if !notNull {
+			return false, nil // run AutoMigrate under the migration transaction to enforce the tenant boundary
 		}
 		stmt := &gorm.Statement{DB: db}
 		if err := stmt.Parse(t.model); err != nil {
@@ -540,6 +551,19 @@ func rebuildSQLiteTable(tx *gorm.DB, t edgeTable) error {
 	return nil
 }
 
+
+// tenantColumnNotNull verifies every edge row must carry a tenant marker. SQLite's composite-primary-key
+// semantics historically permit NULL values unless the individual columns are explicitly NOT NULL.
+func tenantColumnNotNull(db *gorm.DB, table string) (bool, error) {
+	if db.Dialector.Name() == "postgres" {
+		var nullable string
+		err := db.Raw(`SELECT is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'tenant_id'`, table).Row().Scan(&nullable)
+		return nullable == "NO", err
+	}
+	var notNull int
+	err := db.Raw(`SELECT "notnull" FROM pragma_table_info(?) WHERE name = 'tenant_id'`, table).Row().Scan(&notNull)
+	return notNull == 1, err
+}
 
 // ensureEdgeIndexes checks the indexes needed by tenant-scoped read and queue paths. Migration reconciles
 // missing indexes before serving; production startup refuses an unprepared schema.
