@@ -148,6 +148,7 @@ def test_synthetic_campaign_lab_covers_attacks_and_benign_negative_control():
     assert "TEMPORAL_FAN_IN" in benign["observed_findings"]
     assert "must not block" in benign["interpretation"]
     assert result["tenant_isolation"]["same_local_ids_allowed"] is True
+    assert result["tenant_isolation"]["accepted_edges"] == 2
 
 
 def test_frozen_adversarial_fixture_compares_models_at_equal_alert_budget():
