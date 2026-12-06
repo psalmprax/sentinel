@@ -56,7 +56,11 @@ previous key in `CONSORTIUM_PREVIOUS_KEYS`. Members emit identifiers under all
 retained keys and look up all retained hashes. Remove a previous key only after
 every member has rotated, a full feed has reconciled the indicator sets, and the
 agreed overlap period has elapsed. Signing secrets in `CONSORTIUM_PEERS` remain a
-separate control and should be rotated independently.
+separate control and should be rotated independently. The peer entry accepts an
+optional `previous_secrets` array during that signing-key overlap. Incoming signed
+feeds must be no more than `CONSORTIUM_MAX_FEED_AGE_SECONDS` old (default 86,400
+seconds), and each peer's last accepted feed ID, digest and timestamp are persisted
+to reject exact replays and stale updates.
 
 These settings are shared secrets. Inject them from the deployment secret manager
 through the deployment's protected environment configuration; never commit live
@@ -77,6 +81,10 @@ The release process:
 - uses a conservative noise scale based on the public minimum cohort size;
 - omits exact cohort counts;
 - persists an idempotency record and monthly per-bank epsilon budget.
+
+The published migration 0017 used legacy table names; migration 0019 repairs them
+forward without rewriting migration history. Migration 0020 adds the sender/receiver
+graph lookup indexes used by the bounded scoring query.
 
 The current monthly epsilon cap and feed epsilon are starting configuration values,
 not a blanket privacy certification. A privacy review must define the privacy unit,
