@@ -191,7 +191,9 @@ A real evaluation file contains a top-level `records` array. Each record require
 - `case_id`: stable, unique case identifier;
 - `scenario`: fraud typology or benign cohort;
 - `label`: independently adjudicated binary outcome;
-- `baseline_score` and `candidate_score`: comparable risk scores;
+- `baseline_score` and `candidate_score`: comparable ranking/risk scores;
+- optional `baseline_probability` and `candidate_probability`: calibrated
+  probabilities in [0, 1], supplied for every record or for none;
 - for a temporal holdout, `split` (`test` or `holdout`) and ISO-8601
   `event_timestamp`.
 
@@ -233,9 +235,11 @@ python scripts/run_strategic_benchmark.py \
   --alert-fraction 0.02
 ```
 
-Report alert-budget precision/recall/FPR, average precision, ROC-AUC, Brier score,
-calibration error, paired bootstrap 95% confidence intervals for candidate-minus-baseline
-metrics, and per-typology results. Use the same bootstrap samples for both systems. Use the same frozen cases and the same
+Report alert-budget precision/recall/FPR, average precision, ROC-AUC, paired bootstrap
+95% confidence intervals for candidate-minus-baseline metrics, and per-typology results.
+Brier score and calibration error are reported only when both systems supply explicit
+calibrated probability columns; ranking scores, including values from 0 to 1, are not
+assumed to be probabilities. Use the same bootstrap samples for both systems. Use the same frozen cases and the same
 alert budget for the incumbent and candidate. Keep training and threshold calibration
 strictly before the holdout period; ensure outcome labels have matured before freezing
 the dataset. Include confidence intervals and repeat the study across banks, channels
