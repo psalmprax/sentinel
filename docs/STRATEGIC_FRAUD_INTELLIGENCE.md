@@ -34,6 +34,15 @@ sender and receiver, with a configurable cap:
 - Fan-in and fan-out count distinct counterparties, not transfer rows.
 - Duplicate transaction IDs are ignored inside the in-memory window.
 - Rapid pass-through is a short-window lead and is not, by itself, a fraud verdict.
+- Fan-in, fan-out, reciprocal-transfer, pass-through and cycle motifs remain zero-point
+  evidence unless an independent existing fraud signal corroborates them. For example,
+  high fan-in alone, high transaction value alone, or a second graph motif does not satisfy
+  the corroboration gate. This is specifically intended to avoid treating legitimate
+  shops, utilities and payroll hubs as fraud solely because of payment volume.
+- In `score` mode, the graph reason records the corroborating reason codes. In `shadow`
+  mode, all points remain zero.
+- The per-worker novelty cache expires stale entries and is hard-capped at 1,024 tenant
+  models to prevent unbounded memory growth.
 - The scoring query uses tenant-scoped sender/receiver neighbourhood indexes. It does
   not rebuild the entire bank graph on every payment.
 
@@ -95,6 +104,11 @@ whether the coarse cohort-size band is acceptable for the bank's threat model.
 
 The default fixture is synthetic and is strictly a pipeline smoke test. Never use it
 to make claims about production fraud detection or vendor superiority.
+
+The deterministic campaign runner also provides synthetic detector regression cases,
+including a high-volume merchant negative control. Those campaign findings establish
+whether motif logic behaves as expected; they do not prove that the end-to-end live
+scorer makes correct decisions for real merchants or fraud campaigns.
 
 A real evaluation file contains a top-level `records` array. Each record requires:
 
