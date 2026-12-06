@@ -72,7 +72,7 @@ from .intel_routes import (  # noqa: E402
 from .model_routes import router as model_router  # noqa: E402
 from .config import APP_VERSION, ConfigurationError, assert_production_startup  # noqa: E402
 # Register every table with the metadata before init_db() runs create_all.
-from . import compliance, consortium, model_registry, payment_controls, session_intel  # noqa: E402,F401
+from . import compliance, consortium, model_registry, payment_controls, session_intel, strategic_intelligence  # noqa: E402,F401
 from . import geo_intelligence, merchant_analytics  # noqa: E402,F401  (tables used by the base rules)
 from . import shadow_replay  # noqa: E402,F401
 from . import customer_profiles, funds_tracer, fx, sanctions, webhooks  # noqa: E402,F401  (filing profiles, recovery holds, rates, sanctions lists, webhooks)
