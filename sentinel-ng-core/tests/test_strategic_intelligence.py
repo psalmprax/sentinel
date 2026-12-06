@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 import pytest
 from sqlmodel import SQLModel, Session, create_engine, select
 
@@ -94,3 +96,17 @@ def test_privacy_release_never_discloses_exact_cohort_size():
     assert result["released"]
     assert "count" not in result
     assert result["cohort_size_band"] == "20-49"
+
+
+def test_frozen_adversarial_fixture_compares_models_at_equal_alert_budget():
+    fixture = Path(__file__).parent / "fixtures" / "strategic_fraud_holdout_v1.json"
+    payload = json.loads(fixture.read_text(encoding="utf-8"))
+    records = payload["records"]
+    assert payload["synthetic"] is True
+    assert len(records) == 24
+    labels = [r["label"] for r in records]
+    budget = 6
+    baseline = adversarial_metrics(labels, [r["baseline_score"] for r in records], alert_budget=budget)
+    candidate = adversarial_metrics(labels, [r["candidate_score"] for r in records], alert_budget=budget)
+    assert candidate["true_positives"] > baseline["true_positives"]
+    assert candidate["alerts"] == baseline["alerts"] == budget
