@@ -8,21 +8,21 @@
       "case_id": "SFX-001",
       "scenario": "benign",
       "label": 0,
-      "baseline_score": 8,
+      "baseline_score": 95,
       "candidate_score": 7
     },
     {
       "case_id": "SFX-002",
       "scenario": "benign",
       "label": 0,
-      "baseline_score": 12,
+      "baseline_score": 90,
       "candidate_score": 10
     },
     {
       "case_id": "SFX-003",
       "scenario": "benign",
       "label": 0,
-      "baseline_score": 18,
+      "baseline_score": 88,
       "candidate_score": 14
     },
     {
