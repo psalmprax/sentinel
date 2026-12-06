@@ -27,15 +27,26 @@ def evaluate(records, score_key: str, fraction: float):
     labels = [int(r["label"]) for r in records]
     scores = [float(r[score_key]) for r in records]
     budget = min(len(records), max(0, math.ceil(len(records) * fraction)))
-    overall = adversarial_metrics(labels, scores, alert_budget=budget)
+    probability_key = score_key.replace("_score", "_probability")
+    probabilities = (
+        [float(record[probability_key]) for record in records]
+        if all(probability_key in record for record in records) else None
+    )
+    overall = adversarial_metrics(labels, scores, alert_budget=budget,
+                                  probabilities=probabilities)
     by_scenario = {}
     for scenario in sorted({str(r["scenario"]) for r in records}):
         group = [r for r in records if str(r["scenario"]) == scenario]
         group_budget = min(len(group), max(0, math.ceil(len(group) * fraction)))
+        group_probabilities = (
+            [float(r[probability_key]) for r in group]
+            if all(probability_key in r for r in group) else None
+        )
         by_scenario[scenario] = adversarial_metrics(
             [int(r["label"]) for r in group],
             [float(r[score_key]) for r in group],
             alert_budget=group_budget,
+            probabilities=group_probabilities,
         )
     return {"score_source": score_key, "overall": overall, "by_scenario": by_scenario}
 
@@ -73,10 +84,22 @@ def bootstrap_delta_intervals(records, fraction: float, replicates: int = 1000,
         sample = [records[rng.randrange(n)] for _ in range(n)]
         labels = [int(row["label"]) for row in sample]
         budget = min(n, max(1, math.ceil(n * fraction)))
-        baseline = adversarial_metrics(labels, [float(row["baseline_score"]) for row in sample],
-                                        alert_budget=budget)
-        candidate = adversarial_metrics(labels, [float(row["candidate_score"]) for row in sample],
-                                         alert_budget=budget)
+        baseline_probabilities = (
+            [float(row["baseline_probability"]) for row in sample]
+            if all("baseline_probability" in row for row in sample) else None
+        )
+        candidate_probabilities = (
+            [float(row["candidate_probability"]) for row in sample]
+            if all("candidate_probability" in row for row in sample) else None
+        )
+        baseline = adversarial_metrics(
+            labels, [float(row["baseline_score"]) for row in sample],
+            alert_budget=budget, probabilities=baseline_probabilities,
+        )
+        candidate = adversarial_metrics(
+            labels, [float(row["candidate_score"]) for row in sample],
+            alert_budget=budget, probabilities=candidate_probabilities,
+        )
         for metric in deltas:
             left, right = baseline.get(metric), candidate.get(metric)
             # Recall and AP are undefined when a resample contains no positives; omit
@@ -185,6 +208,18 @@ def main():
                 parser.error(f"record {i} has invalid {score_key}")
             if not math.isfinite(score):
                 parser.error(f"record {i} has non-finite {score_key}")
+        probability_fields = ("baseline_probability", "candidate_probability")
+        present_probabilities = [field in record for field in probability_fields]
+        if any(present_probabilities) and not all(present_probabilities):
+            parser.error(f"record {i} must provide both baseline_probability and candidate_probability")
+        for probability_key in probability_fields:
+            if probability_key in record:
+                try:
+                    probability = float(record[probability_key])
+                except (TypeError, ValueError):
+                    parser.error(f"record {i} has invalid {probability_key}")
+                if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
+                    parser.error(f"record {i} {probability_key} must be finite and in [0, 1]")
         if args.require_frozen_holdout:
             if record.get("split") not in ("holdout", "test") or not record.get("event_timestamp"):
                 parser.error(f"record {i} needs split=test/holdout and event_timestamp")
