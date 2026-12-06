@@ -6,7 +6,9 @@ Run from repository root:
   python scripts/run_strategic_benchmark.py --input scored_holdout.json --output results.json
 
 Input records must contain case_id, scenario, binary label, baseline_score and
-candidate_score. Never point a synthetic replay at a production scoring endpoint.
+candidate_score. Optional calibrated probabilities are supplied separately as
+baseline_probability and candidate_probability. Never point a synthetic replay
+at a production scoring endpoint.
 """
 from __future__ import annotations
 
@@ -186,6 +188,7 @@ def main():
         parser.error("--alert-fraction must be in (0, 1]")
     required = {"case_id", "scenario", "label", "baseline_score", "candidate_score"}
     case_ids = set()
+    probability_rows = 0
     for i, record in enumerate(records):
         if not isinstance(record, dict):
             parser.error(f"record {i} must be an object")
@@ -212,6 +215,8 @@ def main():
         present_probabilities = [field in record for field in probability_fields]
         if any(present_probabilities) and not all(present_probabilities):
             parser.error(f"record {i} must provide both baseline_probability and candidate_probability")
+        if all(present_probabilities):
+            probability_rows += 1
         for probability_key in probability_fields:
             if probability_key in record:
                 try:
@@ -231,6 +236,8 @@ def main():
                 temporal_bounds["holdout_start"] <= event_time <= temporal_bounds["holdout_end"]
             ):
                 parser.error(f"record {i} event_timestamp is outside the declared temporal holdout")
+    if probability_rows not in (0, len(records)):
+        parser.error("calibrated probability columns must be supplied for every record or for none")
     result = {
         "dataset_id": payload.get("dataset_id", args.input.stem),
         "synthetic": synthetic,
