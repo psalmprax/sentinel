@@ -15,7 +15,7 @@ import json
 import math
 from pathlib import Path
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sentinel-ng-core"))
@@ -69,7 +69,12 @@ def main():
     temporal_bounds = None
     if frozen_manifest:
         try:
-            parse_time = lambda value: datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            def parse_time(value):
+                parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                if parsed.tzinfo is None or parsed.utcoffset() is None:
+                    raise ValueError("timestamps must include a timezone offset")
+                return parsed.astimezone(timezone.utc)
+
             temporal_bounds = {
                 "training_cutoff": parse_time(payload["training_cutoff"]),
                 "holdout_start": parse_time(payload["holdout_start"]),
@@ -114,9 +119,9 @@ def main():
             if record.get("split") not in ("holdout", "test") or not record.get("event_timestamp"):
                 parser.error(f"record {i} needs split=test/holdout and event_timestamp")
             try:
-                event_time = datetime.fromisoformat(str(record["event_timestamp"]).replace("Z", "+00:00"))
-            except ValueError:
-                parser.error(f"record {i} event_timestamp must be ISO-8601")
+                event_time = parse_time(record["event_timestamp"])
+            except (TypeError, ValueError):
+                parser.error(f"record {i} event_timestamp must be timezone-aware ISO-8601")
             if temporal_bounds and not (
                 temporal_bounds["holdout_start"] <= event_time <= temporal_bounds["holdout_end"]
             ):
