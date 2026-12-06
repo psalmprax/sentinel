@@ -5,6 +5,7 @@ from sqlmodel import SQLModel, Session, create_engine, select
 from sqlalchemy.exc import IntegrityError
 from app.graph_store import GraphEdge
 from app.consortium import ConsortiumService
+from app.rules_engine import RULE_SPECS, defaults, parse_value, validate_cross_field
 
 from app.strategic_intelligence import (
     RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
@@ -171,6 +172,16 @@ def test_population_stability_index_abstains_then_detects_material_drift():
     assert stable["available"] and stable["status"] == "STABLE"
     assert shifted["status"] == "HIGH_DRIFT"
     assert shifted["psi"] > stable["psi"]
+
+def test_shadow_first_detector_modes_are_seeded_and_validated():
+    rules = defaults()
+    assert rules["strategic_novelty_mode"] == "shadow"
+    assert rules["strategic_device_mode"] == "shadow"
+    assert rules["strategic_graph_mode"] == "shadow"
+    validate_cross_field(rules)
+    assert parse_value("strategic_graph_mode", "score") == "score"
+    with pytest.raises(ValueError):
+        validate_cross_field({**rules, "strategic_graph_mode": "automatic"})
 
 def test_persistent_graph_transaction_ids_are_unique_per_bank_not_globally():
     engine = create_engine("sqlite://")
