@@ -186,7 +186,7 @@ class TemporalFraudGraph:
             sender = str(getattr(edge, "sender", "") or "")
             receiver = str(getattr(edge, "receiver", "") or "")
             txid = str(getattr(edge, "transaction_id", "") or "")
-            raw_ts = getattr(edge, "created_at", None) or getattr(edge, "timestamp", None)
+            raw_ts = getattr(edge, "timestamp", None) or getattr(edge, "created_at", None)
             try:
                 stamp = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00")).timestamp()
             except (TypeError, ValueError, OverflowError):
