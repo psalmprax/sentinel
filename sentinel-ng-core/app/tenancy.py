@@ -41,10 +41,15 @@ PLATFORM_ONLY_PREFIXES = (
     # wording every bank's customers see, and models, the score cache and drift monitoring are deployment-wide.
     "/v1/admin/scam-intel/phrases", "/v1/admin/warnings/experiments",
     "/v1/admin/cache", "/v1/admin/drift",
+    "/v1/admin/intelligence/federation",  # aggregate cross-bank exchange is operator-controlled
 )
 
 
 def set_current_tenant(tenant_id: Optional[str]):
+    # API-key rows use the persisted NO_BANK string; normalize it to the identity sentinel
+    # so bankless/platform records remain distinct from an absent request scope.
+    if tenant_id == NO_BANK:
+        tenant_id = NO_BANK_SCOPE
     return _current_tenant.set(tenant_id)
 
 
@@ -106,13 +111,15 @@ def _strict_models():
     from .access_risk import AccessEvent
     from .insider_risk import StaffEvent, StaffProfile
     from .media_verification import MediaVerification
+    from .strategic_intelligence import DiscoveryPattern, DiscoveryEvidence, PrivacyRelease, PeerPatternRelease
 
     return [Transaction, RiskAssessment, InvestigationReport, AccountProfile, FraudClaim, FraudCase,
             DeviceBinding, PaymentPreference, SessionSignal,
             PaymentHold, EntityLink, BehaviorProfile, GraphEdge, BulkJob, VoiceEnrollment,
             GeoTransaction, DeviceTerritoryProfile, ShadowReplayRun, OnboardingRecord, RecallRequest, ScamReport,
             IncumbentDecision, PilotOutcome, Webhook, RecoveryHold, CustomerProfileRecord,
-            ChargebackRecord, AccessEvent, StaffEvent, StaffProfile, MediaVerification]
+            ChargebackRecord, AccessEvent, StaffEvent, StaffProfile, MediaVerification,
+            DiscoveryPattern, DiscoveryEvidence, PrivacyRelease, PeerPatternRelease]
 
 
 def _shared_models():

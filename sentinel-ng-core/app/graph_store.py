@@ -18,6 +18,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Set
 
+from sqlalchemy import Index
 from sqlmodel import Field, SQLModel, select
 
 logger = logging.getLogger("sentinel.graph_store")
@@ -27,6 +28,7 @@ logger = logging.getLogger("sentinel.graph_store")
 class GraphEdge(SQLModel, table=True):
     """A persisted directed transaction edge (sender → receiver)."""
     __tablename__ = "graph_edge"
+    __table_args__ = (Index("ix_graph_edge_tenant_created", "tenant_id", "created_at"),)
 
     id: Optional[int] = Field(default=None, primary_key=True)
     transaction_id: str = Field(unique=True, index=True)
@@ -35,7 +37,7 @@ class GraphEdge(SQLModel, table=True):
     amount: float
     channel: str = ""
     timestamp: str = ""
-    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat(), index=True)
     tenant_id: Optional[str] = Field(default=None, index=True, max_length=64)
 
 class GraphStore:
@@ -66,6 +68,10 @@ class GraphStore:
                 ).first()
                 if existing:
                     return True  # idempotent (score retries re-ingest)
+                # Server decision-clock time (replay-aware only in the explicitly enabled benchmark mode),
+                # never the caller's possibly backdated transaction timestamp.
+                from .clock import now_iso
+
                 session.add(GraphEdge(
                     transaction_id=transaction_id,
                     sender=sender,
@@ -73,6 +79,7 @@ class GraphStore:
                     amount=float(amount),
                     channel=channel or "",
                     timestamp=timestamp or "",
+                    created_at=now_iso(),
                 ))
                 session.commit()
             return True

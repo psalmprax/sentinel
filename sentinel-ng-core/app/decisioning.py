@@ -43,6 +43,12 @@ REASON_TEXT = {
     "AMOUNT_SPIKE_VS_PROFILE": "Amount is far above what this customer normally sends",
     "FIRST_TIME_BENEFICIARY": "Customer has never paid this receiver before",
     "NEW_CHANNEL_FOR_CUSTOMER": "Customer has not used this channel before",
+    "NOVEL_BEHAVIOUR_PATTERN": "Several independent signals depart from this customer's historical activity",
+    "BEHAVIORAL_SESSION_ANOMALY": "Multiple session interaction measures differ from the customer's established baseline",
+    "SHARED_DEVICE_NETWORK": "The payment device is associated with several distinct customer accounts",
+    "TEMPORAL_GRAPH_MOTIF": "Recent transaction timing forms a potentially suspicious network pattern",
+    "DISCOVERED_PATTERN_CANDIDATE": "This behavioural pattern has recurred across multiple independent customer accounts",
+    "INTERBANK_PATTERN_MATCH": "A privacy-preserving aggregate pattern is corroborated by multiple federation members",
     "MULE_FAN_IN_PATTERN": "Many different people paid this receiver recently (collection account)",
     "BLOCKLIST_MATCH": "Party is on a block list",
     "WATCHLIST_MATCH": "Party is on a watch list",
@@ -115,7 +121,9 @@ EXTERNAL_CODES = {"IMPOSSIBLE_TRAVEL", "POSSIBLE_CARD_TESTING", "BLACKLISTED_TER
                   "POTENTIAL_AML_LAYERING_PATTERN",
                   "ONBOARDING_VELOCITY_BURST", "THROWAWAY_EMAIL_DOMAIN", "ANONYMOUS_IP_SOURCE",
                   "SIM_SWAP_DETECTED", "BVN_VERIFICATION_FAILED", "SANCTIONED_WALLET_MATCH", "CHAIN_INTEL_HIGH_RISK_WALLET",
-                  "HIGH_RISK_CRYPTO_VASP", "KNOWN_MULE_NETWORK_LINK", "BLACKLISTED_IP_GEOGRAPHY", "SANCTIONS_HIT"}
+                  "HIGH_RISK_CRYPTO_VASP", "KNOWN_MULE_NETWORK_LINK", "BLACKLISTED_IP_GEOGRAPHY", "SANCTIONS_HIT",
+                  "NOVEL_BEHAVIOUR_PATTERN", "BEHAVIORAL_SESSION_ANOMALY", "SHARED_DEVICE_NETWORK",
+                  "TEMPORAL_GRAPH_MOTIF", "DISCOVERED_PATTERN_CANDIDATE", "INTERBANK_PATTERN_MATCH"}
 REASON_TEXT.update(SESSION_REASON_TEXT)
 
 # Points assumed for legacy assessments stored before reasons were recorded.
@@ -913,6 +921,15 @@ class DecisionEngine:
             if getattr(txn, "session_id", None):
                 signals = latest_session_signals(session, txn.session_id, txn.sender_id)
             reasons.extend(session_reasons(signals, {r["code"] for r in reasons}, _reason, rules, txn.channel))
+
+        # Independent novelty, multi-session/device and temporal graph signals. These are deliberately
+        # low-weight evidence: they can add context but cannot hard-stop, freeze or independently release funds.
+        if not inflow and rules.get("strategic_intelligence_enabled", False):
+            try:
+                from .strategic_intelligence import assess_transaction
+                reasons.extend(assess_transaction(session, txn, signals))
+            except Exception:
+                logger.exception("Strategic intelligence unavailable; established scoring continues")
 
         score = max(0.0, min(100.0, sum(r["points"] for r in reasons)))
 

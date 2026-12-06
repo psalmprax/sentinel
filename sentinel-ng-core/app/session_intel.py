@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field as PField, field_validator
+from sqlalchemy import Index
 from sqlmodel import Field, Session, SQLModel, select
 
 from .models import utc_now_iso
@@ -32,6 +33,10 @@ PAYMENT_FIELDS = {"beneficiary_account", "beneficiary_name", "amount", "narratio
 
 class SessionSignal(SQLModel, table=True):
     """One batch of session signals from the bank's app. Latest batch per session wins."""
+    __table_args__ = (
+        Index("ix_sessionsignal_tenant_device_created", "tenant_id", "device_id", "created_at"),
+        Index("ix_sessionsignal_tenant_account_created", "tenant_id", "account_id", "created_at"),
+    )
     id: Optional[int] = Field(default=None, primary_key=True)
     session_id: str = Field(index=True, max_length=128)
     account_id: str = Field(index=True, max_length=128)

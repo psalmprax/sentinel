@@ -127,7 +127,10 @@ class Transaction(TransactionBase, table=True):
     # and the two windows above lead with the account, so single-column account indexes are not needed.
     __table_args__ = (Index("ix_transaction_receiver_scored", "receiver_id", "scored_at"),
                       Index("ix_transaction_sender_scored", "sender_id", "scored_at"),
-                      Index("ix_transaction_pair_scored", "sender_id", "receiver_id", "scored_at"))
+                      Index("ix_transaction_pair_scored", "sender_id", "receiver_id", "scored_at"),
+                      Index("ix_transaction_sender_tenant_scored", "tenant_id", "sender_id", "scored_at"),
+                      Index("ix_transaction_device_scored", "tenant_id", "device_fingerprint", "scored_at"),
+                      Index("ix_transaction_imei_scored", "tenant_id", "hardware_imei", "scored_at"))
 
     transaction_id: str = Field(primary_key=True, min_length=1, max_length=128)
     sender_id: str = Field(min_length=1, max_length=128)
