@@ -350,6 +350,10 @@ def test_consortium_feed_uses_previous_signing_key_and_rejects_replay(monkeypatc
                  "generated_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()}
         with pytest.raises(PermissionError):
             service.ingest(session, stale, sign(stale, "old-secret"))
+        naive_timestamp = {**body, "feed_id": "feed-naive",
+                           "generated_at": datetime.now().replace(tzinfo=None).isoformat()}
+        with pytest.raises(PermissionError):
+            service.ingest(session, naive_timestamp, sign(naive_timestamp, "old-secret"))
     engine.dispose()
 
 def test_persistent_graph_transaction_ids_are_unique_per_bank_not_globally():
