@@ -12,7 +12,7 @@ from app.rules_engine import RULE_SPECS, defaults, parse_value, validate_cross_f
 from app.strategic_intelligence import (
     RobustNoveltyDetector, TemporalFraudGraph, adversarial_metrics,
     device_consistency, privacy_preserving_cohort_release, budgeted_privacy_release,
-    PrivacyBudgetAccount, PrivacyBudgetRelease, PrivacyBudgetExceeded, population_stability_index,
+    PrivacyBudgetAccount, PrivacyBudgetRelease, PrivacyBudgetExceeded, population_stability_index, strategic_feature_drift,
 )
 
 
@@ -266,6 +266,39 @@ def test_consortium_hmac_rotation_keeps_active_and_previous_keys(monkeypatch):
     assert [key_id for key_id, _ in variants] == ["key-2026", "key-2025"]
     assert service.indicator("account", "1234567890") == variants[0][1]
     assert len({digest for _, digest in variants}) == 2
+
+
+def test_strategic_feature_drift_abstains_without_history_and_reports_stable_data():
+    class FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+        def all(self):
+            return self._rows
+
+    class FakeSession:
+        def __init__(self, results):
+            self.results = list(results)
+        def exec(self, statement):
+            return FakeResult(self.results.pop(0))
+
+    empty = strategic_feature_drift(FakeSession([[], []]))
+    assert empty["status"] == "INSUFFICIENT_HISTORY"
+    assert empty["minimum_rows_per_window"] == 30
+
+    reference = []
+    current = []
+    for i in range(60):
+        hour = i % 24
+        timestamp = f"2026-11-01T{hour:02d}:00:00+00:00"
+        reference.append((1000.0 + (i % 7), timestamp, "WEB" if i % 2 else "MOBILE"))
+        current.append((1000.0 + (i % 7), timestamp, "WEB" if i % 2 else "MOBILE"))
+    result = strategic_feature_drift(FakeSession([reference, current]))
+    assert result["status"] == "STABLE"
+    assert result["policy"] == "DRIFT_IS_ADVISORY_ONLY"
+    assert {item["feature"] for item in result["features"]} == {
+        "log_amount", "hour_sin", "hour_cos", "channel_rarity"
+    }
+
 
 def test_population_stability_index_abstains_then_detects_material_drift():
     insufficient = population_stability_index([1, 2, 3], [100, 101, 102])
