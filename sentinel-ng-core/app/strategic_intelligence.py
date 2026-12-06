@@ -81,9 +81,9 @@ class RobustNoveltyDetector:
         if not zscores:
             return NoveltyResult(False, 0.0, (), "NO_COMPARABLE_FEATURES")
         unusual = tuple(sorted(k for k, z in zscores.items() if z >= self.z_threshold))
-        # Saturating score prevents one extreme feature from creating unbounded points.
-        score = min(100.0, 100.0 * sum(min(z, 10.0) for z in zscores.values()) /
-                    (10.0 * max(len(zscores), 1)))
+        # A single extreme feature must remain discoverable; averaging across ordinary
+        # features would dilute a genuine new payment pattern.
+        score = min(100.0, 10.0 * max(zscores.values()))
         return NoveltyResult(True, round(score, 2), unusual,
                              "NOVEL_BEHAVIOUR" if unusual else "WITHIN_REFERENCE_ENVELOPE")
 
