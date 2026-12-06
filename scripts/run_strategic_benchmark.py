@@ -62,11 +62,31 @@ def main():
         and bool(payload.get("data_provenance"))
         and bool(payload.get("label_definition"))
         and bool(payload.get("label_cutoff"))
+        and bool(payload.get("training_cutoff"))
+        and bool(payload.get("holdout_start"))
+        and bool(payload.get("holdout_end"))
     )
+    temporal_bounds = None
+    if frozen_manifest:
+        try:
+            parse_time = lambda value: datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            temporal_bounds = {
+                "training_cutoff": parse_time(payload["training_cutoff"]),
+                "holdout_start": parse_time(payload["holdout_start"]),
+                "holdout_end": parse_time(payload["holdout_end"]),
+                "label_cutoff": parse_time(payload["label_cutoff"]),
+            }
+            if not (temporal_bounds["training_cutoff"] < temporal_bounds["holdout_start"]
+                    <= temporal_bounds["holdout_end"] < temporal_bounds["label_cutoff"]):
+                frozen_manifest = False
+                temporal_bounds = None
+        except (TypeError, ValueError):
+            frozen_manifest = False
+            temporal_bounds = None
     if args.require_frozen_holdout and not frozen_manifest:
-        parser.error("real frozen temporal holdout manifest required: synthetic=false, "
-                     "frozen_holdout=true, temporal_holdout=true, data_provenance, "
-                     "label_definition and label_cutoff")
+        parser.error("real frozen temporal holdout manifest required with ISO-8601 training_cutoff, "
+                     "holdout_start, holdout_end and label_cutoff, ordered as "
+                     "training_cutoff < holdout_start <= holdout_end < label_cutoff")
     fraction = args.alert_fraction if args.alert_fraction is not None else float(payload.get("alert_fraction", 0.25))
     if not 0 < fraction <= 1:
         parser.error("--alert-fraction must be in (0, 1]")
@@ -94,9 +114,13 @@ def main():
             if record.get("split") not in ("holdout", "test") or not record.get("event_timestamp"):
                 parser.error(f"record {i} needs split=test/holdout and event_timestamp")
             try:
-                datetime.fromisoformat(str(record["event_timestamp"]).replace("Z", "+00:00"))
+                event_time = datetime.fromisoformat(str(record["event_timestamp"]).replace("Z", "+00:00"))
             except ValueError:
                 parser.error(f"record {i} event_timestamp must be ISO-8601")
+            if temporal_bounds and not (
+                temporal_bounds["holdout_start"] <= event_time <= temporal_bounds["holdout_end"]
+            ):
+                parser.error(f"record {i} event_timestamp is outside the declared temporal holdout")
     result = {
         "dataset_id": payload.get("dataset_id", args.input.stem),
         "synthetic": synthetic,
@@ -106,6 +130,9 @@ def main():
         "data_provenance": payload.get("data_provenance"),
         "label_definition": payload.get("label_definition"),
         "label_cutoff": payload.get("label_cutoff"),
+        "training_cutoff": payload.get("training_cutoff"),
+        "holdout_start": payload.get("holdout_start"),
+        "holdout_end": payload.get("holdout_end"),
         "record_count": len(records),
         "alert_fraction": fraction,
         "baseline": evaluate(records, "baseline_score", fraction),
