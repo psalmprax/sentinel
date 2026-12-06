@@ -447,8 +447,12 @@ class ConsortiumService:
             generated_at = datetime.fromisoformat(generated_raw.replace("Z", "+00:00")).astimezone(timezone.utc)
         except (TypeError, ValueError):
             raise PermissionError("Signed consortium feed has no valid generated_at timestamp")
-        if generated_at > _now() + timedelta(minutes=5):
+        now = _now()
+        if generated_at > now + timedelta(minutes=5):
             raise PermissionError("Signed consortium feed timestamp is too far in the future")
+        max_age_seconds = max(60, int(os.getenv("CONSORTIUM_MAX_FEED_AGE_SECONDS", "86400")))
+        if (now - generated_at).total_seconds() > max_age_seconds:
+            raise PermissionError("Signed consortium feed is older than the permitted freshness window")
         feed_id = str(body.get("feed_id") or hashlib.sha256(canonical(body)).hexdigest()[:32])
         if not feed_id or len(feed_id) > 128:
             raise PermissionError("Signed consortium feed has an invalid feed_id")
