@@ -332,6 +332,7 @@ curl "http://localhost:8000/v1/admin/audit?action=LOGIN&limit=50" \
 | `CONSORTIUM_MEMBER_ID` / `CONSORTIUM_KEY` / `CONSORTIUM_SIGNING_SECRET` / `CONSORTIUM_PEERS` | Shared intelligence with other banks | off |
 | `CONSORTIUM_KEY_ID` / `CONSORTIUM_PREVIOUS_KEYS` | Coordinated HMAC key rotation and overlap lookup | `legacy` / empty |
 | `STRATEGIC_GRAPH_EDGE_LIMIT` | Maximum relevant historical edges loaded for a live temporal motif query | `5000` |
+| `CONSORTIUM_MAX_FEED_AGE_SECONDS` | Maximum accepted age of an incoming signed consortium feed | `86400` |
 
 | `DATA_RETENTION_DAYS` / `SESSION_SIGNAL_RETENTION_DAYS` | Retention periods | `1825` / `90` |
 | `LOG_REDACTION` | Mask card numbers, BVN, phones and emails in logs | `true` |
