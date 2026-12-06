@@ -337,7 +337,13 @@ def test_consortium_feed_uses_previous_signing_key_and_rejects_replay(monkeypatc
         "feed_id": "feed-001",
         "full": True,
         "indicators": [],
-        "privacy_aggregates": [],
+        "privacy_aggregates": [{
+            "metric": "confirmed_fraud_risk_score_mean",
+            "release_id": "aggregate-001",
+            "value": 0.4,
+            "epsilon": 0.1,
+            "mechanism": "LAPLACE_MEAN",
+        }],
         "retracted": [],
     }
     signature = sign(body, "old-secret")
@@ -346,6 +352,30 @@ def test_consortium_feed_uses_previous_signing_key_and_rejects_replay(monkeypatc
         replay = service.ingest(session, body, signature)
         assert first["member"] == "peer-a"
         assert replay["replayed"] is True
+        changed_aggregate = {
+            **body,
+            "feed_id": "feed-002",
+            "generated_at": (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat(),
+            "privacy_aggregates": [{
+                "metric": "confirmed_fraud_risk_score_mean",
+                "release_id": "aggregate-001",
+                "value": 0.9,
+                "epsilon": 0.1,
+                "mechanism": "LAPLACE_MEAN",
+            }],
+        }
+        changed_result = service.ingest(session, changed_aggregate,
+                                        sign(changed_aggregate, "old-secret"))
+        assert changed_result["privacy_aggregates_skipped"] == 1
+        stored_aggregate = session.exec(select(ConsortiumAggregate).where(
+            ConsortiumAggregate.reporter == "peer-a",
+            ConsortiumAggregate.release_id == "aggregate-001")).one()
+        assert stored_aggregate.value == pytest.approx(0.4)
+        malformed = {**body, "feed_id": "feed-malformed",
+                     "generated_at": (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat(),
+                     "indicators": "not-a-list"}
+        with pytest.raises(PermissionError):
+            service.ingest(session, malformed, sign(malformed, "old-secret"))
         stale = {**body, "feed_id": "feed-stale",
                  "generated_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()}
         with pytest.raises(PermissionError):
