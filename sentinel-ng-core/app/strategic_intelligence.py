@@ -544,12 +544,13 @@ def detect_coached_payment_sequence(
         pressure.append("REMOTE_ACCESS")
     if signals.get("screen_sharing") is True:
         pressure.append("SCREEN_SHARING")
-    if signals.get("longest_pause_ms", 0) >= 15_000:
+    pause_ms = _finite(signals.get("longest_pause_ms")) or 0.0
+    if pause_ms >= 15_000:
         pressure.append("LONG_PAUSE")
     typing = signals.get("beneficiary_typing")
     if (isinstance(typing, Mapping)
-            and typing.get("keystrokes", 0) >= 6
-            and typing.get("mean_interval_ms", 0) >= 900):
+            and (_finite(typing.get("keystrokes")) or 0.0) >= 6
+            and (_finite(typing.get("mean_interval_ms")) or 0.0) >= 900):
         pressure.append("DICTATED_ENTRY")
     if not pressure:
         return None
