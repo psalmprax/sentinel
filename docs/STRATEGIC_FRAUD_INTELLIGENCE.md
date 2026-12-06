@@ -144,7 +144,8 @@ python scripts/run_strategic_benchmark.py \
 ```
 
 Report alert-budget precision/recall/FPR, average precision, ROC-AUC, Brier score,
-calibration error, and per-typology results. Use the same frozen cases and the same
+calibration error, paired bootstrap 95% confidence intervals for candidate-minus-baseline
+metrics, and per-typology results. Use the same bootstrap samples for both systems. Use the same frozen cases and the same
 alert budget for the incumbent and candidate. Keep training and threshold calibration
 strictly before the holdout period; ensure outcome labels have matured before freezing
 the dataset. Include confidence intervals and repeat the study across banks, channels
