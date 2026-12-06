@@ -854,6 +854,24 @@ def _strategic_discovery_reasons(session: Session, txn: Transaction, profile: Di
                 out.append(_reason("DEVICE_BEHAVIOUR_RISK", points,
                                    related=list(device.reasons),
                                    detail="Device/session integrity and reuse signals: " + ", ".join(device.reasons)))
+
+            # Reuse the bank's existing multi-session behavioural baseline. Session SDK sends
+            # timing summaries; raw keystrokes or pointer paths are never collected here.
+            typing = (signals or {}).get("typing") or {}
+            if isinstance(typing, dict) and typing.get("mean_interval_ms") is not None:
+                from .behavioral_biometrics import behavioral_biometrics
+                behavioural = behavioral_biometrics.analyze(
+                    txn.sender_id,
+                    {"keystroke_flight_ms": [typing["mean_interval_ms"]]},
+                )
+                if behavioural.get("available") and behavioural.get("risk_score", 0) >= 40:
+                    points = min(12, max(5, round(behavioural["risk_score"] * 0.12)))
+                    out.append(_reason(
+                        "BEHAVIOURAL_BIOMETRIC_ANOMALY", points,
+                        related=behavioural.get("flags", []),
+                        detail="Session timing deviates from the customer's established multi-session "
+                               f"behavioural baseline (risk {behavioural['risk_score']:.1f}/100).",
+                    ))
     except Exception as exc:
         logger.warning("Device intelligence unavailable; abstaining: %s", exc)
 
