@@ -75,7 +75,7 @@ features:
   - id: scam_detection
     name: Authorised push-payment scam signals (narratives, coaching)
     who: integrator
-    maturity: walkthrough_verified
+    maturity: implemented
     code: [sentinel-ng-core/app/typologies.py, sentinel-ng-core/app/session_intel.py]
     tests:
       - core_python: sentinel-ng-core/tests/test_global.py::test_multilingual_scam_wording
