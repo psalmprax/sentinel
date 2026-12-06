@@ -16,7 +16,7 @@ def test_novelty_requires_sufficient_reference_and_detects_new_pattern():
     detector = RobustNoveltyDetector(min_rows=10).fit([{"amount": 10 + i % 3, "velocity": 2} for i in range(20)])
     assert detector.score({"amount": 10, "velocity": 2}).unusual_features == ()
     result = detector.score({"amount": 500, "velocity": 2})
-    assert result.available and result.unusual_features == ("amount",)
+    assert result.available and result.unusual_features == ("amount",)\n    assert result.score >= 80
     unavailable = RobustNoveltyDetector(min_rows=10).fit([{"amount": 1}] * 4).score({"amount": 999})
     assert not unavailable.available and unavailable.reason == "INSUFFICIENT_REFERENCE_HISTORY"
 
