@@ -164,6 +164,15 @@ RULE_SPECS: Dict[str, RuleSpec] = {
         RuleSpec("night_end_hour", 6, int, "Night limit ends at this local hour", "policy", 0, 23, "h"),
         RuleSpec("graph_motifs_enabled", True, bool,
                  "Laundering shapes around each payment: round trips, scatter-gather and fan-out bursts", "behaviour"),
+        RuleSpec("strategic_novelty_mode", "shadow", str,
+                 "Independent cohort anomaly detector: off, shadow (observe only), or score (after validation)",
+                 "behaviour"),
+        RuleSpec("strategic_device_mode", "shadow", str,
+                 "Attested device and behavioural intelligence: off, shadow (observe only), or score (after validation)",
+                 "behaviour"),
+        RuleSpec("strategic_graph_mode", "shadow", str,
+                 "Temporal graph motifs: off, shadow (observe only), or score (after validation)",
+                 "behaviour"),
         RuleSpec("sim_swap_check_enabled", True, bool,
                  "Ask the mobile operator (CAMARA SIM Swap API, SIM_SWAP_API_URL) whether the customer's SIM was "
                  "changed recently, when the payment carries sender_phone", "behaviour"),
@@ -264,7 +273,10 @@ def defaults() -> Dict[str, Any]:
 
 
 def validate_cross_field(rules: Dict[str, Any]) -> None:
-    """Thresholds must be ordered so every risk band is reachable."""
+    """Validate mutually dependent rules and strategic detector activation modes."""
+    for key in ("strategic_novelty_mode", "strategic_device_mode", "strategic_graph_mode"):
+        if rules.get(key, "shadow") not in {"off", "shadow", "score"}:
+            raise ValueError(f"{key} must be one of: off, shadow, score")
     if not rules["review_threshold_score"] <= rules["mfa_threshold_score"] <= rules["auto_freeze_score"]:
         raise ValueError(
             "Score thresholds must stay in order: review "
