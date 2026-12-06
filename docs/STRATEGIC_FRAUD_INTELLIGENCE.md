@@ -1,0 +1,140 @@
+# Strategic Fraud Intelligence: Operations and Evaluation
+
+This document describes the hardening controls introduced for the strategic fraud
+intelligence workstream. These detectors are advisory foundations, not proof that
+Sentinel outperforms a bank's incumbent system.
+
+## Detector activation
+
+The following dynamic rules are available:
+
+| Rule | Values | Default |
+|---|---|---|
+| `strategic_novelty_mode` | `off`, `shadow`, `score` | `shadow` |
+| `strategic_device_mode` | `off`, `shadow`, `score` | `shadow` |
+| `strategic_graph_mode` | `off`, `shadow`, `score` | `shadow` |
+
+Shadow mode records the detector's reason with zero score contribution. A bank should
+only change a detector to `score` after reviewing the shadow output, validating its
+provenance, calibrating thresholds on its own development data, and signing off the
+release. The global `strategic_intelligence_enabled` rule remains the master switch.
+
+Device-root, emulator, automation, remote-access and screen-sharing assertions are
+used only when a verified device-attestation signal is present. A client-reported
+boolean is not trusted as an attestation. Bank-keyed device fingerprints can still
+contribute to account/device-reuse analysis.
+
+## Graph scoring
+
+The live temporal graph path queries only the indexed neighbourhood of the current
+sender and receiver, with a configurable cap:
+
+- `STRATEGIC_GRAPH_EDGE_LIMIT` defaults to 5,000 and is clamped to 100–20,000.
+- The look-back window is seven days.
+- Fan-in and fan-out count distinct counterparties, not transfer rows.
+- Duplicate transaction IDs are ignored inside the in-memory window.
+- Rapid pass-through is a short-window lead and is not, by itself, a fraud verdict.
+- The scoring query uses tenant-scoped sender/receiver neighbourhood indexes. It does
+  not rebuild the entire bank graph on every payment.
+
+The cap is a safety bound, not a claim that the graph is complete. A production
+deployment must monitor how often the cap is reached and widen or partition the
+query strategy when high-volume neighbourhoods are truncated.
+
+## Consortium key rotation
+
+The consortium HMAC identifier key supports a coordinated overlap window:
+
+- `CONSORTIUM_KEY_ID` names the active shared key; defaults to `legacy`.
+- `CONSORTIUM_KEY` is the active shared key material.
+- `CONSORTIUM_PREVIOUS_KEYS` is an optional JSON object mapping previous key IDs
+  to their shared key material, for example
+  `{"key-2025":"previous-secret"}`.
+
+During rotation, every member should install the new key as active and retain the
+previous key in `CONSORTIUM_PREVIOUS_KEYS`. Members emit identifiers under all
+retained keys and look up all retained hashes. Remove a previous key only after
+every member has rotated, a full feed has reconciled the indicator sets, and the
+agreed overlap period has elapsed. Signing secrets in `CONSORTIUM_PEERS` remain a
+separate control and should be rotated independently.
+
+These settings are shared secrets. Store them in the deployment secret manager or
+supported secret-file mechanism; never commit live values to source control.
+
+## Privacy-preserving aggregates
+
+The current consortium aggregate is a descriptive bank-level statistic over confirmed
+fraud destination accounts. It is not tied to an individual payment beneficiary and
+must not be treated as an account-specific risk score or directly change a payment
+decision. Analysts can inspect it through consortium status; a future scoring use
+requires a separately validated, typology-specific and privacy-reviewed feature.
+
+The release process:
+- clips values to the unit interval;
+- contributes at most one average score per receiving account;
+- suppresses cohorts below the configured minimum;
+- uses a conservative noise scale based on the public minimum cohort size;
+- omits exact cohort counts;
+- persists an idempotency record and monthly per-bank epsilon budget.
+
+The current monthly epsilon cap and feed epsilon are starting configuration values,
+not a blanket privacy certification. A privacy review must define the privacy unit,
+adjacency relation, composition across all releases, retention, key management and
+whether the coarse cohort-size band is acceptable for the bank's threat model.
+
+## Evaluation dataset contract
+
+The default fixture is synthetic and is strictly a pipeline smoke test. Never use it
+to make claims about production fraud detection or vendor superiority.
+
+A real evaluation file contains a top-level `records` array. Each record requires:
+
+- `case_id`: stable, unique case identifier;
+- `scenario`: fraud typology or benign cohort;
+- `label`: independently adjudicated binary outcome;
+- `baseline_score` and `candidate_score`: comparable risk scores;
+- for a temporal holdout, `split` (`test` or `holdout`) and ISO-8601
+  `event_timestamp`.
+
+For a strict real-holdout run, the payload must also declare
+`synthetic: false`, `frozen_holdout: true`, `temporal_holdout: true`,
+`data_provenance`, `label_definition`, and `label_cutoff`. The runner checks
+the manifest and record shape; it cannot independently authenticate the provenance
+or the quality of labels.
+
+Run the smoke fixture:
+
+```bash
+python scripts/run_strategic_benchmark.py
+```
+
+Run a real, declared frozen temporal holdout:
+
+```bash
+python scripts/run_strategic_benchmark.py \
+  --input /secure/path/scored_holdout.json \
+  --require-frozen-holdout \
+  --minimum-records 1000 \
+  --alert-fraction 0.02
+```
+
+Report alert-budget precision/recall/FPR, average precision, ROC-AUC, Brier score,
+calibration error, and per-typology results. Use the same frozen cases and the same
+alert budget for the incumbent and candidate. Keep training and threshold calibration
+strictly before the holdout period; ensure outcome labels have matured before freezing
+the dataset. Include confidence intervals and repeat the study across banks, channels
+and time periods before generalising the result.
+
+## Release gate
+
+Do not promote this work to production until all of the following are true:
+
+1. CI executes rather than failing before runner allocation.
+2. Alembic upgrade and `alembic check` pass against PostgreSQL and SQLite.
+3. Full Python, Go, SDK, API fuzz, Kafka, federation and Kubernetes workflows pass.
+4. Tenant-isolation tests include duplicate local identifiers across banks.
+5. Concurrency tests prove DP budget accounting and idempotent releases under races.
+6. Scoring load tests demonstrate acceptable p95/p99 latency at expected and burst load.
+7. Detector shadow results are independently reviewed and calibrated.
+8. A real, labelled, frozen temporal holdout supports the claimed detection improvement.
+9. Operational monitoring, rollback and customer-impact controls are enabled.
