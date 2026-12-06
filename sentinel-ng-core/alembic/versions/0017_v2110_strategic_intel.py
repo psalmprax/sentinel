@@ -1,0 +1,71 @@
+"""v2.11.0 strategic fraud intelligence and consortium DP budgets
+
+Revision ID: 0017_v2110_strategic_intel
+Revises: 0016_v2100
+Create Date: 2026-12-06
+"""
+from typing import Sequence, Union
+
+from alembic import op
+import sqlalchemy as sa
+import sqlmodel
+
+
+revision: str = "0017_v2110_strategic_intel"
+down_revision: Union[str, None] = "0016_v2100"
+branch_labels: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = None
+
+
+def upgrade() -> None:
+    op.create_table(
+        "privacybudgetaccount",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("tenant_id", sqlmodel.sql.sqltypes.AutoString(length=64), nullable=False),
+        sa.Column("period", sqlmodel.sql.sqltypes.AutoString(length=7), nullable=False),
+        sa.Column("epsilon_spent", sa.Float(), nullable=False, server_default="0"),
+        sa.Column("max_epsilon", sa.Float(), nullable=False, server_default="2"),
+        sa.Column("updated_at", sqlmodel.sql.sqltypes.AutoString(), nullable=False, server_default=""),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("tenant_id", "period", name="uq_privacy_budget_tenant_period"),
+    )
+    op.create_index("ix_privacybudgetaccount_tenant_id", "privacybudgetaccount", ["tenant_id"])
+    op.create_index("ix_privacybudgetaccount_period", "privacybudgetaccount", ["period"])
+
+    op.create_table(
+        "privacybudgetrelease",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("tenant_id", sqlmodel.sql.sqltypes.AutoString(length=64), nullable=False),
+        sa.Column("release_id", sqlmodel.sql.sqltypes.AutoString(length=128), nullable=False),
+        sa.Column("period", sqlmodel.sql.sqltypes.AutoString(length=7), nullable=False),
+        sa.Column("epsilon", sa.Float(), nullable=False),
+        sa.Column("result_json", sqlmodel.sql.sqltypes.AutoString(), nullable=False, server_default="{}"),
+        sa.Column("created_at", sqlmodel.sql.sqltypes.AutoString(), nullable=False, server_default=""),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("tenant_id", "release_id", name="uq_privacy_release_tenant_id"),
+    )
+    op.create_index("ix_privacybudgetrelease_tenant_id", "privacybudgetrelease", ["tenant_id"])
+    op.create_index("ix_privacybudgetrelease_release_id", "privacybudgetrelease", ["release_id"])
+    op.create_index("ix_privacybudgetrelease_period", "privacybudgetrelease", ["period"])
+
+    op.create_table(
+        "consortiumaggregate",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("reporter", sqlmodel.sql.sqltypes.AutoString(length=32), nullable=False),
+        sa.Column("release_id", sqlmodel.sql.sqltypes.AutoString(length=128), nullable=False),
+        sa.Column("metric", sqlmodel.sql.sqltypes.AutoString(length=64), nullable=False),
+        sa.Column("value", sa.Float(), nullable=False),
+        sa.Column("epsilon", sa.Float(), nullable=False),
+        sa.Column("received_at", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("reporter", "release_id", "metric", name="uq_consortium_aggregate_release"),
+    )
+    op.create_index("ix_consortiumaggregate_reporter", "consortiumaggregate", ["reporter"])
+    op.create_index("ix_consortiumaggregate_release_id", "consortiumaggregate", ["release_id"])
+    op.create_index("ix_consortiumaggregate_metric", "consortiumaggregate", ["metric"])
+
+
+def downgrade() -> None:
+    op.drop_table("consortiumaggregate")
+    op.drop_table("privacybudgetrelease")
+    op.drop_table("privacybudgetaccount")
