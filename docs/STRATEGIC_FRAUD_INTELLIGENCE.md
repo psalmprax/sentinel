@@ -58,8 +58,9 @@ every member has rotated, a full feed has reconciled the indicator sets, and the
 agreed overlap period has elapsed. Signing secrets in `CONSORTIUM_PEERS` remain a
 separate control and should be rotated independently.
 
-These settings are shared secrets. Store them in the deployment secret manager or
-supported secret-file mechanism; never commit live values to source control.
+These settings are shared secrets. Inject them from the deployment secret manager
+through the deployment's protected environment configuration; never commit live
+values to source control.
 
 ## Privacy-preserving aggregates
 
@@ -98,7 +99,10 @@ A real evaluation file contains a top-level `records` array. Each record require
 
 For a strict real-holdout run, the payload must also declare
 `synthetic: false`, `frozen_holdout: true`, `temporal_holdout: true`,
-`data_provenance`, `label_definition`, and `label_cutoff`. The runner checks
+`data_provenance`, `label_definition`, `training_cutoff`, `holdout_start`,
+`holdout_end`, and `label_cutoff`. Require the chronological ordering
+`training_cutoff < holdout_start <= holdout_end < label_cutoff`; every record's
+`event_timestamp` must fall inside the declared holdout interval. The runner checks
 the manifest and record shape; it cannot independently authenticate the provenance
 or the quality of labels.
 
