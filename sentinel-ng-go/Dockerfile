@@ -14,7 +14,7 @@ RUN go vet ./... \
  && CGO_ENABLED=1 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/sentinel-go .
 
 # ---- Runtime ----------------------------------------------------------------
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata \
  && adduser -D -u 10001 sentinel
 WORKDIR /home/sentinel
